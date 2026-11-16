@@ -1,0 +1,31 @@
+name: Node build and test
+
+# Builds and tests the node on Debian 13 with Node 26, the same as the node hosts, on each
+# push to main. It publishes nothing: no release, no tag, no artifact.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container: node:26-trixie
+    # Inside a container GitHub runs steps with sh; the steps below use bash syntax.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      # npm install, not npm ci: the lock file is written on Windows and misses Linux-only
+      # optional packages.
+      - run: npm install --no-audit --no-fund
+
+      - run: npm run build
+
+      - run: npm test

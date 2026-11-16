@@ -1,0 +1,35 @@
+{
+  "rules": {
+    "accountableNode": {
+      "jurisdictionWhitelist": [ "US", "UK", "EU", "JP", "AU"],
+      "minimumAssetUSD": "10000000",
+      "depositRequirement": {
+        "asset": "SBRIT",
+        "baseAmount": "10000",
+        "multiplier": "2",
+        "formula": "max_base_or_multiplier",
+        "enforcedByContract": "accountable-node-v1"
+      },
+      "requiredDisclosures": [
+        "companyName",
+        "companyRegistration",
+        "jurisdiction",
+        "verifiableAssets"
+      ],
+      "signingRequirements": {
+        "delegatedOfficerSignatures": "all_listed",
+        "signatureThresholdM": 2
+      },
+      "verificationMethods": [
+        "audited_financial_statements",
+        "legal_business_registration",
+        "jurisdiction_compliance_check"
+      ]
+    },
+    "validator": {
+      "minimumDepositSBRIT": "1000",
+      "attestationRequirement": "per_transaction"
+    },
+    "notes": "Governance rules of the protocol. Accountable Node: approved jurisdictions, at least USD 10,000,000 in verifiable assets, deposit requirement (ADR) of 10,000 SBRIT accrued from rewards. Validator: deposit target of 1,000 SBRIT accrued from rewards. While a deposit is below its target, 95% of each reward is locked into it and 5% is paid out."
+  }
+}

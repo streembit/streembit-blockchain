@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "network": "devnet",
+  "chainId": 1337,
+  "dataDir": "./data/devnet/validator1",
+  "logLevel": "info",
+  "identity": {
+    "nodeId": "validator1",
+    "role": "validator",
+    "publicKey": "0386c6698405bf7072961c6a1ddd34340711928f4fb92452b25967d9cffa6654d4",
+    "privkeyEnv": "PRIVKEY_VALIDATOR_0001",
+    "deposit": "1000"
+  },
+  "consensus": {
+    "mode": "instant",
+    "minValidators": 2,
+    "blockTime": 0,
+    "depositMultiplier": 2
+  },
+  "sets": {
+    "setSize": 100,
+    "setWaitMs": 50,
+    "setTimeoutMs": 500,
+    "setTxBudgetMs": 3,
+    "poolLimit": 10000,
+    "verifyWorkers": 2
+  },
+  "p2p": {
+    "enabled": false
+  },
+  "rest": {
+    "host": "127.0.0.1",
+    "publicPort": 8084
+  },
+  "creators": [
+    {
+      "nodeId": "node1",
+      "publicKey": "02691814903c8c99024df7dd8e0b863393a6085aead12f5801ab7dde258b70f6f2"
+    }
+  ],
+  "bootstrap": {
+    "accountableNode": { "nodeId": "node1", "publicKey": "02691814903c8c99024df7dd8e0b863393a6085aead12f5801ab7dde258b70f6f2" },
+    "validators": [
+      { "validatorId": "validator1", "publicKey": "0386c6698405bf7072961c6a1ddd34340711928f4fb92452b25967d9cffa6654d4" },
+      { "validatorId": "validator2", "publicKey": "02c1ac4c2096fba66a31e925a7df53e3d31e51b98f3ea190f973cf23784bf51c15" }
+    ],
+    "approvalThreshold": 2,
+    "approvalSender": "validator1"
+  },
+  "peers": [
+    {
+      "nodeId": "node1",
+      "name": "Creator Node 1",
+      "roles": [ "creator", "public" ],
+      "baseUrl": "http://127.0.0.1:8080",
+      "publicKey": "02691814903c8c99024df7dd8e0b863393a6085aead12f5801ab7dde258b70f6f2"
+    }
+  ],
+  "testScript": {
+    "methodName": "observe"
+  }
+}
+

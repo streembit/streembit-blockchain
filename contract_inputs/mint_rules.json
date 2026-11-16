@@ -1,0 +1,10 @@
+{
+  "intervalMilliSeconds": 120000,
+  "amountPerInterval": "1000",
+  "accountableNodeShare": 10,
+  "validatorShare": 5,
+  "excludeSlashed": false,
+  "excludeUnbonding": false,
+  "notes": "TEST VALUES, NOT THE PROTOCOL SCHEDULE: 1000 SBRIT scheduled per 2-minute slot so that mints, deposits and payouts are visible in minutes. Before launch set the protocol values: intervalMilliSeconds 3600000 and amountPerInterval 100. Allocation: accountableNodeShare percent to each ACTIVE Accountable Node, validatorShare percent to each ACTIVE validator or an equal part of the remainder when that is less; what is not allocated is not minted."
+}
+

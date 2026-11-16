@@ -1,0 +1,30 @@
+{
+  "nodeId": "node1",
+  "publicKeys": [
+    "02691814903c8c99024df7dd8e0b863393a6085aead12f5801ab7dde258b70f6f2"
+  ],
+  "disclosure": {
+    "companyName": "Example Ltd",
+    "companyRegistration": "00000000",
+    "jurisdiction": "UK",
+    "verifiableAssets": "https://example.org/accounts.pdf",
+    "assetsUSD": "10200000"
+  },
+  "verifications": [
+    {
+      "method": "legal_business_registration",
+      "proof": "Companies House registration 00000000 verified on 2025-12-01",
+      "verifiedAt": 1764612000000
+    },
+    {
+      "method": "audited_financial_statements",
+      "proof": "FY2025 Net Assets 10.2M USD",
+      "verifiedAt": 1764612000000
+    },
+    {
+      "method": "jurisdiction_compliance_check",
+      "proof": "UK Companies House good standing certificate dated 2025-12-01",
+      "verifiedAt": 1764612000000
+    }
+  ]
+}

@@ -1,0 +1,199 @@
+# Streembit Blockchain Node
+
+## What this repository is for
+
+Streembit is a blockchain with the native asset SBRIT. This repository is the node: the program that runs the network. It receives signed transactions, checks them, builds blocks, runs the smart contracts and keeps the state of the chain. Every machine that takes part in the network runs this same program.
+
+The network has two kinds of participant. An Accountable Node is an identified business that produces the blocks. Validators are admitted participants that check each set of transactions and sign that it is valid before it goes into a block. This way of agreeing is called Proof of Collaboration. The role a machine plays is set in its configuration file.
+
+You need this repository if you want to run a validator or an Accountable Node, study or audit how the chain works, or develop the node and its contracts. To send SBRIT or build an application you do not need it: use the command line wallet `streembit-bc-cli` or the library `streembit-bc-sdk`.
+
+## Overview
+
+The reference node of the Streembit blockchain and its native asset SBRIT. Streembit uses Proof of Collaboration: an identified Accountable Node produces the blocks, and admitted validators attest the sets of transactions the blocks are built from. The protocol is defined in [docs/specifications/streembit-sbrit-protocol-specification.md](docs/specifications/streembit-sbrit-protocol-specification.md).
+
+The same program runs every role. The `identity.role` in the config file decides whether a node is the Accountable Node (`creator`) or a `validator`.
+
+License: MIT, see [LICENSE](LICENSE).
+
+## Requirements
+
+- Node.js 26 or later
+
+## Developers: devnet from source
+
+The repository ships a three-node devnet in `node/config/`:
+
+| Config | Role | Public API | Data directory |
+|---|---|---|---|
+| `devnet-node1.json` | creator | `0.0.0.0:8080` | `./data/devnet/node1` |
+| `devnet-validator1.json` | validator | `127.0.0.1:8084` | `./data/devnet/validator1` |
+| `devnet-validator2.json` | validator | `127.0.0.1:8081` | `./data/devnet/validator2` |
+
+1. Install and build. The build is required even for development: contract code is loaded from `dist/node/smart-contracts/`.
+   ```
+   npm install
+   npx tsc
+   ```
+2. Create `.env` from `.env.example`. Keep `CONSENSUS_MODE=instant` and `CONFIG_PATH=./node/config/devnet-node1.json`.
+3. Provide the private keys. `.env.example` holds placeholders only, so generate one key pair per key variable (`PRIVKEY_NODE_001`, `PRIVKEY_VALIDATOR_0001`, `PRIVKEY_VALIDATOR_0002`):
+   ```
+   node -e "import('streembit-bc-sdk').then(s => console.log(s.generateKeyPair()))"
+   ```
+   Put each private key in `.env`. In all three config files, replace the matching public key everywhere it appears: `identity`, `peers` and `bootstrap`.
+4. Create the chain, with no node running and one terminal per node. Each script starts its own node and does its side of the bootstrap with its own key only. See [scripts/bootstrap/README.md](scripts/bootstrap/README.md) for each step.
+   - The Accountable Node, with `CONFIG_PATH` from `.env`. It deletes its own data directory, creates the genesis block and waits for a validator:
+     ```
+     npm run bootstrap
+     ```
+   - Each validator, with `CONFIG_PATH` set in that terminal to its config (`./node/config/devnet-validator1.json`, `./node/config/devnet-validator2.json`; a value set in the terminal takes precedence over `.env`) and an empty data directory, so delete the validator data directories of an earlier chain first:
+     ```
+     npm run bootstrap:validator
+     ```
+   The Accountable Node deploys the contracts, publishes the rules and registers its application; the validators register and sign its approval. Each script then prints the final state (the ACTIVE participants, the block count and the tip hash) and ends on its own; all three terminals must show the same block count and tip hash.
+5. Start the nodes, one terminal each:
+   ```
+   npm run dev:creator
+   npm run dev:validator1
+   npm run dev:validator2
+   ```
+   These scripts open the node console (`--cli`); type `help` for the commands. To start a node without the console, run `npx tsx ./index.ts --config <file>`.
+
+A standalone user wallet console runs against a node's public API: `npx tsx wallet.ts`. It uses `NODE_URL` (default `http://127.0.0.1:8080`) and `WALLET_DATA_DIR` (default `./data/devnet/user`).
+
+## Operators: running the node on a server
+
+The node is built from source on the server, on Debian 13 with Node 26.
+
+1. Clone the repository, then install, build and test:
+   ```
+   git clone https://github.com/streembit/streembit-blockchain.git /opt/streembit-node
+   cd /opt/streembit-node
+   npm install --no-audit --no-fund
+   npm run build
+   npm test
+   ```
+2. Write the node config (see [Configuration](#configuration)). `network`, `chainId` and `bootstrap` must be identical to the network you join. `identity` is your own node, with the public key registered for it on chain. `peers` lists the nodes you exchange requests with.
+3. Create `/opt/streembit-node/.env` with `NODE_ENV=production`, `CONSENSUS_MODE=instant` and your private key under the variable named in `identity.privkeyEnv`. Make it readable by the service user only.
+4. Open `rest.publicPort` to your peers and the public.
+5. Run it under systemd. The working directory matters: `.env`, a relative `dataDir` and `logs/` resolve against it.
+   ```ini
+   [Unit]
+   Description=Streembit node
+   After=network-online.target
+
+   [Service]
+   User=streembit
+   WorkingDirectory=/opt/streembit-node
+   ExecStart=/usr/bin/node dist/index.js --config /etc/streembit/node.json
+   ExecReload=/bin/kill -HUP $MAINPID
+   Restart=on-failure
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+`systemctl reload <unit>` rereads the config file without restarting the node:
+
+- **Applied live:** `logLevel`, `peers` and `sets`. Removing `logLevel` returns to the level set by `LOGLEVEL` at start.
+- **Need a restart:** `rest.host`, `rest.publicPort`, `rest.corsOrigins`, `logMaxFileSize`, `logMaxFileCount`, `lookup`. The reload logs a warning and applies the rest.
+- **Never change while running:** `identity`, `network`, `chainId`, `dataDir`, `consensus`, `genesis`, `bootstrap`. A reload that changes one of them, or an invalid file, is rejected and the node keeps its current config.
+- Environment variables are read only at start.
+
+## Logging
+
+The node logs with [Pino](https://getpino.io). Every line is one JSON object, for example:
+
+```json
+{"level":30,"time":"2026-10-22T11:23:18.280Z","host":"validator-01","bindAddress":"0.0.0.0","port":8080,"msg":"[ExternalServer] P2P server listening"}
+```
+
+- `level` is numeric: trace 10, debug 20, info 30, warn 40, error 50.
+- `host` is the machine hostname, so the lines of several nodes can be filtered per node in Better Stack (for example `host:validator-01`).
+- Lines go to stdout (so `journalctl -u <unit>` shows them), to the log files under `logs/` in the working directory (or `LOG_DIR`), and to Better Stack when `BETTERSTACK_INGEST_URL` and `BETTERSTACK_SOURCE_TOKEN` are set. Writing runs in a worker thread and never blocks the node.
+- Log files rotate by size with [pino-roll](https://github.com/mcollina/pino-roll): the active file is `streembit_bc_log.<n>.log`, a new file starts when it reaches `logMaxFileSize` (default 50 MB), and only the newest `logMaxFileCount` rotated files (default 20) are kept. Both fields are in the config file and need a restart.
+- The level comes from `LOGLEVEL`, or `info` when `NODE_ENV=production` and `debug` otherwise; the config file's `logLevel` overrides it and is applied again on reload.
+- Field names containing pass, secret, token, priv or seed are logged as `***` at any depth.
+
+## Configuration
+
+The node reads one JSON file. Command line flags: `--config <file>`, `--data-dir <dir>`, `--network <devnet|testnet|mainnet>`, `--rest-host <addr>`, `--cli`. Any other flag is an error.
+
+| Field | Meaning |
+|---|---|
+| `version`, `network`, `chainId` | Config version, network name and chain id. |
+| `dataDir` | LevelDB directory. Precedence: `--data-dir`, `STREEMBIT_DATA_DIR`, `dataDir`, `./data/<network>/blockchain`. |
+| `identity` | This node: `nodeId`, `role` (`creator` or `validator`), `publicKey` (33-byte compressed, hex) and `privkeyEnv`, the environment variable that holds the private key. For a creator or validator, the node checks at start that the key pair matches. |
+| `rest.host`, `rest.publicPort` | Bind address (default `0.0.0.0`; `--rest-host` and `STREEMBIT_REST_HOST` override it) and port of the public and peer API. |
+| `rest.corsOrigins` | Browser origins allowed on the public API, such as `https://wallet.sbrit.org`. Default none. |
+| `peers` | Nodes this node exchanges requests with: `nodeId`, `name`, `roles`, `baseUrl`, `publicKey`. |
+| `bootstrap` | The published bootstrap policy, identical on every node: the Accountable Node, the genesis validators, the approval threshold and the approval sender. Genesis records it. |
+| `sets` | The set values: `setSize` (transactions per set), `setWaitMs` (wait for more transactions before a set is cut), `setTimeoutMs` and `setTxBudgetMs` (the set deadline: the base plus the budget per transaction), `poolLimit` (waiting transactions before new ones are refused) and `verifyWorkers` (worker threads for the signature checks). |
+| `consensus.minValidators` | Below this number of available validators an outage is logged at error; reported in the status. It never stops block production. |
+| `lookup` | Optional, Accountable Node only: the lookup worker of the external payment contract (`workerUrl`, `pollMs`, `resyncEvery`). |
+| `logLevel` | Optional: `error`, `warn`, `info`, `debug` or `trace`. Overrides `LOGLEVEL`. |
+| `logMaxFileSize`, `logMaxFileCount` | Optional log rotation: file size with a `k`, `m` or `g` unit (default `50m`) and rotated files kept (default 20). |
+| `testScript` | Devnet test runner (`testrunner` console command) only. |
+
+`p2p`, `creators`, `validators`, `identity.deposit` and the other `consensus` fields appear in the devnet files but the node does not read them. The consensus engine comes from `CONSENSUS_MODE`. Deposits and the validator and Accountable Node registries are on chain.
+
+**Peer rules.** Peer requests are signed. A node accepts a request only from a node in its own `peers` list, using that entry's `publicKey` and `roles` (`creator`, `validator` or `mirror`). Otherwise it answers 401 with reason `ERR_UNKNOWN_NODE` (or 403 `ERR_FORBIDDEN_ROLE`). Responses are signed and verified the same way, so two nodes that talk must list each other. A node's own entry in its `peers` list is ignored. A validator node must list at least one other peer with the `creator` role and a `baseUrl`, or the config is rejected.
+
+## Environment variables
+
+Loaded from `.env` in the working directory at start.
+
+| Variable | Use |
+|---|---|
+| `CONSENSUS_MODE` | Required by the node: `instant`. |
+| `PRIVKEY_*` | Private keys (64 hex characters), named by `identity.privkeyEnv`. |
+| `NODE_ENV` | `production` gives `info` logging. Otherwise the default is `debug`. |
+| `LOGLEVEL`, `LOG_DIR` | Log level and log directory (default `./logs`). |
+| `BETTERSTACK_INGEST_URL`, `BETTERSTACK_SOURCE_TOKEN` | Better Stack source; logs are shipped when both are set. |
+| `STREEMBIT_CONFIG`, `STREEMBIT_NETWORK`, `STREEMBIT_DATA_DIR`, `STREEMBIT_REST_HOST` | Defaults for `--config`, `--network`, `--data-dir` and `--rest-host`. |
+| `WALLET_PASSWORD` | HD wallet of the test runner. |
+| `CLI` | `1` opens the node console, like `--cli`. |
+| `CONFIG_PATH` | Config file for `npm run bootstrap` and `npm run bootstrap:validator`. |
+| `SCRIPTED_DEV_MODE` | `1` enables the devnet test runner. |
+
+## APIs
+
+All on `rest.publicPort` unless noted.
+
+| Routes | Access |
+|---|---|
+| `GET /api/v1/status`, `/api/v1/accounts/:address`, `/api/v1/transactions/:txid`, `/api/v1/contracts/:cid`; `POST /api/v1/transactions` | Public. The submit route takes a signed TRANSFER, CONTRACT_CALL or BOOTSTRAP_CALL, authorised by its own signature. The status carries the chain id, version, network, height and tip hash. On the Accountable Node it also carries `validators`: the number of network validators, the configured minimum, the ids of the unavailable, excluded and halted ones, and every validator's state. A validator that cannot be reached for a set is unavailable at once; an available one is probed on `/p2p/latest` after 5 seconds of silence, one that is out every 2 seconds. An uptime monitor can alert on the keyword `"unavailable":[]` going missing. On a validator the status carries `creator`, the Accountable Node's reachability; a halted node reports `halted`; an Accountable Node with a `lookup` section reports `lookup`. |
+| `POST /p2p/latest`, `/p2p/blocks`, `/p2p/statediffs` | Signed; peers with role `creator`, `validator` or `mirror`. |
+| `POST /p2p/stream/publish`, `/p2p/set` | Signed; peers with role `creator`. |
+| `POST /api/v1/multisig`; `GET /api/v1/multisig?signer=<publicKey>`, `/api/v1/multisig/:id`; `POST /api/v1/multisig/:id/signatures`, `/api/v1/multisig/:id/submit` | Public. Collects the signatures of a multisig contract call, such as a key change of the Accountable Node, for `streembit-cli` and the wallets. A request is parked only with its sender's own signature; every uploaded signature is checked against the record's signers; the last one submits the transaction. A transaction carries at most 3 signatures in Phase 1. |
+| `POST /multisig/list`, `/multisig/signature` | Signed; peers with role `creator` or `validator`. Collects the validators' signatures for the Accountable Node's approval during the bootstrap; refused once the bootstrap is complete. |
+
+**Key change of the Accountable Node.** Send a key change (`addKey`, `removeKey`) from a registered key that the node does not use, not from the node's identity key. The node sends transactions from the identity key's address on its own, and each one moves the sequence, which makes an open request stale. The first `addKey`, when the identity key is the only registered key, is the one exception.
+
+**Key change of a validator.** A validator adds or removes a registered key with `addKey` or `removeKey` on the validator contract, with the parameters `{ "validatorId": ..., "publicKey": ... }`. The request is sent from the address of a registered key of the validator and signed by that key, and an ACTIVE Accountable Node co-signs it: two signatures in all. The last registered key cannot be removed. When the removed key's address is the validator's reward address and deposit owner, both move to the address of the first remaining key.
+
+## Development
+
+```
+npm test              # unit tests (node --test with tsx)
+npm run type-check    # tsc --noEmit
+```
+
+| Path | Content |
+|---|---|
+| `index.ts` | Entry point: starts the node, optionally the console |
+| `node/src/` | Node: consensus, core types, storage, REST API, services |
+| `node/smart-contracts/` | Governance, Accountable Node, validator and external payment contracts |
+| `node/config/` | Devnet configs |
+| `cli/src/` | Node console commands |
+| `wallet/`, `wallet.ts` | HD wallet and the standalone wallet console |
+| `scripts/bootstrap/` | Chain bootstrap (genesis and registrations) |
+| `contract_inputs/` | Governance rules, mint rules and the Accountable Node application template used by the bootstrap |
+| `tests/unit/` | Unit tests |
+
+Signing, hashing, addresses, the wallet file and transaction building live in `streembit-bc-sdk`. Shared types and protocol constants live in `streembit-bc-types`.
+
+## Further documentation
+
+- [Protocol specification](docs/specifications/streembit-sbrit-protocol-specification.md)
+- [Chain bootstrap](scripts/bootstrap/README.md)

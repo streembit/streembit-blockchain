@@ -1,0 +1,174 @@
+/**
+ * Mint Epoch Scheduler
+ *
+ * Runs ONLY on creator nodes (IsCreatorIdentity() === true)
+ * Creates and submits mint transactions at scheduled intervals
+ *
+ * Service pattern - no dependency injection
+ */
+
+import { NSkey, MintRuleset } from 'streembit-bc-types';
+import { logger } from '../../common/util/logger';
+import { get } from '../../storage';
+import { SendMintTx } from '../../core/transaction/Transaction';
+import { getCurrentNodeIdentity } from "../../common/services/registry"
+import { decodeDeterministic, decodeDeterministicJSON } from 'streembit-bc-sdk';
+import { getGenesisTimestamp, getLatestEndedSlot, getMintSlot, isIssuanceEnded } from '../../core/mint/util';
+
+// Module state
+let timer: NodeJS.Timeout | null = null;
+let running = false;
+let schedulerActive = false;
+
+const TICK_INTERVAL_MS = 60000; 
+const TX_RETRY_DELAY_MS = 30000;
+
+/**
+ * Start the mint scheduler
+ * Called from bootstrap for creator nodes only
+ */
+export async function startMintScheduler(): Promise<void> {
+    if (schedulerActive) {
+        logger.warn('[MintScheduler] Already running');
+        return;
+    }
+
+    schedulerActive = true;
+    logger.info('[MintScheduler] Starting mint epoch scheduler');
+
+    try {
+        logger.info('[MintScheduler] First mint scheduled', { TICK_INTERVAL_MS });
+        scheduleNextTick(TICK_INTERVAL_MS);
+
+        //
+    } catch (error) {
+        logger.error('[MintScheduler] Failed to start scheduler', { error });
+        schedulerActive = false;
+        throw error;
+    }
+}
+
+/**
+ * Stop the mint scheduler
+ * Called during shutdown
+ */
+export function stopMintScheduler(): void {
+    if (timer) {
+        clearTimeout(timer);
+        timer = null;
+    }
+    schedulerActive = false;
+    running = false;
+    logger.info('[MintScheduler] Stopped');
+}
+
+/**
+ * Schedule next tick
+ */
+function scheduleNextTick(delay: number): void {
+    if (timer) {
+        clearTimeout(timer);
+    }
+
+    timer = setTimeout(() => {
+        tick().catch(error => {
+            logger.error('[MintScheduler] Tick failed', { error });
+        });
+    }, delay);
+
+    logger.debug('[MintScheduler] Next tick scheduled', { delayMs: delay });
+}
+
+/**
+ * Main scheduler tick
+ * Re-arms immediately even on error to keep loop running
+ */
+async function tick(): Promise<void> {
+    // Guard against concurrent ticks
+    if (running) {
+        logger.warn('[MintScheduler] Tick already running, skipping');
+        return;
+    }
+
+    if (!schedulerActive) {
+        logger.debug('[MintScheduler] Scheduler inactive, stopping tick loop');
+        return;
+    }
+
+    running = true;
+
+    try {
+
+        const nodeIdentity = await getCurrentNodeIdentity();
+
+        // Reload policy (may have changed)
+        const rulesVersion = await get(NSkey.governanceCurrentMintRules());
+        const version: number = parseInt(rulesVersion ? decodeDeterministic(rulesVersion) : '0', 10);
+        const rulesData = await get(NSkey.governanceMintRules(version));
+
+        if (!rulesData) {
+            logger.error('[MintScheduler] Mint rules not found', { version });
+            scheduleNextTick(TX_RETRY_DELAY_MS);
+            running = false;
+            return;
+        }
+
+        const rules = decodeDeterministicJSON<MintRuleset>(rulesData);
+
+        // Slot grid counted from genesis: a slot is mintable once it has ended
+        const genesisTimestamp = await getGenesisTimestamp();
+        const now = Date.now();
+        const latestEnded = getLatestEndedSlot(rules, now - genesisTimestamp);
+
+        const lastEpochData = await get(NSkey.mintLastProcessedEpoch());
+        const lastEpoch = lastEpochData ? parseInt(decodeDeterministic(lastEpochData), 10) : 0;
+
+        if (latestEnded >= 1 && latestEnded > lastEpoch) {
+            const slot = getMintSlot(rules, latestEnded);
+            if (isIssuanceEnded(slot)) {
+                logger.info(`[MintScheduler] SBRIT issuance has ended: slot ${latestEnded} ends after the issuance limit, stopping scheduler`);
+                stopMintScheduler();
+                return;
+            }
+
+            // Submit mint transaction for the latest ended slot; missed slots are not caught up
+            logger.debug('[MintScheduler] Submitting mint transaction', { slot: latestEnded });
+
+            if (!nodeIdentity.privateKey || !nodeIdentity.publicKey) {
+                throw new Error('Node identity missing keys for mint transaction');
+            }
+
+            const response = await SendMintTx(nodeIdentity.publicKey, nodeIdentity.privateKey);
+
+            if (response.includes('rejected')) {
+                logger.error('[MintScheduler] Mint transaction rejected', { response });
+                scheduleNextTick(TX_RETRY_DELAY_MS);
+                running = false;
+                return;
+            }
+
+            logger.debug('[MintScheduler] Mint transaction accepted', { response });
+        }
+
+        // Schedule the tick for the end of the next slot
+        const nextSlotNumber = Math.max(latestEnded, lastEpoch) + 1;
+        const nextSlot = getMintSlot(rules, nextSlotNumber);
+        if (isIssuanceEnded(nextSlot)) {
+            logger.info(`[MintScheduler] SBRIT issuance has ended: slot ${nextSlotNumber} ends after the issuance limit, stopping scheduler`);
+            stopMintScheduler();
+            return;
+        }
+
+        const delay = Math.max(genesisTimestamp + nextSlot.endOffset - Date.now(), 1000);
+        logger.debug('[MintScheduler] Next slot scheduled', { slot: nextSlotNumber, delayMs: delay });
+        scheduleNextTick(delay);
+
+        //
+    } catch (error) {
+        logger.error('[MintScheduler] Tick error', { error });
+        // Schedule retry on error
+        scheduleNextTick(TX_RETRY_DELAY_MS);
+    } finally {
+        running = false;
+    }
+}

@@ -1,0 +1,620 @@
+// tests/unit/node/consensus/engine/StateDiff.test.ts
+// Verifies statediff/<height>: built from the pass's per-transaction log and equal to the change in stored state
+// for a transfer, the validator fee, a mint and a contract call; written in the block's own batch so block and
+// diff are both present or both absent; block 1 identical whether written by the genesis routine or by the engine.
+
+import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
+import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
+// Load the transaction module first, as the application does, so the creator module cycle resolves in the same order
+import '../../../../../node/src/core/transaction/Transaction';
+import * as Store from '../../../../../node/src/storage/index';
+import type { KVDatabase, RangeOptions } from '../../../../../node/src/storage/database';
+import { StateBuilder } from '../../../../../node/src/consensus/engine/StateBuilder';
+import { processTransfer } from '../../../../../node/src/consensus/engine/TransferStateBuilder';
+import { handleBalanceChanges, applyFees } from '../../../../../node/src/consensus/engine/BatchOpHelper';
+import { Engine } from '../../../../../node/src/consensus/engine/Engine';
+import { CreateGenesis } from '../../../../../node/src/core/genesis/Genesis';
+import { computeBlockHash } from '../../../../../node/src/core/block/Block';
+import { attesterFeeAddress } from '../../../../../node/src/consensus/validators/ValidatorService';
+import { initRegistry } from '../../../../../node/src/common/services/registry';
+import { ChainId, Version, GetBootstrapPolicy } from '../../../../../node/src/common/services/config';
+import { dec } from '../../../../../node/src/common/services/decimal';
+import { generateKeyPair, createUserAddress, createContractAddress, buildTransferTx, computeTxId, encodeDeterministic, decodeDeterministic, decodeDeterministicJSON, signTransaction, SoftwareSigner } from 'streembit-bc-sdk';
+import { NSkey, AssetId, TxType, SBRIT_FEE_AMOUNT, SYSTEM_MINT_ADDRESS, MintReward, ContractLocation, ContractFiles } from 'streembit-bc-types';
+import type { Block, BatchOp, StateDiff, StateDiffAccount, Transaction, TransferTransaction, MintTx, ContractCallTransaction, BalanceChange, SetAttestation } from 'streembit-bc-types';
+
+const TIMESTAMP = 1760700000000;
+const creator = generateKeyPair();
+const CREATOR = createUserAddress(creator.publicKey);
+const attestor = generateKeyPair();
+const ATTESTOR = createUserAddress(attestor.publicKey);
+const CONTRACT = createContractAddress(ContractFiles.VALIDATOR, creator.publicKey, 1337);
+
+function newAddress(): string {
+    return createUserAddress(generateKeyPair().publicKey);
+}
+
+/** The attestation a block header names its attester with; the signature is not checked by SubmitBlock */
+function attestationOf(attesterPubKey: string, txs: Transaction[]): SetAttestation {
+    return { setNumber: 1, parentHash: 'ef'.repeat(32), validatorId: 'validator1', attestorPubKey: attesterPubKey, verdicts: txs.map(t => ({ txid: computeTxId(t), valid: true })), signature: 'sig' };
+}
+
+async function setBalance(address: string, amount: string): Promise<void> {
+    await Store.put(NSkey.accountBalance(address, AssetId.SBRIT), encodeDeterministic(amount));
+}
+
+/** The chain's Foundation keys: the treasury contract's signer policy, as the genesis block writes it */
+async function writeFoundationKeys(publicKeys: string[]): Promise<void> {
+    await Store.put(NSkey.treasuryCID(), encodeDeterministic(CONTRACT));
+    await Store.put(NSkey.contractState(CONTRACT, 'policy/authorizedSigners'), encodeDeterministic(JSON.stringify(publicKeys)));
+    await Store.put(NSkey.contractState(CONTRACT, 'policy/thresholdM'), encodeDeterministic('1'));
+}
+
+async function balance(address: string): Promise<string> {
+    const raw = await Store.get(NSkey.accountBalance(address, AssetId.SBRIT));
+    return raw ? decodeDeterministic(raw) : '0';
+}
+
+async function readDiff(height: number): Promise<StateDiff | null> {
+    const raw = await Store.get(NSkey.stateDiff(height));
+    return raw ? decodeDeterministicJSON<StateDiff>(raw) : null;
+}
+
+/** The block hash covers the header only, so each block gets its own timestamp; the header names the attester the fees go to */
+function blockOf(tx: Transaction, height: number, attesterPubKey: string = attestor.publicKey): Block {
+    return {
+        header: { chainId: ChainId(), version: Version(), txRoot: 'ef'.repeat(32), timestamp: TIMESTAMP + height, parentHash: 'ef'.repeat(32), attestation: attestationOf(attesterPubKey, [tx]), creatorApproval: { creatorId: 'test-node', creatorPubKey: '', signature: '' } } as Block['header'],
+        transactions: [tx]
+    };
+}
+
+function transferTx(from: string, to: string, amount: string, sequence: number): TransferTransaction {
+    return buildTransferTx({ chainId: ChainId(), version: Version(), from, to, amount, asset: AssetId.SBRIT, sequence, timestamp: TIMESTAMP });
+}
+
+function entryOf(diff: StateDiff, address: string): StateDiffAccount {
+    const account = diff.accounts.find(a => a.address === address && a.asset === AssetId.SBRIT);
+    if (!account) {
+        throw new Error(`No diff entry for ${address}`);
+    }
+    return account;
+}
+
+/** Every listed balance equals the stored balance after the batch, and the entries' changes sum to after minus before */
+async function expectMatchesState(diff: StateDiff, before: Map<string, string>): Promise<void> {
+    for (const account of diff.accounts) {
+        const after = await balance(account.address);
+        expect(account.balance).toBe(after);
+        const net = account.transactions.reduce((sum, t) => sum.plus(t.change), dec('0'));
+        expect(net.toString()).toBe(dec(after).minus(before.get(account.address) ?? '0').toString());
+    }
+}
+
+/**
+ * Run one transaction's state build in a savepoint of a fresh block view, credit the fees to the attester the
+ * header names, build the diff from the log, commit the view in one batch; return the diff and the balances before
+ */
+async function commitWithDiff(height: number, tx: Transaction, build: () => Promise<void>, addresses: string[], attesterPubKey: string = attestor.publicKey): Promise<{ diff: StateDiff; before: Map<string, string> }> {
+    const before = new Map<string, string>();
+    for (const address of addresses) {
+        before.set(address, await balance(address));
+    }
+    const block = blockOf(tx, height, attesterPubKey);
+    const hash = computeBlockHash(block);
+    const feeTo = await attesterFeeAddress(block.header.attestation);
+    const txid = computeTxId(tx);
+
+    const view = Store.newBlockView();
+    await Store.runPass(view, async () => {
+        const savepoint = view.child();
+        await Store.runPass(savepoint, build);
+        const merged = view.merge(savepoint);
+        if (feeTo !== null) {
+            await StateBuilder.creditFees(feeTo);
+        }
+        const fees = merged.fees.map(fee => ({ txid, asset: fee.asset, amount: fee.amount }));
+        await view.applyOps([await StateBuilder.addStateDiff(height, hash, block, [merged.entries], [txid], fees, feeTo)]);
+    });
+    await Store.batch(view.toBatchOps());
+
+    const diff = await readDiff(height);
+    if (!diff) {
+        throw new Error(`No diff stored for height ${height}`);
+    }
+    return { diff, before };
+}
+
+class TestEngine extends Engine {
+    constructor() {
+        super('instant');
+    }
+    public async create(): Promise<void> {}
+    async HandleTransaction(): Promise<void> {}
+    OnExtendedEvents(): void {}
+    protected ClearProcessedTransactions(): void {}
+    async BuildBlock(): Promise<Block> {
+        throw new Error('not used');
+    }
+}
+
+/** A store whose batch always fails, over a real in-memory store, to show a failed commit leaves neither block nor diff */
+function failingBatchStore(db: KVDatabase): KVDatabase {
+    return {
+        get: (key: string) => db.get(key),
+        has: (key: string) => db.has(key),
+        iterate: (options?: RangeOptions) => db.iterate(options),
+        put: (key: string, value: Uint8Array) => db.put(key, value),
+        del: (key: string) => db.del(key),
+        batch: async () => {
+            throw new Error('batch write failed');
+        },
+        close: () => db.close()
+    };
+}
+
+describe('StateBuilder.addStateDiff - built from the pass, equal to the change in state', () => {
+    beforeAll(async () => {
+        setupTests('state-diff');
+        Store.configureStorage(await Store.makeStorage('memory', { type: 'memory' }));
+        await writeFoundationKeys([generateKeyPair().publicKey]);
+    });
+
+    afterAll(() => {
+        cleanupTestEnvironment('state-diff');
+    });
+
+    it('transfer: sender sent, recipient received, attesting validator fee, sender sequence', async () => {
+        const alice = newAddress();
+        const bob = newAddress();
+        await setBalance(alice, '100');
+        const tx = transferTx(alice, bob, '5', 1);
+
+        const { diff, before } = await commitWithDiff(2, tx, () => processTransfer(tx), [alice, bob, ATTESTOR]);
+        const txid = computeTxId(tx);
+
+        expect(diff.accounts.length).toBe(3);
+        expect(entryOf(diff, alice)).toEqual({ address: alice, asset: AssetId.SBRIT, balance: '94.99', sequence: 1, transactions: [{ txid, role: 'sent', change: '-5.01' }] });
+        expect(entryOf(diff, bob)).toEqual({ address: bob, asset: AssetId.SBRIT, balance: '5', transactions: [{ txid, role: 'received', change: '5' }] });
+        expect(entryOf(diff, ATTESTOR).transactions).toEqual([{ txid, role: 'fee', change: '0.01' }]);
+        await expectMatchesState(diff, before);
+    });
+
+    it('validator fee: a recipient who is also the attestor gets two entries, the transfer it received and the fee (the mirror keys history by address, asset, transaction and role)', async () => {
+        const alice = newAddress();
+        const bobKeys = generateKeyPair();
+        const bob = createUserAddress(bobKeys.publicKey);
+        await setBalance(alice, '20');
+        const tx = transferTx(alice, bob, '5', 1);
+
+        const { diff, before } = await commitWithDiff(3, tx, () => processTransfer(tx), [alice, bob], bobKeys.publicKey);
+        const txid = computeTxId(tx);
+
+        expect(diff.accounts.length).toBe(2);
+        expect(entryOf(diff, bob)).toEqual({ address: bob, asset: AssetId.SBRIT, balance: '5.01', transactions: [{ txid, role: 'received', change: '5' }, { txid, role: 'fee', change: '0.01' }] });
+        await expectMatchesState(diff, before);
+    });
+
+    it('validator fee: a sender who is also the attestor gets two entries, the amount and fee it paid and the fee it earned', async () => {
+        const aliceKeys = generateKeyPair();
+        const alice = createUserAddress(aliceKeys.publicKey);
+        const bob = newAddress();
+        await setBalance(alice, '100');
+        const tx = transferTx(alice, bob, '5', 1);
+
+        const { diff, before } = await commitWithDiff(8, tx, () => processTransfer(tx), [alice, bob], aliceKeys.publicKey);
+        const txid = computeTxId(tx);
+
+        expect(diff.accounts.length).toBe(2);
+        expect(entryOf(diff, alice)).toEqual({ address: alice, asset: AssetId.SBRIT, balance: '95', sequence: 1, transactions: [{ txid, role: 'sent', change: '-5.01' }, { txid, role: 'fee', change: '0.01' }] });
+        expect(entryOf(diff, bob)).toEqual({ address: bob, asset: AssetId.SBRIT, balance: '5', transactions: [{ txid, role: 'received', change: '5' }] });
+        await expectMatchesState(diff, before);
+    });
+
+    it('contract call by the attester: a sent entry with the amount and the fee it paid, and a fee entry for the fee it earned', async () => {
+        const callerKeys = generateKeyPair();
+        const caller = createUserAddress(callerKeys.publicKey);
+        await setBalance(caller, '100');
+        const contractBefore = await balance(CONTRACT);
+        const callTx: ContractCallTransaction = {
+            version: Version(), chainId: ChainId(), type: TxType.CONTRACT_CALL, from: caller, to: CONTRACT, amount: '10', asset: AssetId.SBRIT, sequence: 1,
+            timestamp: TIMESTAMP, salt: '12'.repeat(16), signature: [], fee: { amount: SBRIT_FEE_AMOUNT, asset: AssetId.SBRIT },
+            data: '', method: 'deposit', codeHash: '', sandboxHash: '', cid: CONTRACT, location: ContractLocation.FS
+        };
+        const changes: BalanceChange[] = [
+            { address: caller, asset: AssetId.SBRIT, oldBalance: '100', change: 'debit', amount: '10', newBalance: '90' },
+            { address: CONTRACT, asset: AssetId.SBRIT, oldBalance: contractBefore, change: 'credit', amount: '10', newBalance: dec(contractBefore).plus('10').toString() }
+        ];
+        const build = async (): Promise<void> => {
+            const view = Store.requireView();
+            await handleBalanceChanges(changes);
+            await applyFees(caller, AssetId.SBRIT);
+            await view.applyOps([StateBuilder.updateSequence(caller, 1)]);
+            view.addFee(AssetId.SBRIT, SBRIT_FEE_AMOUNT);
+        };
+
+        const { diff, before } = await commitWithDiff(9, callTx, build, [caller, CONTRACT], callerKeys.publicKey);
+        const txid = computeTxId(callTx);
+
+        expect(entryOf(diff, caller)).toEqual({ address: caller, asset: AssetId.SBRIT, balance: '90', sequence: 1, transactions: [{ txid, role: 'sent', change: '-10.01' }, { txid, role: 'fee', change: '0.01' }] });
+        expect(entryOf(diff, CONTRACT).transactions).toEqual([{ txid, role: 'contract', change: '10' }]);
+        await expectMatchesState(diff, before);
+    });
+
+    it('contract call crediting the attester: a contract entry for what the contract paid and a fee entry for the fee, never a fee role from the call\'s own writes', async () => {
+        const attesterKeys = generateKeyPair();
+        const attester = createUserAddress(attesterKeys.publicKey);
+        const caller = newAddress();
+        await setBalance(caller, '100');
+        const callTx: ContractCallTransaction = {
+            version: Version(), chainId: ChainId(), type: TxType.CONTRACT_CALL, from: caller, to: CONTRACT, amount: '10', asset: AssetId.SBRIT, sequence: 1,
+            timestamp: TIMESTAMP, salt: 'ef'.repeat(16), signature: [], fee: { amount: SBRIT_FEE_AMOUNT, asset: AssetId.SBRIT },
+            data: '', method: 'payout', codeHash: '', sandboxHash: '', cid: CONTRACT, location: ContractLocation.FS
+        };
+        // The contract pays 10 of the caller's amount to the attester's address
+        const changes: BalanceChange[] = [
+            { address: caller, asset: AssetId.SBRIT, oldBalance: '100', change: 'debit', amount: '10', newBalance: '90' },
+            { address: attester, asset: AssetId.SBRIT, oldBalance: '0', change: 'credit', amount: '10', newBalance: '10' }
+        ];
+        const build = async (): Promise<void> => {
+            const view = Store.requireView();
+            await handleBalanceChanges(changes);
+            await applyFees(caller, AssetId.SBRIT);
+            await view.applyOps([StateBuilder.updateSequence(caller, 1)]);
+            view.addFee(AssetId.SBRIT, SBRIT_FEE_AMOUNT);
+        };
+
+        const { diff, before } = await commitWithDiff(7, callTx, build, [caller, attester], attesterKeys.publicKey);
+        const txid = computeTxId(callTx);
+
+        expect(entryOf(diff, attester)).toEqual({ address: attester, asset: AssetId.SBRIT, balance: '10.01', transactions: [{ txid, role: 'contract', change: '10' }, { txid, role: 'fee', change: '0.01' }] });
+        expect(entryOf(diff, caller).transactions).toEqual([{ txid, role: 'sent', change: '-10.01' }]);
+        await expectMatchesState(diff, before);
+    });
+
+    it('mint attested by a validator it pays: its allocation is one entry, and no fee is paid', async () => {
+        const attesterKeys = generateKeyPair();
+        const attester = createUserAddress(attesterKeys.publicKey);
+        await setBalance(CREATOR, '50');
+        const mintTx: MintTx = {
+            version: Version(), chainId: ChainId(), type: TxType.SBRIT_MINT, from: SYSTEM_MINT_ADDRESS, to: SYSTEM_MINT_ADDRESS, amount: '0', asset: AssetId.SBRIT,
+            sequence: 0, timestamp: TIMESTAMP, salt: 'ab'.repeat(16), signature: [{ publickey: creator.publicKey, signature: '' }],
+            fee: null,
+            policyVersion: 1, epochId: 2, issuedTotal: '250', allocations: [{ address: attester, amount: '250', reason: MintReward.VALIDATOR }]
+        };
+        // The writes processMint makes: the allocation only; a scheduled mint is fee-free
+        const build = async (): Promise<void> => {
+            const view = Store.requireView();
+            await view.put(NSkey.accountBalance(attester, AssetId.SBRIT), encodeDeterministic('250'));
+        };
+
+        const { diff, before } = await commitWithDiff(6, mintTx, build, [attester, CREATOR], attesterKeys.publicKey);
+        const txid = computeTxId(mintTx);
+
+        expect(entryOf(diff, attester)).toEqual({ address: attester, asset: AssetId.SBRIT, balance: '250', transactions: [{ txid, role: 'received', change: '250' }] });
+        expect(diff.accounts.some(a => a.address === CREATOR)).toBe(false);
+        expect(await balance(CREATOR)).toBe('50');
+        await expectMatchesState(diff, before);
+    });
+
+    it('mint paying its own signer: the signer\'s reward address is received with the payout, never sent', async () => {
+        const signerKeys = generateKeyPair();
+        const signer = createUserAddress(signerKeys.publicKey);
+        const contractBefore = await balance(CONTRACT);
+        const mintTx: MintTx = {
+            version: Version(), chainId: ChainId(), type: TxType.SBRIT_MINT, from: SYSTEM_MINT_ADDRESS, to: SYSTEM_MINT_ADDRESS, amount: '0', asset: AssetId.SBRIT,
+            sequence: 0, timestamp: TIMESTAMP, salt: '34'.repeat(16), signature: [{ publickey: signerKeys.publicKey, signature: '' }],
+            fee: null,
+            policyVersion: 1, epochId: 3, issuedTotal: '10', allocations: [{ address: signer, amount: '10', reason: MintReward.CREATOR }]
+        };
+        // The writes processMint makes: the contract's locked credit and the payout to the signer's own address
+        const locked: BalanceChange = { address: CONTRACT, asset: AssetId.SBRIT, oldBalance: contractBefore, change: 'credit', amount: '6', newBalance: dec(contractBefore).plus('6').toString() };
+        const build = async (): Promise<void> => {
+            const view = Store.requireView();
+            await handleBalanceChanges([locked]);
+            await view.put(NSkey.accountBalance(signer, AssetId.SBRIT), encodeDeterministic('4'));
+        };
+
+        const { diff, before } = await commitWithDiff(10, mintTx, build, [signer, CONTRACT, ATTESTOR]);
+        const txid = computeTxId(mintTx);
+
+        expect(diff.accounts.length).toBe(2);
+        expect(entryOf(diff, signer)).toEqual({ address: signer, asset: AssetId.SBRIT, balance: '4', transactions: [{ txid, role: 'received', change: '4' }] });
+        expect(entryOf(diff, CONTRACT).transactions).toEqual([{ txid, role: 'contract', change: '6' }]);
+        expect(diff.accounts.some(a => a.address === ATTESTOR)).toBe(false);
+        await expectMatchesState(diff, before);
+    });
+
+    it('mint: payout received, locked reward on the contract, no fee from the creator and none to the attestor', async () => {
+        const validator = newAddress();
+        await setBalance(CONTRACT, '10');
+        await setBalance(CREATOR, '50');
+        const mintTx: MintTx = {
+            version: Version(), chainId: ChainId(), type: TxType.SBRIT_MINT, from: SYSTEM_MINT_ADDRESS, to: SYSTEM_MINT_ADDRESS, amount: '0', asset: AssetId.SBRIT,
+            sequence: 0, timestamp: TIMESTAMP, salt: 'ab'.repeat(16), signature: [{ publickey: creator.publicKey, signature: '' }],
+            fee: null,
+            policyVersion: 1, epochId: 1, issuedTotal: '5', allocations: [{ address: validator, amount: '5', reason: MintReward.VALIDATOR }]
+        };
+        // The writes processMint makes: the contract's locked credit and the payout; a scheduled mint is fee-free
+        const locked: BalanceChange = { address: CONTRACT, asset: AssetId.SBRIT, oldBalance: '10', change: 'credit', amount: '3', newBalance: '13' };
+        const build = async (): Promise<void> => {
+            const view = Store.requireView();
+            await handleBalanceChanges([locked]);
+            await view.put(NSkey.accountBalance(validator, AssetId.SBRIT), encodeDeterministic('2'));
+        };
+
+        const { diff, before } = await commitWithDiff(4, mintTx, build, [validator, CONTRACT, CREATOR, ATTESTOR]);
+        const txid = computeTxId(mintTx);
+
+        expect(diff.accounts.length).toBe(2);
+        expect(entryOf(diff, validator).transactions).toEqual([{ txid, role: 'received', change: '2' }]);
+        expect(entryOf(diff, CONTRACT).transactions).toEqual([{ txid, role: 'contract', change: '3' }]);
+        expect(diff.accounts.some(a => a.address === CREATOR || a.address === ATTESTOR)).toBe(false);
+        await expectMatchesState(diff, before);
+    });
+
+    it('contract call: caller sent, the contract and a third account it pays are contract, attestor fee', async () => {
+        const caller = newAddress();
+        const other = newAddress();
+        await setBalance(caller, '100');
+        const contractBefore = await balance(CONTRACT);
+        const callTx: ContractCallTransaction = {
+            version: Version(), chainId: ChainId(), type: TxType.CONTRACT_CALL, from: caller, to: CONTRACT, amount: '10', asset: AssetId.SBRIT, sequence: 1,
+            timestamp: TIMESTAMP, salt: 'cd'.repeat(16), signature: [], fee: { amount: SBRIT_FEE_AMOUNT, asset: AssetId.SBRIT },
+            data: '', method: 'deposit', codeHash: '', sandboxHash: '', cid: CONTRACT, location: ContractLocation.FS
+        };
+        // The writes processContractCall makes: the contract's balance changes, the fee debit, the sequence, the fee for the attester
+        const changes: BalanceChange[] = [
+            { address: caller, asset: AssetId.SBRIT, oldBalance: '100', change: 'debit', amount: '10', newBalance: '90' },
+            { address: CONTRACT, asset: AssetId.SBRIT, oldBalance: contractBefore, change: 'credit', amount: '9', newBalance: dec(contractBefore).plus('9').toString() },
+            { address: other, asset: AssetId.SBRIT, oldBalance: '0', change: 'credit', amount: '1', newBalance: '1' }
+        ];
+        const build = async (): Promise<void> => {
+            const view = Store.requireView();
+            await handleBalanceChanges(changes);
+            await applyFees(caller, AssetId.SBRIT);
+            await view.applyOps([StateBuilder.updateSequence(caller, 1)]);
+            view.addFee(AssetId.SBRIT, SBRIT_FEE_AMOUNT);
+        };
+
+        const { diff, before } = await commitWithDiff(5, callTx, build, [caller, CONTRACT, other, ATTESTOR]);
+        const txid = computeTxId(callTx);
+
+        expect(diff.accounts.length).toBe(4);
+        expect(entryOf(diff, caller)).toEqual({ address: caller, asset: AssetId.SBRIT, balance: '89.99', sequence: 1, transactions: [{ txid, role: 'sent', change: '-10.01' }] });
+        expect(entryOf(diff, CONTRACT).transactions).toEqual([{ txid, role: 'contract', change: '9' }]);
+        expect(entryOf(diff, other).transactions).toEqual([{ txid, role: 'contract', change: '1' }]);
+        expect(entryOf(diff, ATTESTOR).transactions).toEqual([{ txid, role: 'fee', change: '0.01' }]);
+        await expectMatchesState(diff, before);
+    });
+});
+
+describe('StateBuilder.addStateDiff - two transactions of one block writing the same balance', () => {
+    beforeAll(async () => {
+        setupTests('state-diff-chain');
+        Store.configureStorage(await Store.makeStorage('memory', { type: 'memory' }));
+    });
+
+    afterAll(() => {
+        cleanupTestEnvironment('state-diff-chain');
+    });
+
+    it('the second change is measured from the first transaction\'s balance, not from storage', async () => {
+        // Genesis allocation writes set the balance, so a repeated address ends at the second amount. The
+        // builder must report +A then B - A, summing to the state.
+        const target = newAddress();
+        const first = transferTx(newAddress(), target, '30', 1);
+        const second = transferTx(newAddress(), target, '20', 1);
+        const block: Block = { ...blockOf(first, 1), transactions: [first, second] };
+        const balanceKey = NSkey.accountBalance(target, AssetId.SBRIT);
+        const txOps: BatchOp[][] = [
+            [{ type: 'put', key: balanceKey, value: encodeDeterministic('30') }],
+            [{ type: 'put', key: balanceKey, value: encodeDeterministic('20') }]
+        ];
+
+        const view = Store.newBlockView();
+        await Store.runPass(view, async () => {
+            const txLogs = [];
+            for (const ops of txOps) {
+                const savepoint = view.child();
+                await savepoint.applyOps(ops);
+                txLogs.push(view.merge(savepoint).entries);
+            }
+            await view.applyOps([await StateBuilder.addStateDiff(1, computeBlockHash(block), block, txLogs, [computeTxId(first), computeTxId(second)], [], null)]);
+        });
+        await Store.batch(view.toBatchOps());
+
+        const diff = await readDiff(1);
+        const entry = entryOf(diff!, target);
+        expect(entry.balance).toBe('20');
+        expect(await balance(target)).toBe('20');
+        expect(entry.transactions).toEqual([
+            { txid: computeTxId(first), role: 'received', change: '30' },
+            { txid: computeTxId(second), role: 'received', change: '-10' }
+        ]);
+    });
+
+    it('carries the contract, identity and lookup cells the block wrote: the last value per key, null when deleted, sorted, nothing else', async () => {
+        const first = transferTx(newAddress(), newAddress(), '1', 1);
+        const second = transferTx(newAddress(), newAddress(), '1', 1);
+        const block: Block = { ...blockOf(first, 2), transactions: [first, second] };
+        const saleKey = NSkey.contractState(CONTRACT, 'external-payments/sale/s1');
+        const openKey = NSkey.contractState(CONTRACT, 'external-payments/open/Sseller/s1');
+        const identityKey = NSkey.identity('Sseller');
+        const lookupKey = NSkey.lookupRequest(CONTRACT, 's1:payment');
+        const transientKey = NSkey.contractState(CONTRACT, 'transient');
+        const txOps: BatchOp[][] = [
+            [
+                { type: 'put', key: saleKey, value: encodeDeterministic('{"state":"OPEN"}') },
+                { type: 'put', key: openKey, value: encodeDeterministic('1') },
+                { type: 'put', key: lookupKey, value: encodeDeterministic('{"id":"s1:payment"}') },
+                { type: 'put', key: transientKey, value: encodeDeterministic('x') },
+                { type: 'put', key: NSkey.accountBalance(CONTRACT, AssetId.SBRIT), value: encodeDeterministic('5') }
+            ],
+            [
+                { type: 'put', key: saleKey, value: encodeDeterministic('{"state":"ACCEPTED"}') },
+                { type: 'put', key: identityKey, value: encodeDeterministic('{"status":"active"}') },
+                { type: 'del', key: lookupKey },
+                { type: 'del', key: transientKey },
+                { type: 'put', key: NSkey.contractCodeBytes('ab'.repeat(32), '1'), value: encodeDeterministic('code') }
+            ]
+        ];
+
+        const view = Store.newBlockView();
+        await Store.runPass(view, async () => {
+            const txLogs = [];
+            for (const ops of txOps) {
+                const savepoint = view.child();
+                await savepoint.applyOps(ops);
+                txLogs.push(view.merge(savepoint).entries);
+            }
+            await view.applyOps([await StateBuilder.addStateDiff(2, computeBlockHash(block), block, txLogs, [computeTxId(first), computeTxId(second)], [], null)]);
+        });
+        await Store.batch(view.toBatchOps());
+
+        const diff = await readDiff(2);
+        expect(diff!.cells).toEqual([
+            { key: identityKey, value: '{"status":"active"}' },
+            { key: lookupKey, value: null },
+            { key: openKey, value: '1' },
+            { key: saleKey, value: '{"state":"ACCEPTED"}' },
+            { key: transientKey, value: null }
+        ].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)));
+    });
+
+    it('a block that writes no cell carries an empty cells list', async () => {
+        const tx = transferTx(newAddress(), newAddress(), '1', 1);
+        const block = blockOf(tx, 3);
+        const view = Store.newBlockView();
+        await Store.runPass(view, async () => {
+            const savepoint = view.child();
+            await savepoint.applyOps([{ type: 'put', key: NSkey.accountBalance(tx.to, AssetId.SBRIT), value: encodeDeterministic('1') }]);
+            const entries = view.merge(savepoint).entries;
+            await view.applyOps([await StateBuilder.addStateDiff(3, computeBlockHash(block), block, [entries], [computeTxId(tx)], [], null)]);
+        });
+        await Store.batch(view.toBatchOps());
+        expect((await readDiff(3))!.cells).toEqual([]);
+    });
+});
+
+describe('Engine.SubmitBlock - the diff is in the block batch', () => {
+    const engine = new TestEngine();
+    const aliceKeys = generateKeyPair();
+    const alice = createUserAddress(aliceKeys.publicKey);
+    const bob = newAddress();
+    let db: KVDatabase;
+
+    /** The engine's pass checks the transaction as a receiving node does: signed by the sender */
+    async function signedTransfer(amount: string, sequence: number): Promise<TransferTransaction> {
+        return signTransaction(transferTx(alice, bob, amount, sequence), [new SoftwareSigner(aliceKeys.privateKey)]);
+    }
+
+    beforeAll(async () => {
+        setupTests('state-diff-engine');
+        db = await Store.makeStorage('memory', { type: 'memory' });
+        Store.configureStorage(db);
+        // The creator is an admitted Accountable Node with a deposit covering the transfers (D >= 2 x TV)
+        await Store.put(NSkey.accountableNodeData('test-node'), Buffer.from(JSON.stringify({ nodeId: 'test-node', deposit: { amount: '1000000', depositFrom: '' } })));
+        // A chain of one block, so the next block is an ordinary one-transaction block
+        await Store.put(NSkey.metaBlockCount(), encodeDeterministic('1'));
+        await Store.put(NSkey.genesisTimestamp(), encodeDeterministic(String(TIMESTAMP - 1000)));
+        await writeFoundationKeys([generateKeyPair().publicKey]);
+        await setBalance(alice, '100');
+    });
+
+    afterAll(() => {
+        cleanupTestEnvironment('state-diff-engine');
+    });
+
+    it('writes statediff/<height> for the committed block, the fee to the attester the header names', async () => {
+        const tx = await signedTransfer('7', 1);
+        const block = blockOf(tx, 2);
+        await engine.SubmitBlock(block, { propagate: false });
+
+        const diff = await readDiff(2);
+        expect(diff).not.toBeNull();
+        expect(diff!.height).toBe(2);
+        expect(diff!.hash).toBe(computeBlockHash(block));
+        expect(entryOf(diff!, alice)).toEqual({ address: alice, asset: AssetId.SBRIT, balance: '92.99', sequence: 1, transactions: [{ txid: computeTxId(tx), role: 'sent', change: '-7.01' }] });
+        expect(await balance(alice)).toBe('92.99');
+        expect(await balance(bob)).toBe('7');
+        expect(await balance(ATTESTOR)).toBe('0.01');
+        expect(entryOf(diff!, ATTESTOR).transactions).toEqual([{ txid: computeTxId(tx), role: 'fee', change: '0.01' }]);
+        expect(await Store.getBlocksCount()).toBe(2);
+        expect(await Store.getTipHash()).toBe(computeBlockHash(block));
+    });
+
+    it('the published marker is in the block batch: a committed block is a published block', async () => {
+        const tx = await signedTransfer('1', 2);
+        const block = blockOf(tx, 3);
+        await engine.SubmitBlock(block, { propagate: false });
+
+        expect(await Store.getBlocksCount()).toBe(3);
+        expect(await Store.has(NSkey.publishedMarker(computeBlockHash(block)))).toBe(true);
+        expect(await balance(alice)).toBe('91.98');
+    });
+
+    it('leaves neither block, diff nor marker when the batch fails', async () => {
+        Store.configureStorage(failingBatchStore(db));
+        const tx = await signedTransfer('1', 3);
+        const block = blockOf(tx, 4);
+        const hash = computeBlockHash(block);
+
+        await expect(engine.SubmitBlock(block, { propagate: false })).rejects.toThrow('batch write failed');
+
+        Store.configureStorage(db);
+        expect(await Store.getBlock(hash)).toBeNull();
+        expect(await readDiff(4)).toBeNull();
+        expect(await Store.has(NSkey.publishedMarker(hash))).toBe(false);
+        expect(await balance(alice)).toBe('91.98');
+    });
+});
+
+describe('Genesis block - the same statediff/1 from the genesis routine and from the engine', () => {
+    let genesisDiff: StateDiff | null = null;
+    let genesisBlock: Block | null = null;
+
+    beforeAll(async () => {
+        setupTests('state-diff-genesis');
+        await initRegistry();
+        Store.configureStorage(await Store.makeStorage('memory', { type: 'memory' }));
+        await CreateGenesis();
+        const tip = await Store.getTipHash();
+        genesisBlock = tip ? await Store.getBlock(tip) : null;
+        genesisDiff = await readDiff(1);
+    });
+
+    afterAll(() => {
+        cleanupTestEnvironment('state-diff-genesis');
+    });
+
+    it('the genesis routine writes statediff/1 for the single policy transaction, with no account and no cell', () => {
+        expect(genesisBlock).not.toBeNull();
+        expect(genesisDiff).not.toBeNull();
+        expect(genesisDiff!.height).toBe(1);
+        expect(genesisDiff!.hash).toBe(computeBlockHash(genesisBlock!));
+        expect(genesisBlock!.transactions.map(tx => tx.type)).toEqual([TxType.GENESIS]);
+        expect(genesisBlock!.transactions[0].amount).toBe('0');
+        expect(genesisDiff!.accounts).toEqual([]);
+        expect(genesisDiff!.cells).toEqual([]);
+    });
+
+    it('the genesis block records the bootstrap policy of the config, and creates no SBRIT', async () => {
+        const recorded = await Store.get(NSkey.bootstrapPolicy());
+        expect(recorded).not.toBeNull();
+        expect(JSON.parse(Buffer.from(recorded!).toString())).toEqual(GetBootstrapPolicy());
+        expect((await Store.get(NSkey.treasuryCID())) ?? null).toBeNull();
+    });
+
+    it('the engine applying the same block writes an identical statediff/1', async () => {
+        Store.configureStorage(await Store.makeStorage('memory', { type: 'memory' }));
+        await new TestEngine().SubmitBlock(genesisBlock!, { propagate: false });
+        expect(await readDiff(1)).toEqual(genesisDiff);
+    });
+
+    it('a receiving node syncing block 1 applies it through the inbound path, with the fixed genesis signatures', async () => {
+        Store.configureStorage(await Store.makeStorage('memory', { type: 'memory' }));
+        await new TestEngine().ApplyInboundBlock(JSON.parse(JSON.stringify(genesisBlock)), 1);
+        expect(await readDiff(1)).toEqual(genesisDiff);
+        expect(await Store.getBlocksCount()).toBe(1);
+    });
+});

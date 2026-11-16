@@ -1,0 +1,225 @@
+/**
+ * Storage Module Entry Point
+ * 
+ * Exports all storage-related functionality for the Streembit blockchain.
+ */
+
+
+// Port interfaces
+export {
+  type RangeOptions,
+  type StorageMetrics
+} from './database';
+
+// Factory functions
+export {
+    makeStorage,
+    createStorageFromConfig,
+    DefaultStorageConfigs,
+    getStorageConfigForNetwork,
+    type StorageType,
+    type StorageConfig
+} from './factory';
+
+// --- Active storage singleton (service pattern) ---
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { KVDatabase, RangeOptions } from './database';
+import { deserializeBlock } from '../core/block/Block';
+import type { Block, BlockIndex, BatchOp } from 'streembit-bc-types';
+import {  NSkey } from 'streembit-bc-types';
+import { AppError, ErrorCode } from '../common/errors';
+import { StateView } from './StateView';
+
+export { StateView } from './StateView';
+export type { StateReader, StateLogEntry, FeeEntry, MergeResult } from './StateView';
+
+let activeDB: KVDatabase | null = null;
+
+// --- The pass: the state view every read consults and every write goes through ---
+// A pass (one block being applied) runs inside runPass(view, fn). Within it, get and has read through the view
+// (its layer, then the committed store); put, del, batch and iterate are refused, so a write the overlay missed
+// fails in the pass instead of reaching the disk. The commit runs after the pass, outside this context.
+const passContext = new AsyncLocalStorage<StateView>();
+
+/** A block layer over the committed store: the view a pass runs on */
+export function newBlockView(): StateView {
+    const active = ensureConfigured();
+    return new StateView({ get: (key: string) => active.get(key) });
+}
+
+/** Run fn as a pass on the view; nested for a transaction's savepoint (view.child()) */
+export function runPass<T>(view: StateView, fn: () => Promise<T>): Promise<T> {
+    return passContext.run(view, fn);
+}
+
+/** The view of the running pass, undefined outside a pass */
+export function currentView(): StateView | undefined {
+    return passContext.getStore();
+}
+
+/** The view of the running pass; a state write outside a pass is an error */
+export function requireView(): StateView {
+    const view = passContext.getStore();
+    if (!view) {
+        throw new AppError(ErrorCode.ERR_INTERNAL, 'No state view: state is written only inside a pass');
+    }
+    return view;
+}
+
+function refuseInPass(operation: string): void {
+    if (passContext.getStore()) {
+        throw new AppError(ErrorCode.ERR_INTERNAL, `Storage ${operation} inside a pass: every write goes through the state view`, { operation });
+    }
+}
+
+/** Configure once at bootstrap (app/bootstrap.ts) */
+export function configureStorage(database: KVDatabase) {
+    activeDB = database;
+}
+
+function ensureConfigured(): KVDatabase {
+    if (!activeDB) {
+        throw new AppError(
+            ErrorCode.ERR_STORAGE_NOT_CONFIGURED,
+            'Storage not configured',
+            { hint: 'Call configureStorage() at bootstrap' }
+        );
+    }
+    else {
+        return activeDB;
+    }
+}
+
+/** Convenience facades used by the rest of the codebase (no DI at callsites); reads consult the running pass's view */
+export async function get(key: string) {
+    const view = passContext.getStore();
+    if (view) {
+        return view.get(key);
+    }
+    const active = ensureConfigured();
+    return active.get(key);
+}
+export async function has(key: string) {
+    const view = passContext.getStore();
+    if (view) {
+        return view.has(key);
+    }
+    const active = ensureConfigured();
+    return active.has(key);
+}
+export async function iterate(opts?: RangeOptions) {
+    refuseInPass('iterate');
+    const active = ensureConfigured();
+    return active.iterate(opts);
+}
+export async function put(key: string, value: Uint8Array) {
+    refuseInPass('put');
+    const active = ensureConfigured();
+    return active.put(key, value);
+}
+export async function del(key: string) {
+    refuseInPass('del');
+    const active = ensureConfigured();
+    return active.del(key);
+}
+export async function batch(ops: BatchOp[]) {
+    refuseInPass('batch');
+    const active = ensureConfigured();
+    return active.batch(ops);
+}
+export async function closeStorage() {
+    if (activeDB) await activeDB.close();
+    activeDB = null;
+}
+
+export async function getBlocksCount(): Promise<number> {
+    const raw = await get(NSkey.metaBlockCount());
+    if (!raw) {
+        return 0;
+    }
+    return parseInt(Buffer.from(raw).toString(), 10);
+}
+
+/**
+ * Get BlockIndex by block count (sequence number)
+ * Uses reverse index: bcnt/<count> → hash → bidx/<hash>
+ */
+export async function getBlockIndexByCount(blockCount: number): Promise<BlockIndex | null> {
+    // Get hash from reverse index
+    const hashBuffer = await get(NSkey.blockCountIndex(blockCount));
+    if (!hashBuffer) {
+        return null;
+    }
+
+    const hash = Buffer.from(hashBuffer).toString();
+
+    // Get BlockIndex using hash
+    const index = await getBlockIndex(hash);
+    return index as BlockIndex | null;
+}
+
+export async function getTipHash(): Promise<string | null> {
+    const raw = await get(NSkey.metaTip());
+    if (!raw) {
+        return null;
+    }
+    else {
+        return Buffer.from(raw).toString();
+    }
+}
+
+export async function getBlock(blockHash: string): Promise<Block | null> {
+    const normalizedHash = blockHash.toLowerCase();
+    const key = NSkey.blockData(normalizedHash);
+    const data = await get(key);
+    if (!data) {
+        return null;
+    }
+    return deserializeBlock(data);
+}
+
+export async function getBlockIndex(hash: string): Promise<Record<string, unknown> | null> {
+    const key = NSkey.blockIndex(hash.toLowerCase());
+    const raw = await get(key);
+    if (!raw) {
+        return null;
+    }
+    try {
+        return JSON.parse(Buffer.from(raw).toString()) as Record<string, unknown>;
+    } catch {
+        return null;
+    }
+}
+
+
+
+/**
+ * Quick start examples:
+ * 
+ * ```typescript
+ * // Create in-memory storage for testing
+ * const storage = await makeStorage('memory');
+ * 
+ * // Create LevelDB storage for production
+ * const storage = await makeStorage('leveldb', {
+ *   leveldb: { path: './data/blockchain' }
+ * });
+ * 
+ * // Use predefined config for network
+ * const config = getStorageConfigForNetwork('mainnet', './data');
+ * const storage = await createStorageFromConfig(config);
+ * 
+ * // Use storage
+ * await storage.kv.put('key', value);
+ * const val = await storage.kv.get('key');
+ * 
+ * // Group writes in a single batch when atomicity is required
+ * await storage.kv.batch([
+ *   { type: 'put', key: 'key1', value: value1 },
+ *   { type: 'put', key: 'key2', value: value2 }
+ * ]);
+ * 
+ * // Clean up
+ * await storage.close();
+ * ```
+ */

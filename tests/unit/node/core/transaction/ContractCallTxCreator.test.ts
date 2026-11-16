@@ -1,0 +1,164 @@
+// tests/unit/node/core/transaction/ContractCallTxCreator.test.ts
+// Verifies partial signing and assembly of multisig contract call transactions:
+// getRawTxSignatures produces signatures that combineTxWithSigs assembles into a transaction
+// the node's signature validator accepts, and the signed bytes are identical before and after assembly.
+
+import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
+import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
+// Load the transaction module first, as the application does, so the creator/validator module cycle resolves in the same order
+import '../../../../../node/src/core/transaction/Transaction';
+import { ContractCallTxCreator } from '../../../../../node/src/core/transaction/txcreators/ContractCallTxCreator';
+import { ContractCallTxValidator } from '../../../../../node/src/core/transaction/validators/ContractCallTxValidator';
+import { validateTransactionAddressOwnership } from '../../../../../node/src/core/transaction/common/addressValidator';
+import { serializeForSigning } from 'streembit-bc-sdk';
+import { generateKeyPair } from 'streembit-bc-sdk';
+import { createUserAddress } from 'streembit-bc-sdk';
+import { encodeDeterministicJSON } from 'streembit-bc-sdk';
+import { TxType, AssetId, ContractLocation, SBRIT_FEE_AMOUNT } from 'streembit-bc-types';
+import type { ContractCallTransaction, TransactionSignature, TxSignParam } from 'streembit-bc-types';
+
+const CONTRACT_ADDRESS = 'CZvGL18QHNUtYDu89NVAgQCtKkjxGkXPCF';
+
+interface Signer {
+    publickey: string;
+    privatekey: string;
+    address: string;
+}
+
+function makeSigner(): Signer {
+    const pair = generateKeyPair();
+    return {
+        publickey: pair.publicKey,
+        privatekey: pair.privateKey,
+        address: createUserAddress(Buffer.from(pair.publicKey, 'hex'))
+    };
+}
+
+function signParam(signer: Signer): TxSignParam {
+    return { publickey: signer.publickey, privatekey: signer.privatekey };
+}
+
+/**
+ * Unsigned contract call transaction with the same field set createUnsignedTx produces:
+ * fee placeholder, empty signature array, empty attestations.
+ */
+function makeUnsignedTx(from: string, data: object = { to: 'SRecipient', amount: '1' }): ContractCallTransaction {
+    return {
+        version: 1,
+        chainId: 1337,
+        type: TxType.CONTRACT_CALL,
+        from,
+        to: CONTRACT_ADDRESS,
+        amount: '0',
+        asset: AssetId.SBRIT,
+        sequence: 1,
+        timestamp: 1700000000000,
+        salt: 'a1b2c3d4e5f60718a1b2c3d4e5f60718',
+        fee: { amount: SBRIT_FEE_AMOUNT, asset: AssetId.SBRIT },
+        signature: [],
+        data: encodeDeterministicJSON(data, { asHex: true }),
+        method: 'transfer',
+        codeHash: 'ab'.repeat(32),
+        sandboxHash: 'cd'.repeat(32),
+        cid: CONTRACT_ADDRESS,
+        location: ContractLocation.FS
+    } as ContractCallTransaction;
+}
+
+describe('ContractCallTxCreator multisig signing and assembly', () => {
+    const creator = new ContractCallTxCreator();
+    const validator = new ContractCallTxValidator();
+    const officer1 = makeSigner();
+    const officer2 = makeSigner();
+    const officer3 = makeSigner();
+
+    beforeAll(() => {
+        setupTests('contract-call-creator');
+    });
+
+    afterAll(() => {
+        cleanupTestEnvironment('contract-call-creator');
+    });
+
+    it('assembles two separately produced signatures into a transaction the validator accepts', async () => {
+        const unsignedTx = makeUnsignedTx(officer1.address);
+
+        const [sig1] = await creator.getRawTxSignatures(unsignedTx, [signParam(officer1)]);
+        const [sig2] = await creator.getRawTxSignatures(unsignedTx, [signParam(officer2)]);
+        expect(sig1.publickey).toBe(officer1.publickey);
+        expect(sig2.publickey).toBe(officer2.publickey);
+
+        const signedTx = await creator.combineTxWithSigs(unsignedTx, [sig1, sig2]);
+        expect(signedTx.signature).toHaveLength(2);
+        expect(signedTx.from).toBe(officer1.address);
+
+        expect(validator.validateSignatures(signedTx)).toBe(true);
+        expect(validateTransactionAddressOwnership(signedTx)).toBe(true);
+    });
+
+    it('accepts three signatures in any order and ownership by a non-first signer', async () => {
+        const unsignedTx = makeUnsignedTx(officer3.address);
+
+        const [sig1] = await creator.getRawTxSignatures(unsignedTx, [signParam(officer1)]);
+        const [sig2] = await creator.getRawTxSignatures(unsignedTx, [signParam(officer2)]);
+        const [sig3] = await creator.getRawTxSignatures(unsignedTx, [signParam(officer3)]);
+
+        const signedTx = await creator.combineTxWithSigs(unsignedTx, [sig2, sig1, sig3]);
+        expect(signedTx.signature.map(s => s.publickey)).toEqual([officer2.publickey, officer1.publickey, officer3.publickey]);
+
+        expect(validator.validateSignatures(signedTx)).toBe(true);
+        expect(validateTransactionAddressOwnership(signedTx)).toBe(true);
+    });
+
+    it('keeps the signed bytes identical before and after assembly', async () => {
+        const unsignedTx = makeUnsignedTx(officer1.address);
+        const bytesBefore = serializeForSigning(unsignedTx);
+
+        const signatures = await creator.getRawTxSignatures(unsignedTx, [signParam(officer1), signParam(officer2)]);
+        const signedTx = await creator.combineTxWithSigs(unsignedTx, signatures);
+
+        // Fee assignment by the engine must not change the signed bytes either
+        signedTx.fee = { amount: SBRIT_FEE_AMOUNT, asset: AssetId.SBRIT };
+
+        expect(serializeForSigning(signedTx)).toBe(bytesBefore);
+        expect(validator.validateSignatures(signedTx)).toBe(true);
+    });
+
+    it('rejects a signature made over different call data', async () => {
+        const unsignedTx = makeUnsignedTx(officer1.address, { to: 'SRecipient', amount: '1' });
+        const tamperedTx = makeUnsignedTx(officer1.address, { to: 'SRecipient', amount: '1000' });
+
+        const [sig1] = await creator.getRawTxSignatures(unsignedTx, [signParam(officer1)]);
+        const [sig2] = await creator.getRawTxSignatures(tamperedTx, [signParam(officer2)]);
+
+        const signedTx = await creator.combineTxWithSigs(unsignedTx, [sig1, sig2]);
+        expect(() => validator.validateSignatures(signedTx)).toThrow('Invalid signature');
+    });
+
+    it('rejects assembly without signatures', async () => {
+        const unsignedTx = makeUnsignedTx(officer1.address);
+        await expect(creator.combineTxWithSigs(unsignedTx, [])).rejects.toThrow('At least one signature');
+    });
+
+    it('rejects a signature entry without a public key', async () => {
+        const unsignedTx = makeUnsignedTx(officer1.address);
+        const bad = { publickey: '', signature: 'ff' } as TransactionSignature;
+        await expect(creator.combineTxWithSigs(unsignedTx, [bad])).rejects.toThrow('missing or invalid publickey');
+    });
+
+    it('refuses a contract call with a non-zero amount: value moves only through the contract parameters', async () => {
+        const unsignedTx = makeUnsignedTx(officer1.address);
+        const [sig1] = await creator.getRawTxSignatures(unsignedTx, [signParam(officer1)]);
+        const signedTx = await creator.combineTxWithSigs(unsignedTx, [sig1]);
+        const paying = { ...signedTx, amount: '1' } as ContractCallTransaction;
+        await expect(validator.ValidateTx(paying)).rejects.toThrow("Contract call amount must be '0'");
+    });
+
+    it('rejects a transaction that is not a contract call', async () => {
+        const unsignedTx = makeUnsignedTx(officer1.address);
+        const [sig1] = await creator.getRawTxSignatures(unsignedTx, [signParam(officer1)]);
+        const transfer = { ...unsignedTx, type: TxType.TRANSFER } as unknown as ContractCallTransaction;
+        await expect(creator.combineTxWithSigs(transfer, [sig1])).rejects.toThrow('not a contract call');
+        await expect(creator.getRawTxSignatures(transfer, [signParam(officer1)])).rejects.toThrow('not a contract call');
+    });
+});
