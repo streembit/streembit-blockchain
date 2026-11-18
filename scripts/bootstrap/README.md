@@ -54,7 +54,7 @@ The genesis block records this policy. Every node compares the recorded policy w
 9. **The completion** - the validators' signatures; the approval sets the Accountable Node ACTIVE, lists it and writes the completion record.
 10. **A summary** - the contract addresses, the validators' and the Accountable Node's status and the bootstrap state. Keep this output; it documents the founding state of the chain.
 
-Each step waits for its own state change. In instant mode every transaction is its own block, so the bootstrap produces 11 + 2 × (number of validators) blocks: genesis, three deployments, three initializations, two rule publications, the application, one registration and one approval per validator, and the approval of the Accountable Node. With the devnet's two validators that is 15 blocks.
+Each step waits for its own state change. The bootstrap consists of the genesis block and 10 + 2 × (number of validators) transactions: three deployments, three initializations, two rule publications, the application, one registration and one approval per validator, and the approval of the Accountable Node. A block holds the transactions that were waiting when it was produced, so transactions that arrive together, for example two validators registering at the same moment, share a block. The bootstrap therefore produces at most 11 + 2 × (number of validators) blocks, 15 with the devnet's two validators, and fewer when transactions share a block. The block count is not a check of the result on its own: the nodes agree when they report the same block count and the same tip hash.
 
 To run only the first N steps of the Accountable Node's script, for example to test a partial bootstrap: `npm run bootstrap -- --fnindex 6`.
 
