@@ -10,15 +10,16 @@
 
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
-import { AssetId, NSkey, TxType } from 'streembit-bc-types';
+import { AssetId, NSkey, SBRIT_FEE_AMOUNT, TxType } from 'streembit-bc-types';
 import type { BlockIndex, ContractCallTransaction, ContractMetadata, Transaction } from 'streembit-bc-types';
-import { computeTxId, decodeDeterministic, isContractAddress, validateAddress } from 'streembit-bc-sdk';
-import { ChainId, Version, Network } from '../../../../common/services/config';
+import { computeTxId, createUserAddress, decodeDeterministic, isContractAddress, isUserAddress, validateAddress } from 'streembit-bc-sdk';
+import { ChainId, Version, Network, IsCreatorIdentity } from '../../../../common/services/config';
+import { getCurrentNodeIdentity } from '../../../../common/services/registry';
 import { dec } from '../../../../common/services/decimal';
 import { AppError, ErrorCode } from '../../../../common/errors';
 import { get, getBlock, getBlockIndex, getTipHash } from '../../../../storage';
 import { getBalance, getSequence, hasBalance, verifyNewSequence } from '../../../../core/account/Account';
-import { txFromJSON, SubmitSignedTx } from '../../../../core/transaction/Transaction';
+import { txFromJSON, createTransaction, SubmitSignedTx } from '../../../../core/transaction/Transaction';
 import { verifySignatures } from '../../../../common/services/verifypool';
 import { validateTransactionAddressOwnership } from '../../../../core/transaction/common/addressValidator';
 import { getValidatorAvailability } from '../../../../consensus/validators/ValidatorService';
@@ -37,6 +38,7 @@ export interface AddressContext { Params: AddressParams; }
 export interface TxidContext { Params: TxidParams; }
 export interface CidContext { Params: CidParams; }
 export interface SubmitContext { Body: unknown; }
+export interface FaucetContext { Body: unknown; }
 
 export interface StatusResponse {
     chainId: number;
@@ -88,7 +90,20 @@ export interface SubmitResponse {
     status: 'included' | 'pending';
 }
 
+export interface FaucetResponse {
+    txid: string;
+    status: 'included' | 'pending';
+    amount: string;
+}
+
 const TXID_PATTERN = /^[0-9a-f]{64}$/;
+
+// Test SBRIT paid by one faucet grant: 50 transaction fees
+export const FAUCET_AMOUNT = '0.5';
+// The networks whose Accountable Node serves the faucet; on any other network every call is rejected
+const FAUCET_NETWORKS: readonly string[] = ['devnet', 'testnet'];
+// Grants run one at a time: each is a transfer from the node's own address and takes that address's next sequence
+let faucetQueue: Promise<unknown> = Promise.resolve();
 
 /**
  * GET /api/v1/status - chain id, protocol version, network name, height and tip hash; on the Accountable Node
@@ -215,6 +230,60 @@ export async function handleSubmitTransaction(request: FastifyRequest<SubmitCont
     }
     const payload: SubmitResponse = { txid: result.txid, status: result.status };
     return payload;
+}
+
+/**
+ * POST /api/v1/faucet - body { address }: the Accountable Node of a test network sends FAUCET_AMOUNT test SBRIT
+ * from its own address to a user address that holds less than that, so that a new participant can pay the fee
+ * of its first transactions. Served on devnet and testnet only: on any other network every call is rejected
+ * with 403 before the body is read. The request is not signed; the limit is the receiving address's balance.
+ * 200 when the engine included the transfer, 202 when it is still processing when the wait ends.
+ */
+export async function handleFaucet(request: FastifyRequest<FaucetContext>, reply: FastifyReply): Promise<FaucetResponse> {
+    if (!FAUCET_NETWORKS.includes(Network())) {
+        throw new AppError(ErrorCode.ERR_FORBIDDEN, `The faucet is not available on ${Network()}`, { network: Network() });
+    }
+    if (!IsCreatorIdentity()) {
+        throw new AppError(ErrorCode.ERR_FORBIDDEN, 'The faucet is served by the Accountable Node only', { field: 'node' });
+    }
+
+    const body = request.body;
+    const address = String(body && typeof body === 'object' && !Array.isArray(body) ? (body as { address?: unknown }).address ?? '' : '');
+    if (!validateAddress(address) || !isUserAddress(address)) {
+        throw new AppError(ErrorCode.ERR_INVALID_ADDRESS, `Invalid address: ${address}`, { field: 'address' });
+    }
+
+    const grant = faucetQueue.then(() => grantFaucet(address));
+    faucetQueue = grant.catch(() => undefined);
+    const result = await grant;
+    if (result.status === 'pending') {
+        reply.status(202);
+    }
+    return result;
+}
+
+/** One faucet grant: the balance checks and the transfer from the node's own address, signed with the node key */
+async function grantFaucet(address: string): Promise<FaucetResponse> {
+    if (await hasBalance(address, AssetId.SBRIT, FAUCET_AMOUNT)) {
+        throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, `Address ${address} already holds ${FAUCET_AMOUNT} ${AssetId.SBRIT} or more`, { field: 'address', limit: FAUCET_AMOUNT });
+    }
+
+    const identity = await getCurrentNodeIdentity();
+    if (!identity.publicKey || !identity.privateKey) {
+        throw new AppError(ErrorCode.ERR_NOT_INITIALIZED, 'The node identity has no key for the faucet transfer', { field: 'identity' });
+    }
+    const from = createUserAddress(identity.publicKey);
+    const required = dec(FAUCET_AMOUNT).plus(SBRIT_FEE_AMOUNT).toString();
+    if (!(await hasBalance(from, AssetId.SBRIT, required))) {
+        throw new AppError(ErrorCode.ERR_INSUFFICIENT_BALANCE, `The faucet holds less than ${required} ${AssetId.SBRIT}; try again later`, { field: 'faucet', required });
+    }
+
+    const tx = await createTransaction({ type: TxType.TRANSFER, from, to: address, asset: AssetId.SBRIT, amount: FAUCET_AMOUNT, publickey: identity.publicKey, privatekey: identity.privateKey });
+    const result = await SubmitSignedTx(tx);
+    if (result.status === 'rejected') {
+        throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, (result.errors ?? []).join('; ') || 'Faucet transfer rejected', { txid: result.txid });
+    }
+    return { txid: result.txid, status: result.status, amount: FAUCET_AMOUNT };
 }
 
 function requireAddress(value: unknown): string {
