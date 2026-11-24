@@ -66,17 +66,21 @@ export interface TestConfigOverrides {
     corsOrigins?: string[];
     /** consensus.minValidators of the runtime config; 1 by default */
     minValidators?: number;
+    /** network of the runtime config; devnet by default */
+    network?: 'devnet' | 'testnet' | 'mainnet';
+    /** identity.role of the runtime config; creator by default */
+    role?: 'creator' | 'validator';
 }
 
 function createRuntimeConfigFile(keypairs: TestKeypairs, configPath: string, overrides: TestConfigOverrides = {}): void {
     const config = {
         version: 1,
-        network: "devnet",
+        network: overrides.network ?? "devnet",
         chainId: 1337,
         dataDir: "./data/test",
         identity: {
             nodeId: "test-node",
-            role: "creator",
+            role: overrides.role ?? "creator",
             publicKey: keypairs.node001.publicKey,
             privkeyEnv: "PRIVKEY_NODE_001"
         },
