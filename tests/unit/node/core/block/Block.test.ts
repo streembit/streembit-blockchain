@@ -1,32 +1,27 @@
 // node/tests/unit/core/block/Block.test.ts
-// Block structure, hash, index, serialization; the genesis block's fixed parentHash and attestation; and the
-// structural checks of a non-genesis block's set attestation: a bad signature, a transaction not attested valid,
+// Block structure, hash, index, serialization; and the structural checks of a block's set attestation: a bad signature, a transaction not attested valid,
 // an attestation for another parent, a duplicate verdict are refused, a block built by createApprovedBlock from
 // a validator's attestation passes.
 
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
 import {
-    createEmptyBlock,
     createApprovedBlock,
-    createGenesisBlock,
-    isGenesisBlock,
     getTotalValue,
     createBlockIndex,
     serializeBlock,
     deserializeBlock,
     getBlockSize,
     validateBlock,
-    validateGenesisBlock,
     computeBlockHash,
     computeSetAttestationHash,
     verifySetAttestation
 } from '../../../../../node/src/core/block/Block';
 import { attesterFeeAddress } from '../../../../../node/src/consensus/validators/ValidatorService';
 import { Validator } from '../../../../../node/src/consensus/validators/Validator';
-import { Block, GENESIS_CREATOR, GENESIS_PARENT_HASH, GENESIS_ATTESTATION } from 'streembit-bc-types';
-import { Transaction, TxType, SetAttestation, GENESIS_FROM, GENESIS_SALT, GENESIS_TX_SIGNATURE } from 'streembit-bc-types';
-import { ChainId, Version, GetBootstrapPolicy } from '../../../../../node/src/common/services/config';
+import { Block, GENESIS_PARENT_HASH } from 'streembit-bc-types';
+import { Transaction, TxType, SetAttestation } from 'streembit-bc-types';
+import { ChainId, Version } from '../../../../../node/src/common/services/config';
 import { AssetId } from 'streembit-bc-types';
 import { generateKeyPair, createUserAddress, buildTransferTx, computeTxId } from 'streembit-bc-sdk';
 import type { NodeIdentity } from 'streembit-bc-types';
@@ -34,6 +29,17 @@ import type { NodeIdentity } from 'streembit-bc-types';
 const PARENT = 'ab'.repeat(32);
 const SENDER = createUserAddress(generateKeyPair().publicKey);
 const RECEIVER = createUserAddress(generateKeyPair().publicKey);
+
+/** An attestation without verdicts, for the blocks that only need a header */
+const EMPTY_ATTESTATION: SetAttestation = { setNumber: 0, parentHash: GENESIS_PARENT_HASH, validatorId: '', attestorPubKey: '', verdicts: [], signature: '' };
+
+/** A block without transactions and without a creator signature */
+function emptyBlock(): Block {
+    return {
+        header: { chainId: ChainId(), version: Version(), txRoot: '0'.repeat(64), timestamp: Date.now(), parentHash: GENESIS_PARENT_HASH, attestation: EMPTY_ATTESTATION, creatorApproval: { creatorId: '', creatorPubKey: '', signature: '' } },
+        transactions: []
+    };
+}
 
 function transfer(sequence: number): Transaction {
     return buildTransferTx({ chainId: 1337, version: 1, from: SENDER, to: RECEIVER, amount: '3', asset: AssetId.SBRIT, sequence, timestamp: 1760700000000 + sequence });
@@ -49,23 +55,8 @@ describe('Block', () => {
     });
 
     describe('Exported Functions', () => {
-        it('createEmptyBlock exists and returns block structure', () => {
-            const block = createEmptyBlock();
-
-            expect(block).toBeDefined();
-            expect(block.header).toBeDefined();
-            expect(block.transactions).toBeDefined();
-            expect(Array.isArray(block.transactions)).toBe(true);
-            expect(block.transactions.length).toBe(0);
-            expect(block.header.chainId).toBe(ChainId());
-            expect(block.header.version).toBe(Version());
-            expect(block.header.txRoot).toBe('0'.repeat(64));
-            expect(block.header.parentHash).toBe(GENESIS_PARENT_HASH);
-            expect(block.header.attestation).toEqual(GENESIS_ATTESTATION);
-        });
-
         it('computeBlockHash exists and returns string', () => {
-            const block = createEmptyBlock();
+            const block = emptyBlock();
             const hash = computeBlockHash(block);
 
             expect(typeof hash).toBe('string');
@@ -73,7 +64,7 @@ describe('Block', () => {
         });
 
         it('getTotalValue exists and calculates total', () => {
-            const block = createEmptyBlock();
+            const block = emptyBlock();
             const total = getTotalValue(block);
 
             expect(typeof total).toBe('string');
@@ -116,7 +107,7 @@ describe('Block', () => {
                     txRoot: '0'.repeat(64),
                     timestamp: Date.now(),
                     parentHash: PARENT,
-                    attestation: GENESIS_ATTESTATION,
+                    attestation: EMPTY_ATTESTATION,
                     creatorApproval: {
                         creatorId: 'creator1',
                         creatorPubKey: 'pubkey',
@@ -131,7 +122,7 @@ describe('Block', () => {
         });
 
         it('createBlockIndex exists and returns index structure', () => {
-            const block = createEmptyBlock();
+            const block = emptyBlock();
             const index = createBlockIndex(block, 1, 'blockhash123');
 
             expect(index).toBeDefined();
@@ -144,7 +135,7 @@ describe('Block', () => {
         });
 
         it('serializeBlock and deserializeBlock roundtrip works', () => {
-            const originalBlock = createEmptyBlock();
+            const originalBlock = emptyBlock();
             const serialized = serializeBlock(originalBlock);
 
             expect(serialized).toBeDefined();
@@ -161,7 +152,7 @@ describe('Block', () => {
         });
 
         it('getBlockSize exists and returns number', () => {
-            const block = createEmptyBlock();
+            const block = emptyBlock();
             const size = getBlockSize(block);
 
             expect(typeof size).toBe('number');
@@ -169,57 +160,12 @@ describe('Block', () => {
         });
 
         it('validateBlock exists and returns validation result structure', () => {
-            const block = createEmptyBlock();
+            const block = emptyBlock();
             const result = validateBlock(block);
 
             expect(result).toBeDefined();
             expect(typeof result.valid).toBe('boolean');
             expect(Array.isArray(result.errors)).toBe(true);
-        });
-    });
-
-    describe('isGenesisBlock', () => {
-        it('identifies genesis block correctly', () => {
-            const genesisBlock: Block = {
-                header: {
-                    chainId: ChainId(),
-                    version: Version(),
-                    txRoot: '0'.repeat(64),
-                    timestamp: Date.now(),
-                    parentHash: GENESIS_PARENT_HASH,
-                    attestation: GENESIS_ATTESTATION,
-                    creatorApproval: GENESIS_CREATOR
-                },
-                transactions: []
-            };
-
-            expect(isGenesisBlock(genesisBlock)).toBe(true);
-        });
-
-        it('identifies non-genesis block correctly', () => {
-            const regularBlock = createEmptyBlock();
-            expect(isGenesisBlock(regularBlock)).toBe(false);
-        });
-
-        it('the genesis block carries the fixed parentHash and attestation, and no fee is paid under them', async () => {
-            const timestamp = 1760700000000;
-            const policyTx = { version: Version(), chainId: ChainId(), type: TxType.GENESIS, from: GENESIS_FROM, to: GENESIS_FROM, amount: '0', asset: AssetId.SBRIT, sequence: 0, timestamp, salt: GENESIS_SALT, signature: [GENESIS_TX_SIGNATURE], policy: GetBootstrapPolicy(), fee: null } as Transaction;
-            const block = createGenesisBlock([policyTx], timestamp);
-            expect(block.header.parentHash).toBe(GENESIS_PARENT_HASH);
-            expect(block.header.attestation).toEqual(GENESIS_ATTESTATION);
-            expect(validateGenesisBlock(block).valid).toBe(true);
-            // The placeholder key is recognised before any state is read: no store is configured here
-            expect(await attesterFeeAddress(block.header.attestation)).toBe(null);
-
-            const otherParent = { ...block, header: { ...block.header, parentHash: PARENT } };
-            expect(validateGenesisBlock(otherParent).errors).toContain('Genesis block must have GENESIS_PARENT_HASH as parentHash');
-            const otherAttestation = { ...block, header: { ...block.header, attestation: { ...GENESIS_ATTESTATION, setNumber: 1 } } };
-            expect(validateGenesisBlock(otherAttestation).errors).toContain('Genesis block must have GENESIS_ATTESTATION as attestation');
-
-            // A genesis whose policy is not the published one of this node's config is refused
-            const otherPolicy = { ...policyTx, policy: { ...GetBootstrapPolicy(), approvalThreshold: 1 } } as Transaction;
-            expect(validateGenesisBlock(createGenesisBlock([otherPolicy], timestamp)).errors).toContain('Transaction 0: the genesis bootstrap policy differs from the published policy in this node config');
-            expect(() => createGenesisBlock([], timestamp)).toThrow('expected 1 genesis transaction');
         });
     });
 
@@ -288,10 +234,9 @@ describe('Block', () => {
             expect(validateBlock(malformed).errors).toContain('Missing or malformed parentHash');
         });
 
-        it('the fees go to the attesting validator address; the genesis attestation receives none', async () => {
+        it('the fees go to the attesting validator address', async () => {
             const other = generateKeyPair();
             expect(await attesterFeeAddress({ ...attestation, attestorPubKey: other.publicKey })).toBe(createUserAddress(other.publicKey));
-            expect(await attesterFeeAddress(GENESIS_ATTESTATION)).toBe(null);
         });
     });
 });

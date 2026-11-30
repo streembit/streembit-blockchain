@@ -2,7 +2,7 @@
  * Bootstrap deployment transaction creator
  * Creates and signs BOOTSTRAP_DEPLOY transactions: the system contracts (governance, Accountable Node,
  * validator) deployed during the bootstrap by the bootstrap policy's Accountable Node. Fee-free by type:
- * genesis creates no SBRIT.
+ * no SBRIT exists while the bootstrap is open.
  */
 
 import { TxCreator, CreateTxParams } from './TxCreator';

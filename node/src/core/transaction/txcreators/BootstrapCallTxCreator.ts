@@ -1,7 +1,7 @@
 /**
  * Bootstrap call transaction creator
  * Creates BOOTSTRAP_CALL transactions: the bootstrap methods called during the bootstrap by the bootstrap
- * policy's Accountable Node or a policy validator. Fee-free by type: genesis creates no SBRIT.
+ * policy's Accountable Node or a policy validator. Fee-free by type: no SBRIT exists while the bootstrap is open.
  * createTx signs with one key; createUnsignedTx builds the unsigned call whose signatures are collected
  * separately (approveApplication, signed by the policy validators).
  */

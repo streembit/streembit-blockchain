@@ -20,8 +20,7 @@ import {
     SetAttestation,
     ValidatorInfo,
     TxType,
-    Block,
-    GENESIS_ATTESTATION
+    Block
 } from "streembit-bc-types";
 import { createUserAddress } from 'streembit-bc-sdk';
 import { AppError, ErrorCode } from "../../common/errors/index";
@@ -76,14 +75,8 @@ function buildNetworkProviders(chainValidators: ValidatorInfo[]): NetworkValidat
     return providers;
 }
 
-/**
- * The address the fees of the block's transactions go to: the attester's address; null only for the genesis
- * block's placeholder attestation, which has no fee-carrying transaction.
- */
-export async function attesterFeeAddress(attestation: SetAttestation): Promise<string | null> {
-    if (attestation.attestorPubKey === GENESIS_ATTESTATION.attestorPubKey) {
-        return null;
-    }
+/** The address the fees of the block's transactions go to: the attester's address */
+export async function attesterFeeAddress(attestation: SetAttestation): Promise<string> {
     return createUserAddress(Buffer.from(attestation.attestorPubKey, 'hex'));
 }
 

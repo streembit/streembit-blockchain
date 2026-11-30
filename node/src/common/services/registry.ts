@@ -64,7 +64,7 @@ function requireEnvVariable(key: string): string {
  *
  * Data sources (in order of precedence):
  * 1. Blockchain storage (on-chain validator/creator registry) - primary source
- * 2. Local config + environment (for current node identity and genesis keys)
+ * 2. Local config + environment (for current node identity)
  * 3. Bootstrap fallback (current node identity when chain is empty)
  *
  * This is the single source of truth for all registry data.
@@ -390,30 +390,6 @@ export async function peerHasRole(nodeId: string, role: PeerRole): Promise<boole
     const peer = GetPeerByNodeId(nodeId);
     if (!peer) return false;
     return peer.roles.includes(role);
-}
-
-
-export async function isGenesisProcessed(): Promise<boolean> {
-    const processed = await Store.get(NSkey.genesisProcessed());
-
-    if (processed === undefined) {
-        // Key doesn't exist - genesis not processed
-        return false;
-    }
-
-    // Key exists - verify it's explicitly "true"
-    const value = new TextDecoder().decode(processed);
-
-    if (value !== 'true') {
-        // Invalid state - genesis processed flag exists but isn't "true"
-        throw new AppError(
-            ErrorCode.ERR_INTERNAL,
-            `Invalid genesis processed state: ${value}. Expected 'true' or undefined.`,
-            { value, expected: 'true' }
-        );
-    }
-
-    return true;
 }
 
 

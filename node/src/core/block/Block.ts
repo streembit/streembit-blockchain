@@ -11,25 +11,24 @@
  *
  * The header carries parentHash, the hash of the previous block, and the set attestation: the validator's
  * signed verdicts over the set the block was built from. Both are under the block hash and the creator signature.
- * The genesis block carries GENESIS_PARENT_HASH and GENESIS_ATTESTATION.
+ * The first block carries GENESIS_PARENT_HASH as its parentHash.
  */
 
-import { Block, BlockHeader, BlockIndex, CreatorApproval, GenesisBlock, GenesisBlockheader, GENESIS_CREATOR, GENESIS_PARENT_HASH, GENESIS_ATTESTATION } from 'streembit-bc-types';
+import { Block, BlockHeader, BlockIndex, CreatorApproval } from 'streembit-bc-types';
 import type { SetAttestation, SetVerdict } from 'streembit-bc-types';
-import { Transaction, TxType, GENESIS_FROM, GENESIS_TX_SIGNATURE, type GenesisPolicyTx } from 'streembit-bc-types';
+import { Transaction } from 'streembit-bc-types';
 import { NodeIdentity } from 'streembit-bc-types';
 import { encodeDeterministicJSON, blake2b256, bytesToHex, verify, computeTxId } from 'streembit-bc-sdk';
 import { computeBlockHash, getTotalValue, createCreatorSignaturePreimage, signBlockAsCreator, verifyCreatorSignature } from 'streembit-bc-sdk';
 import { logger } from '../../common/util/logger';
 import { computeMerkleRoot } from '../merkle/MerkleTree';
 import { ChainId, Version } from '../../common/services/config';
-import { matchesConfiguredPolicy } from '../utils/genesis_helper';
 
 
 // ============= Block hash and creator signature (streembit-bc-sdk) =============
 // The block hash, the total value, the creator signature preimage, signing and verification are implemented
 // once in streembit-bc-sdk (block.ts) and shared with the validators and the read mirror; re-exported here so
-// the engine, the peer mesh, the synchronizer and the genesis routine keep importing them from this module.
+// the engine, the peer mesh and the synchronizer keep importing them from this module.
 export { computeBlockHash, getTotalValue, createCreatorSignaturePreimage, signBlockAsCreator, verifyCreatorSignature };
 
 // ============= Set attestation =============
@@ -65,7 +64,7 @@ export function verifySetAttestation(attestation: SetAttestation): boolean {
 }
 
 /**
- * Structural checks of a non-genesis block's parentHash and attestation; the attester's eligibility and the
+ * Structural checks of a block's parentHash and attestation; the attester's eligibility and the
  * parent itself are checked by the engine against state. Returns the error messages, empty when valid.
  */
 function validateAttestation(block: Block): string[] {
@@ -145,11 +144,6 @@ export function verifyTransactionRoot(block: Block): boolean {
  * Enhanced with PoC-specific validations
  */
 export function validateBlock(block: Block): { valid: boolean; errors: string[] } {
-    // Check if this is genesis block
-    if (isGenesisBlock(block)) {
-        return validateGenesisBlock(block);
-    }
-
     const errors: string[] = [];
 
     // Check required header fields
@@ -277,153 +271,6 @@ export function getBlockSize(block: Block): number {
     return serializeBlock(block).length;
 }
 
-// ============= Genesis Block Functions =============
-
-/**
- * Check if a block is the genesis block
- * @param block - Block to check
- * @returns true if this is the genesis block
- */
-export function isGenesisBlock(block: Block): boolean {
-    // Genesis block has fixed timestamp and creator
-    return block.header.creatorApproval.creatorId === GENESIS_CREATOR.creatorId &&
-           block.header.creatorApproval.creatorPubKey === GENESIS_CREATOR.creatorPubKey &&
-           block.header.creatorApproval.signature === GENESIS_CREATOR.signature;
-}
-
-/**
- * Create the genesis block with fixed values
- * @param transactions - Array of genesis transactions
- * @returns Genesis block with proper fixed values
- */
-export function createGenesisBlock(transactions: Transaction[], genesisTimestamp: number): GenesisBlock {
-    // The genesis block holds exactly the genesis policy transaction
-    if (transactions.length !== 1) {
-        throw new Error(`Invalid genesis block: expected 1 genesis transaction, got ${transactions.length}`);
-    }
-    for (const tx of transactions) {
-        if (tx.type !== TxType.GENESIS) {
-            throw new Error(`Invalid transaction type in genesis block: ${tx.type}`);
-        }
-        if (tx.from !== GENESIS_FROM) {
-            throw new Error(`Invalid sender in genesis transaction: ${tx.from}`);
-        }
-        if (tx.timestamp !== genesisTimestamp) {
-            throw new Error(`Invalid timestamp in genesis transaction: ${tx.timestamp}`);
-        }
-    }
-
-    // Create genesis block header with fixed values
-    const header: GenesisBlockheader = {
-        chainId: ChainId(),
-        version: Version(),
-        txRoot: computeMerkleRoot(transactions),
-        timestamp: genesisTimestamp,
-        parentHash: GENESIS_PARENT_HASH,
-        attestation: GENESIS_ATTESTATION,
-        creatorApproval: GENESIS_CREATOR
-    };
-
-    const genesisBlock: GenesisBlock = {
-        header,
-        transactions
-    };
-
-    //logger.info('Created genesis block', {
-    //    chainId: header.chainId,
-    //    txCount: transactions.length,
-    //    txRoot: header.txRoot
-    //});
-
-    return genesisBlock;
-}
-
-/**
- * Validate genesis block with special rules
- * @param block - Block to validate as genesis
- * @returns Validation result with any errors
- */
-export function validateGenesisBlock(block: Block): { valid: boolean; errors: string[] } {
-    const errors: string[] = [];
-
-    // Validate creator approval
-    const creator = block.header.creatorApproval;
-    if (creator.creatorId !== GENESIS_CREATOR.creatorId ||
-        creator.creatorPubKey !== GENESIS_CREATOR.creatorPubKey ||
-        creator.signature !== GENESIS_CREATOR.signature) {
-        errors.push('Genesis block must have GENESIS_CREATOR approval (all "0" values)');
-    }
-
-    // The genesis block has no parent and no set attestation: both are the fixed constants
-    if (block.header.parentHash !== GENESIS_PARENT_HASH) {
-        errors.push('Genesis block must have GENESIS_PARENT_HASH as parentHash');
-    }
-    if (Buffer.compare(encodeDeterministicJSON(block.header.attestation), encodeDeterministicJSON(GENESIS_ATTESTATION)) !== 0) {
-        errors.push('Genesis block must have GENESIS_ATTESTATION as attestation');
-    }
-
-    // Exactly one transaction: the genesis policy transaction, whose policy is the published one of this node's config
-    if (block.transactions.length !== 1) {
-        errors.push(`Genesis block must hold exactly 1 transaction, got ${block.transactions.length}`);
-    }
-
-    // Validate all transactions
-    for (let i = 0; i < block.transactions.length; i++) {
-        const tx = block.transactions[i];
-
-        // Check transaction type
-        if (tx.type !== TxType.GENESIS) {
-            errors.push(`Transaction ${i}: Invalid type ${tx.type} in genesis block`);
-        } else if (!(tx as GenesisPolicyTx).policy || !matchesConfiguredPolicy((tx as GenesisPolicyTx).policy)) {
-            errors.push(`Transaction ${i}: the genesis bootstrap policy differs from the published policy in this node config`);
-        }
-
-        // Check sender
-        if (tx.from !== GENESIS_FROM) {
-            errors.push(`Transaction ${i}: Must have GENESIS_FROM as sender, got ${tx.from}`);
-        }
-
-        // Check timestamp
-        if (!Number.isInteger(block.header.timestamp) || block.header.timestamp <= 0) {
-            errors.push(`Genesis block timestamp must be a positive integer, got ${block.header.timestamp}`);
-        }
-
-        if (tx.timestamp !== block.header.timestamp) {
-            errors.push(`Transaction ${i}: timestamp ${tx.timestamp} must equal the genesis block timestamp ${block.header.timestamp}`);
-        }
-
-        // Check signature
-        if (tx.signature.length !== 1 ||
-            tx.signature[0].publickey !== GENESIS_TX_SIGNATURE.publickey ||
-            tx.signature[0].signature !== GENESIS_TX_SIGNATURE.signature) {
-            errors.push(`Transaction ${i}: Must have GENESIS_TX_SIGNATURE`);
-        }
-    }
-
-    // Verify merkle root
-    if (!verifyTransactionRoot(block)) {
-        errors.push('Genesis block transaction root mismatch');
-    }
-
-    // Check required header fields
-    if (!block.header.txRoot) {
-        errors.push('Missing transaction root in genesis block');
-    }
-
-    if (!block.header.chainId) {
-        errors.push('Missing chainId in genesis block');
-    }
-
-    if (!block.header.version) {
-        errors.push('Missing version in genesis block');
-    }
-
-    return {
-        valid: errors.length === 0,
-        errors
-    };
-}
-
 // ============= Block Creation Functions =============
 
 /**
@@ -482,37 +329,6 @@ function createBlockInternal(
         header,
         transactions
     };
-}
-
-// ============= Factory Functions =============
-
-/**
- * Create an empty block (for testing only)
- * All business logic handled internally
- */
-export function createEmptyBlock(): Block {
-    const approval: CreatorApproval = {
-        creatorId: '',
-        creatorPubKey: '',
-        signature: ''
-    };
-
-    const header: BlockHeader = {
-        chainId: ChainId(),
-        version: Version(),
-        txRoot: '0'.repeat(64),
-        timestamp: Date.now(),
-        parentHash: GENESIS_PARENT_HASH,
-        attestation: GENESIS_ATTESTATION,
-        creatorApproval: approval
-    };
-
-    const block: Block = {
-        header,
-        transactions: []
-    };
-
-    return block;
 }
 
 /**

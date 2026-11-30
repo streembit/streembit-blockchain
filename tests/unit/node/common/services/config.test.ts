@@ -4,7 +4,7 @@
 import * as path from 'path';
 import * as fs from 'fs';
 import { describe, it, expect, beforeEach, afterEach, afterAll } from '../../../../helper';
-import { setupTests, initTestConfig, cleanupTestEnvironment } from '../../../../setup/testEnv';
+import { setupTests, initTestConfig, cleanupTestEnvironment, TEST_GENESIS_TIMESTAMP } from '../../../../setup/testEnv';
 
 import {
     reloadConfig,
@@ -15,7 +15,10 @@ import {
     GetNodeIdentity,
     RestConfig,
     Sets,
-    SetDeadlineMs
+    SetDeadlineMs,
+    Network,
+    GetBootstrapPolicy,
+    GetBootstrapPolicyFile
 } from '../../../../../node/src/common/services/config';
 import { logger, type LogLevel } from '../../../../../node/src/common/util/logger';
 
@@ -130,7 +133,10 @@ describe('config service reloadConfig', () => {
 
     it('rejects and keeps the old config when network changes', () => {
         const config = readConfigFile();
+        // A valid testnet config names a registry policy: local mode is refused there before the comparison
         config.network = 'testnet';
+        config.policyMode = 'registry';
+        config.policyFile = 'testnet-1';
         writeConfigFile(config);
 
         const result = reloadConfig();
@@ -252,5 +258,138 @@ describe('config service reloadConfig', () => {
         expect(outcome(result)).toEqual({ ok: true, changed: ['sets'], restartRequired: [] });
         expect(Sets().setSize).toBe(100);
         expect(SetDeadlineMs(100)).toBe(800);
+    });
+});
+
+// The policy file the config names: policyMode and policyFile are checked when the config is read, the file
+// itself when it is first used (GetBootstrapPolicyFile).
+describe('config service policy file', () => {
+    const POLICY_SUITE = 'config-policyfile';
+    const policyConfigPath = path.resolve(__dirname, `../../../../fixtures/${POLICY_SUITE}-testconfig-runtime.json`);
+    const policyPath = path.resolve(__dirname, `../../../../fixtures/${POLICY_SUITE}-policy.json`);
+
+    /** Read the config file again, as a node start does; the policy file is loaded again at its next use */
+    function restart(): void {
+        resetConfigForTesting();
+        initConfig({ configPath: policyConfigPath });
+    }
+
+    function editConfig(edit: (config: any) => void): void {
+        const config = JSON.parse(fs.readFileSync(policyConfigPath, 'utf8'));
+        edit(config);
+        fs.writeFileSync(policyConfigPath, JSON.stringify(config, null, 2), 'utf8');
+    }
+
+    function editPolicy(edit: (file: any) => void): void {
+        const file = JSON.parse(fs.readFileSync(policyPath, 'utf8'));
+        edit(file);
+        fs.writeFileSync(policyPath, JSON.stringify(file, null, 2), 'utf8');
+    }
+
+    beforeEach(() => {
+        setupTests(POLICY_SUITE);
+    });
+
+    afterAll(() => {
+        cleanupTestEnvironment(POLICY_SUITE);
+    });
+
+    it('local mode loads the file the config names and GetBootstrapPolicy returns its policy', () => {
+        const file = GetBootstrapPolicyFile();
+        expect(file.name).toBe(`${POLICY_SUITE}-policy`);
+        expect(file.network).toBe('devnet');
+        expect(file.chainId).toBe(ChainId());
+        expect(file.genesisTimestamp).toBe(TEST_GENESIS_TIMESTAMP);
+        expect(file.policy.accountableNode.publicKey).toBe(GetNodeIdentity().publicKey);
+        expect(GetBootstrapPolicy()).toEqual(file.policy);
+    });
+
+    it('registry mode loads the published devnet-1 policy from the installed registry package', () => {
+        editConfig(config => { config.policyMode = 'registry'; config.policyFile = 'devnet-1'; });
+        restart();
+        const file = GetBootstrapPolicyFile();
+        expect(file.name).toBe('devnet-1');
+        expect(file.network).toBe('devnet');
+        expect(file.genesisTimestamp).toBe(1795778846000);
+        expect(file.policy.validators.map(v => v.validatorId)).toEqual(['validator1', 'validator2']);
+    });
+
+    it('registry mode refuses a policy name the registry package does not hold', () => {
+        editConfig(config => { config.policyMode = 'registry'; config.policyFile = 'devnet-999'; });
+        restart();
+        expect(() => GetBootstrapPolicyFile()).toThrow('not found in the installed streembit-blockchain-registry package');
+    });
+
+    it('refuses a config without policyMode, with an unknown mode or without policyFile, when the config is read', () => {
+        editConfig(config => { delete config.policyMode; });
+        expect(() => restart()).toThrow('policyMode');
+
+        editConfig(config => { config.policyMode = 'file'; });
+        expect(() => restart()).toThrow('must be "local" or "registry"');
+
+        editConfig(config => { config.policyMode = 'local'; delete config.policyFile; });
+        expect(() => restart()).toThrow('policyFile is required');
+    });
+
+    it('refuses local mode on testnet and mainnet when the config is read; registry mode is accepted there', () => {
+        for (const network of ['testnet', 'mainnet']) {
+            editConfig(config => { config.network = network; config.policyMode = 'local'; config.policyFile = policyPath; });
+            expect(() => restart()).toThrow('allowed on devnet only');
+
+            editConfig(config => { config.policyMode = 'registry'; config.policyFile = `${network}-1`; });
+            restart();
+            expect(Network()).toBe(network);
+        }
+    });
+
+    it('refuses a local file that is missing or is not JSON', () => {
+        fs.writeFileSync(policyPath, '{ "name": ', 'utf8');
+        restart();
+        expect(() => GetBootstrapPolicyFile()).toThrow('cannot be read as JSON');
+
+        fs.unlinkSync(policyPath);
+        restart();
+        expect(() => GetBootstrapPolicyFile()).toThrow('Policy file not found');
+    });
+
+    it('refuses a file whose name, network or chain id is not the expected one', () => {
+        editPolicy(file => { file.name = 'another-policy'; });
+        restart();
+        expect(() => GetBootstrapPolicyFile()).toThrow('is not the name of the file');
+
+        editPolicy(file => { file.name = `${POLICY_SUITE}-policy`; file.network = 'testnet'; });
+        restart();
+        expect(() => GetBootstrapPolicyFile()).toThrow('it is for network "testnet"');
+
+        editPolicy(file => { file.network = 'devnet'; file.chainId = 1; });
+        restart();
+        expect(() => GetBootstrapPolicyFile()).toThrow('it is for chain id 1');
+    });
+
+    it('refuses an invalid policy and a genesis timestamp that is not a positive integer', () => {
+        editPolicy(file => { file.policy.approvalThreshold = 3; });
+        restart();
+        expect(() => GetBootstrapPolicyFile()).toThrow('policy.approvalThreshold');
+
+        editPolicy(file => { file.policy.approvalThreshold = 2; file.policy.validators.pop(); });
+        restart();
+        expect(() => GetBootstrapPolicyFile()).toThrow('must list at least 2 validators');
+
+        setupTests(POLICY_SUITE);
+        for (const timestamp of [0, -1, 1.5, '1640000000000', undefined]) {
+            editPolicy(file => { file.genesisTimestamp = timestamp; });
+            restart();
+            expect(() => GetBootstrapPolicyFile()).toThrow('genesisTimestamp');
+        }
+    });
+
+    it('a reload that changes policyMode or policyFile is rejected', () => {
+        editConfig(config => { config.policyFile = 'another-policy.json'; });
+        let result = reloadConfig();
+        expect(result.ok === false && result.reason.includes('policyFile')).toBe(true);
+
+        editConfig(config => { config.policyMode = 'registry'; config.policyFile = 'devnet-1'; });
+        result = reloadConfig();
+        expect(result.ok === false && result.reason.includes('policyMode')).toBe(true);
     });
 });

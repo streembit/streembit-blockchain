@@ -22,12 +22,15 @@ import * as fs from "fs";
 import * as path from "path";
 import { isDeepStrictEqual } from "node:util";
 
-import { type PeerRole, type BootstrapPolicy, BOOTSTRAP_MIN_VALIDATORS, MAX_ALLOWED_SIGNATURES } from 'streembit-bc-types';
+import { type PeerRole, type BootstrapPolicy, type BootstrapPolicyFile, BOOTSTRAP_MIN_VALIDATORS, MAX_ALLOWED_SIGNATURES } from 'streembit-bc-types';
 import { AppError, ErrorCode } from '../errors/index';
 import { sign, verify, validateAddress } from 'streembit-bc-sdk';
 import { logger, type LogLevel } from "../util/logger";
 
 export type NetworkName = "devnet" | "testnet" | "mainnet";
+
+// Where the node takes its policy file from: the installed registry package, or a local file (devnet only)
+export type PolicyMode = "local" | "registry";
 
 export interface NodeConsensusConfig {
     mode: "instant" | "epoch";
@@ -117,17 +120,17 @@ export interface NodeConfig {
     consensus: NodeConsensusConfig;
     // Transaction set values of the creator; required, reloadable
     sets: SetsConfig;
-    genesis: {
-        timestamp: number;
-        allocations: Record<string, string>;
-    };
     // placeholder; Phase - 1 uses REST only
     p2p?: { enabled?: boolean };
     rest: NodeRestConfig;
     validators: ValidatorConfig[],
     creators: CreatorConfig[],
-    // The published bootstrap policy, the same on every node; genesis records it and every node checks the recorded one against this
-    bootstrap?: BootstrapPolicy,
+    // The policy file of the network: its bootstrap policy and genesis timestamp, the same on every node.
+    // registry: policyFile is the name of a published policy, loaded from the installed registry package
+    // local: policyFile is the path of a policy file on disk; devnet only
+    // Both are required in a node config file (validatePolicySource); the user mode config has none
+    policyMode?: PolicyMode,
+    policyFile?: string,
     peers: PeerConfig[],
     // Optional test script configuration
     testScript?: TestScriptConfig,
@@ -155,7 +158,7 @@ const LOG_MAX_FILE_SIZE_PATTERN = /^[0-9]+[kmg]?$/;
 const RESTART_REQUIRED_FIELDS = ['logMaxFileSize', 'logMaxFileCount', 'lookup'] as const;
 
 // Fields that define who the node is and which chain it is on; a reload that changes any of them is rejected
-const IMMUTABLE_FIELDS = ['identity', 'network', 'chainId', 'dataDir', 'consensus', 'genesis', 'bootstrap'] as const;
+const IMMUTABLE_FIELDS = ['identity', 'network', 'chainId', 'dataDir', 'consensus', 'policyMode', 'policyFile'] as const;
 
 // rest fields bound when the HTTP servers start; a reload reports changes to them but does not apply them
 const RESTART_REQUIRED_REST_FIELDS = ['host', 'publicPort', 'corsOrigins'] as const;
@@ -295,8 +298,13 @@ function resolveRestHost(cfg: NodeConfig): ValueResolution<string> {
 
 type ResolvedNodeConfig = NodeConfig & { dataDir: string; rest: NodeRestConfig & { host: string; corsOrigins: string[] } };
 
+// The package that holds the published policy files
+const REGISTRY_PACKAGE = 'streembit-blockchain-registry';
+
 // Private singleton instance
 let configInstance: ResolvedNodeConfig | null = null;
+// The policy file the config names, loaded at its first use
+let policyFileInstance: BootstrapPolicyFile | null = null;
 let configMeta: ConfigResolutionMeta | null = null;
 // The file the node started with; a reload rereads the same file
 let configFilePath: string | null = null;
@@ -332,42 +340,58 @@ function validateSets(sets: SetsConfig | undefined): void {
 }
 
 /**
- * The bootstrap section is required: the Accountable Node, at least 2 validators (spec), an explicit approval
+ * The config names its policy file with policyMode and policyFile, both required. Local mode is for devnet only:
+ * the nodes of a published network load the policy from the registry package.
+ */
+function validatePolicySource(config: NodeConfig): void {
+    if (config.policyMode !== 'local' && config.policyMode !== 'registry') {
+        throw new Error(`Invalid config: policyMode "${String(config.policyMode)}" must be "local" or "registry"`);
+    }
+    if (typeof config.policyFile !== 'string' || !config.policyFile) {
+        throw new Error('Invalid config: policyFile is required: the name of a published policy in registry mode, the path of a policy file in local mode');
+    }
+    if (config.policyMode === 'local' && config.network !== 'devnet') {
+        throw new Error(`Invalid config: policyMode "local" is allowed on devnet only; on ${config.network} the policy is loaded from the registry package`);
+    }
+}
+
+/**
+ * The policy of a policy file: the Accountable Node, at least 2 validators (spec), an explicit approval
  * threshold between 1 and the number of validators, and an approval sender from the cohort. No default is chosen.
  */
 function validateBootstrap(policy: BootstrapPolicy | undefined): void {
     if (!policy || typeof policy !== 'object') {
-        throw new Error('Invalid config: the "bootstrap" section is required with accountableNode, validators, approvalThreshold and approvalSender');
+        throw new Error('Invalid policy file: the "policy" section is required with accountableNode, validators, approvalThreshold and approvalSender');
     }
     const an = policy.accountableNode;
     if (!an || typeof an.nodeId !== 'string' || !an.nodeId || typeof an.publicKey !== 'string' || !an.publicKey) {
-        throw new Error('Invalid config: bootstrap.accountableNode must have a nodeId and a publicKey');
+        throw new Error('Invalid policy file: policy.accountableNode must have a nodeId and a publicKey');
     }
     if (!Array.isArray(policy.validators) || policy.validators.length < BOOTSTRAP_MIN_VALIDATORS) {
-        throw new Error(`Invalid config: bootstrap.validators must list at least ${BOOTSTRAP_MIN_VALIDATORS} validators, got ${Array.isArray(policy.validators) ? policy.validators.length : 0}`);
+        throw new Error(`Invalid policy file: policy.validators must list at least ${BOOTSTRAP_MIN_VALIDATORS} validators, got ${Array.isArray(policy.validators) ? policy.validators.length : 0}`);
     }
     for (const v of policy.validators) {
         if (!v || typeof v.validatorId !== 'string' || !v.validatorId || typeof v.publicKey !== 'string' || !v.publicKey) {
-            throw new Error('Invalid config: every bootstrap.validators entry must have a validatorId and a publicKey');
+            throw new Error('Invalid policy file: every policy.validators entry must have a validatorId and a publicKey');
         }
     }
     if (!Number.isInteger(policy.approvalThreshold) || policy.approvalThreshold < 1 || policy.approvalThreshold > policy.validators.length) {
-        throw new Error(`Invalid config: bootstrap.approvalThreshold "${String(policy.approvalThreshold)}" must be an integer from 1 to ${policy.validators.length}`);
+        throw new Error(`Invalid policy file: policy.approvalThreshold "${String(policy.approvalThreshold)}" must be an integer from 1 to ${policy.validators.length}`);
     }
     if (!policy.validators.some(v => v.validatorId === policy.approvalSender)) {
-        throw new Error(`Invalid config: bootstrap.approvalSender "${String(policy.approvalSender)}" is not one of the bootstrap validators`);
+        throw new Error(`Invalid policy file: policy.approvalSender "${String(policy.approvalSender)}" is not one of the bootstrap validators`);
     }
     if (new Set(policy.validators.map(v => v.validatorId)).size !== policy.validators.length) {
-        throw new Error('Invalid config: bootstrap.validators lists a validatorId more than once');
+        throw new Error('Invalid policy file: policy.validators lists a validatorId more than once');
     }
     if (new Set(policy.validators.map(v => v.publicKey)).size !== policy.validators.length) {
-        throw new Error('Invalid config: bootstrap.validators lists a publicKey more than once');
+        throw new Error('Invalid policy file: policy.validators lists a publicKey more than once');
     }
     if (policy.validators.some(v => v.publicKey === an.publicKey)) {
-        throw new Error('Invalid config: the bootstrap Accountable Node publicKey is also a bootstrap validator publicKey');
+        throw new Error('Invalid policy file: the bootstrap Accountable Node publicKey is also a bootstrap validator publicKey');
     }
     if (policy.approvalThreshold > MAX_ALLOWED_SIGNATURES) {
-        throw new Error(`Invalid config: bootstrap.approvalThreshold ${policy.approvalThreshold} is above ${MAX_ALLOWED_SIGNATURES}, the most signatures a transaction may carry`);
+        throw new Error(`Invalid policy file: policy.approvalThreshold ${policy.approvalThreshold} is above ${MAX_ALLOWED_SIGNATURES}, the most signatures a transaction may carry`);
     }
 }
 
@@ -492,7 +516,7 @@ function loadValidatedConfig(configPath: string, networkSource: ResolutionSource
     }
 
     validateSets(base.sets);
-    validateBootstrap(base.bootstrap);
+    validatePolicySource(base);
 
     if (base.logLevel !== undefined && !LOG_LEVELS.includes(base.logLevel)) {
         throw new Error(`Invalid config: logLevel "${String(base.logLevel)}" is not a valid log level; use one of ${LOG_LEVELS.join(', ')}, or remove the field to keep the LOGLEVEL environment variable`);
@@ -675,14 +699,6 @@ export function SetDeadlineMs(transactionCount: number): number {
 }
 
 /**
- * Get the genesis configuration
- * @returns The genesis configuration with timestamp and allocations
- */
-export function Genesis(): { timestamp: number; allocations: Record<string, string> } {
-    return getConfigInstance().genesis;
-}
-
-/**
  * Get the REST API configuration
  * @returns The REST configuration with public and internal ports
  */
@@ -718,13 +734,73 @@ export function GetCreatorPublicKey(nodeId: string): string | undefined {
     return validator?.publicKey;
 }
 
-/** The published bootstrap policy of this node's config; loadValidatedConfig requires it */
-export function GetBootstrapPolicy(): BootstrapPolicy {
-    const policy = getConfigInstance().bootstrap;
-    if (!policy) {
-        throw new Error('The config has no bootstrap section');
+/**
+ * Read and check the policy file the config names. Registry mode: policies/<policyFile>.json inside the installed
+ * registry package and nowhere else. Local mode: the path, relative to the working directory. The name inside the
+ * file must be the file's name without .json, its network and chain id this node's, its policy valid and its
+ * genesis timestamp a positive integer.
+ */
+function loadBootstrapPolicyFile(): BootstrapPolicyFile {
+    const config = getConfigInstance();
+    if (!config.policyMode || !config.policyFile) {
+        throw new Error('The config names no policy file');
     }
-    return policy;
+
+    let filePath: string;
+    if (config.policyMode === 'registry') {
+        try {
+            filePath = require.resolve(`${REGISTRY_PACKAGE}/policies/${config.policyFile}.json`);
+        } catch {
+            throw new Error(`Policy "${config.policyFile}" not found in the installed ${REGISTRY_PACKAGE} package`);
+        }
+    } else {
+        filePath = path.resolve(process.cwd(), config.policyFile);
+        if (!fs.existsSync(filePath)) {
+            throw new Error(`Policy file not found: ${filePath}`);
+        }
+    }
+
+    let file: BootstrapPolicyFile;
+    try {
+        file = JSON.parse(fs.readFileSync(filePath, 'utf8')) as BootstrapPolicyFile;
+    } catch (error) {
+        throw new Error(`Policy file ${filePath} cannot be read as JSON: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (!file || typeof file !== 'object') {
+        throw new Error(`Invalid policy file ${filePath}: not an object`);
+    }
+
+    const expectedName = path.basename(filePath, '.json');
+    if (file.name !== expectedName) {
+        throw new Error(`Invalid policy file ${filePath}: its name "${String(file.name)}" is not the name of the file, "${expectedName}"`);
+    }
+    if (file.network !== config.network) {
+        throw new Error(`Invalid policy file ${filePath}: it is for network "${String(file.network)}", this node is on ${config.network}`);
+    }
+    if (file.chainId !== ChainId()) {
+        throw new Error(`Invalid policy file ${filePath}: it is for chain id ${String(file.chainId)}, this node is on ${ChainId()}`);
+    }
+    validateBootstrap(file.policy);
+    if (!Number.isInteger(file.genesisTimestamp) || file.genesisTimestamp <= 0) {
+        throw new Error(`Invalid policy file ${filePath}: genesisTimestamp "${String(file.genesisTimestamp)}" must be a positive integer`);
+    }
+    return file;
+}
+
+/**
+ * The policy file of this node's network: the bootstrap policy and the genesis timestamp. Loaded and checked at
+ * the first call, then kept for the life of the process.
+ */
+export function GetBootstrapPolicyFile(): BootstrapPolicyFile {
+    if (!policyFileInstance) {
+        policyFileInstance = loadBootstrapPolicyFile();
+    }
+    return policyFileInstance;
+}
+
+/** The published bootstrap policy of this node's network, from the policy file the config names */
+export function GetBootstrapPolicy(): BootstrapPolicy {
+    return GetBootstrapPolicyFile().policy;
 }
 
 export function GetPeers(): PeerConfig[] {
@@ -804,6 +880,7 @@ export function initConfig(params: ConfigInitParams): void {
  */
 export function resetConfigForTesting(): void {
     configInstance = null;
+    policyFileInstance = null;
     configMeta = null;
     configFilePath = null;
     startupLogLevel = null;
@@ -863,10 +940,6 @@ export function initUserMode(dataDir?: string, network: NetworkName = 'devnet'):
             setTxBudgetMs: 3,
             poolLimit: 10000,
             verifyWorkers: 0
-        },
-        genesis: {
-            timestamp: 0,
-            allocations: {}
         },
         rest: {
             publicPort: 0,

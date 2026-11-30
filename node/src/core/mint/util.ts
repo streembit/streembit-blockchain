@@ -5,7 +5,7 @@
  * scheduler, the mint transaction creator, the mint transaction validator and the mint state builder.
  *
  * The published mint rules (governance_v1.publishMintRules) carry one constant schedule: consecutive
- * slots of `intervalMilliSeconds` counted from the chain origin, which is the genesis block timestamp
+ * slots of `intervalMilliSeconds` counted from the chain origin, which is the genesis timestamp
  * stored in chain state, with `amountPerInterval` scheduled for each slot. Slots are numbered from 1
  * and are mintable once they have ended. The mint transaction's epochId is the slot number.
  *
@@ -64,7 +64,7 @@ export interface MintDistribution {
 }
 
 /**
- * Chain origin: the genesis block timestamp persisted in chain state
+ * Chain origin: the genesis timestamp in chain state, written from the policy file
  */
 export async function getGenesisTimestamp(): Promise<number> {
     const raw = await get(NSkey.genesisTimestamp());

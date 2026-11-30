@@ -26,7 +26,6 @@ import { dec } from '../../common/services/decimal';
 
 // Import validators
 import { TransferTxValidator } from './validators/TransferTxValidator';
-import { GenesisTxValidator } from './validators/GenesisTxValidator';
 import { ContractCallTxValidator } from './validators/ContractCallTxValidator';
 import { ContractTxValidator } from './validators/ContractTxValidator';
 import { ContractUpgradeTxValidator } from './validators/ContractUpgradeTxValidator';
@@ -60,7 +59,6 @@ export interface SubmitSignedTxResult {
 
 // Transaction creator registry - singleton instances for high TPS
 const txCreators: Record<TxType, TxCreator> = {
-    [TxType.GENESIS]: null as any, // Genesis transactions not created via API
     [TxType.TRANSFER]: new TransferTxCreator(),
     [TxType.CONTRACT_CALL]: new ContractCallTxCreator(),
     [TxType.CONTRACT]: new ContractTxCreator(),
@@ -72,7 +70,6 @@ const txCreators: Record<TxType, TxCreator> = {
 
 // Transaction validator registry - singleton instances for performance
 const txValidators: Record<TxType, any> = {
-    [TxType.GENESIS]: new GenesisTxValidator(),
     [TxType.TRANSFER]: new TransferTxValidator(),
     [TxType.CONTRACT_CALL]: new ContractCallTxValidator(),
     [TxType.CONTRACT]: new ContractTxValidator(),
@@ -90,7 +87,6 @@ function normalizeTxType(type: string): TxType {
         'contract_call': TxType.CONTRACT_CALL,
         'contract': TxType.CONTRACT,
         'contract_upgrade': TxType.CONTRACT_UPGRADE,
-        'genesis': TxType.GENESIS,
         'mint': TxType.SBRIT_MINT,
         'bootstrap_deploy': TxType.BOOTSTRAP_DEPLOY,
         'bootstrap_call': TxType.BOOTSTRAP_CALL,

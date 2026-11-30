@@ -69,7 +69,7 @@ export class TransferTxValidator extends TxValidator {
 		}
 
 		// 5. Sequence validation
-		// Must be a positive integer (0 is reserved for genesis)
+		// Must be a positive integer
 		if (transferTx.sequence === undefined || transferTx.sequence === null) {
 			throw new AppError(ErrorCode.ERR_INVALID_SEQUENCE, 'Missing sequence', { field: 'sequence' });
 		} else if (typeof transferTx.sequence !== 'number') {
@@ -77,7 +77,7 @@ export class TransferTxValidator extends TxValidator {
 		} else if (!Number.isInteger(transferTx.sequence)) {
 			throw new AppError(ErrorCode.ERR_INVALID_SEQUENCE, 'Sequence must be an integer', { field: 'sequence', value: transferTx.sequence });
 		} else if (transferTx.sequence <= 0) {
-			throw new AppError(ErrorCode.ERR_INVALID_SEQUENCE, 'Sequence must be greater than 0 (0 is reserved for genesis)', { field: 'sequence', value: transferTx.sequence });
+			throw new AppError(ErrorCode.ERR_INVALID_SEQUENCE, 'Sequence must be greater than 0', { field: 'sequence', value: transferTx.sequence });
 		}
 
 		// 6. Signature presence validation

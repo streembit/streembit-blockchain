@@ -6,14 +6,13 @@
  * view through the storage facade. The commit is the view's batch, written after the pass.
  */
 
-import { Block, NSkey, BatchOp, GenesisBlock, TxType } from 'streembit-bc-types';
+import { Block, NSkey, BatchOp, TxType } from 'streembit-bc-types';
 import type { Transaction, MintTx, StateDiff, StateDiffAccount, StateDiffRole, StateDiffCell } from 'streembit-bc-types';
 import { AssetId } from 'streembit-bc-types';
 import { encodeDeterministicJSON, sha256, bytesToHex } from 'streembit-bc-sdk';
 import { getBalance } from '../../core/account/Account';
 import { dec } from '../../common/services/decimal';
 import { serializeBlock } from '../../core/block/Block';
-import { buildGenesisBlockStates } from '../../core/utils/genesis_helper';
 import { get, requireView } from '../../storage';
 import type { StateLogEntry } from '../../storage';
 import { encodeDeterministic, decodeDeterministic } from 'streembit-bc-sdk';
@@ -169,7 +168,7 @@ export class StateBuilder {
      * the transaction: it then lists the transaction twice, with its own role and with the fee role; the credit
      * precedes this call. The mirror keys its history by address, asset, transaction and role.
      */
-    public static async addStateDiff(height: number, blockHash: string, block: Block, txLogs: StateLogEntry[][], txIds: string[], fees: BlockFee[], feeTo: string | null): Promise<BatchOp> {
+    public static async addStateDiff(height: number, blockHash: string, block: Block, txLogs: StateLogEntry[][], txIds: string[], fees: BlockFee[], feeTo: string): Promise<BatchOp> {
         const accounts = new Map<string, StateDiffAccount>();
         const entryKey = (address: string, asset: AssetId): string => `${address}/${asset}`;
 
@@ -215,31 +214,29 @@ export class StateBuilder {
             }
         }
 
-        if (feeTo !== null) {
-            // One entry per account, asset, transaction and role: the fee is always a fee entry of its own, also when
-            // the attester is a party to the transaction (it sends it, receives it or is paid by its contract), so
-            // the party's entry keeps the change of its own part. A second fee of the same transaction is added to
-            // the fee entry, never to the party's
-            const feeAssets = new Set<string>();
-            for (const fee of fees) {
-                const asset = fee.asset as AssetId;
-                const key = entryKey(feeTo, asset);
-                let account = accounts.get(key);
-                if (!account) {
-                    account = { address: feeTo, asset, balance: '0', transactions: [] };
-                    accounts.set(key, account);
-                }
-                const feeEntry = account.transactions.find(t => t.txid === fee.txid && t.role === 'fee');
-                if (feeEntry) {
-                    feeEntry.change = dec(feeEntry.change).plus(fee.amount).toString();
-                } else {
-                    account.transactions.push({ txid: fee.txid, role: 'fee', change: fee.amount });
-                }
-                feeAssets.add(asset);
+        // One entry per account, asset, transaction and role: the fee is always a fee entry of its own, also when
+        // the attester is a party to the transaction (it sends it, receives it or is paid by its contract), so
+        // the party's entry keeps the change of its own part. A second fee of the same transaction is added to
+        // the fee entry, never to the party's
+        const feeAssets = new Set<string>();
+        for (const fee of fees) {
+            const asset = fee.asset as AssetId;
+            const key = entryKey(feeTo, asset);
+            let account = accounts.get(key);
+            if (!account) {
+                account = { address: feeTo, asset, balance: '0', transactions: [] };
+                accounts.set(key, account);
             }
-            for (const asset of feeAssets) {
-                accounts.get(entryKey(feeTo, asset as AssetId))!.balance = await balanceInPass(feeTo, asset as AssetId);
+            const feeEntry = account.transactions.find(t => t.txid === fee.txid && t.role === 'fee');
+            if (feeEntry) {
+                feeEntry.change = dec(feeEntry.change).plus(fee.amount).toString();
+            } else {
+                account.transactions.push({ txid: fee.txid, role: 'fee', change: fee.amount });
             }
+            feeAssets.add(asset);
+        }
+        for (const asset of feeAssets) {
+            accounts.get(entryKey(feeTo, asset as AssetId))!.balance = await balanceInPass(feeTo, asset as AssetId);
         }
 
         const diff: StateDiff = {
@@ -311,20 +308,6 @@ export class StateBuilder {
     public static addTransactionIndex(block: Block, blockHash: string, txIds: string[]): BatchOp[] {
         const hashValue = encodeDeterministic(blockHash);
         return block.transactions.map((_, i) => ({ type: 'put' as const, key: NSkey.txIndex(txIds[i]), value: hashValue }));
-    }
-
-    /**
-     * Store genesis configuration metadata when synchronizing the first block
-     */
-    public static addGenesisMetadata(block: Block): BatchOp[] {
-        const batchOps: BatchOp[] = [];
-
-        const genesisBlock = block as GenesisBlock;
-
-        const blockOps = buildGenesisBlockStates(genesisBlock);
-        batchOps.push(...blockOps);
-
-        return batchOps;
     }
 
 }

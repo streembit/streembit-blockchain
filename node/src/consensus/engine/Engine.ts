@@ -1,6 +1,5 @@
 import { EventEmitter } from 'events';
 import type { Block, Transaction } from 'streembit-bc-types';
-import { TxType, GENESIS_PARENT_HASH } from 'streembit-bc-types';
 import { computeBlockHash, createBlockIndex, deserializeBlock, validateBlock } from '../../core/block/Block';
 import { computeTxId } from 'streembit-bc-sdk';
 import { logger } from '../../common/util/logger';
@@ -13,7 +12,7 @@ import { encodeDeterministicJSON } from 'streembit-bc-sdk';
 import { isEligibleAttester, attesterFeeAddress } from '../validators/ValidatorService';
 import { isEligibleCreator } from '../../common/services/registry';
 import { StateBuilder, type BlockFee } from './StateBuilder';
-import { buildState, checkAndApply, BlockRejectedError } from './BlockPass';
+import { checkAndApply, BlockRejectedError } from './BlockPass';
 import { verifySignatures } from '../../common/services/verifypool';
 import * as Synchronizer from '../integration/Synchronizer';
 import type { TransactionSet } from '../../mempool/TransactionBatcher';
@@ -124,27 +123,24 @@ export abstract class Engine extends EventEmitter {
         // The block must follow this node's tip, its creator must be an ACTIVE Accountable Node signing with a
         // registered key (the bootstrap policy's Accountable Node while the bootstrap is open), and its attester
         // must be an ACTIVE validator or a bootstrap policy validator
-        const localTip = (await getTipHash()) ?? GENESIS_PARENT_HASH;
+        const localTip = await getTipHash();
         if (block.header.parentHash !== localTip) {
             throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, 'Block parentHash does not match the local tip', { parentHash: block.header.parentHash, localTip });
         }
-        if (advertisedBlockCount > 1) {
-            // validateBlock verified the creator signature under the key the header carries; here that key is bound to the state
-            const creator = block.header.creatorApproval;
-            if (!creator.signature) {
-                throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, 'Block carries no creator signature', { creatorId: creator.creatorId });
-            }
-            if (!(await isEligibleCreator(creator.creatorId, creator.creatorPubKey))) {
-                throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, 'Block creator is not an ACTIVE Accountable Node signing with a registered key, nor the bootstrap policy Accountable Node', { creatorId: creator.creatorId });
-            }
-            const attestation = block.header.attestation;
-            if (!(await isEligibleAttester(attestation.validatorId, attestation.attestorPubKey))) {
-                throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, 'Block attester is not an ACTIVE validator or a bootstrap policy validator', { validatorId: attestation.validatorId });
-            }
+        // validateBlock verified the creator signature under the key the header carries; here that key is bound to the state
+        const creator = block.header.creatorApproval;
+        if (!creator.signature) {
+            throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, 'Block carries no creator signature', { creatorId: creator.creatorId });
+        }
+        if (!(await isEligibleCreator(creator.creatorId, creator.creatorPubKey))) {
+            throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, 'Block creator is not an ACTIVE Accountable Node signing with a registered key, nor the bootstrap policy Accountable Node', { creatorId: creator.creatorId });
+        }
+        const attestation = block.header.attestation;
+        if (!(await isEligibleAttester(attestation.validatorId, attestation.attestorPubKey))) {
+            throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, 'Block attester is not an ACTIVE validator or a bootstrap policy validator', { validatorId: attestation.validatorId });
         }
 
-        // Block timestamp must not predate the genesis timestamp recorded in chain state
-        // (not yet stored when block 1 itself is being applied)
+        // Block timestamp must not predate the genesis timestamp in chain state
         const genesisTimestampRaw = await get(NSkey.genesisTimestamp());
         if (genesisTimestampRaw) {
             const genesisTimestamp = parseInt(Buffer.from(genesisTimestampRaw).toString(), 10);
@@ -168,19 +164,16 @@ export abstract class Engine extends EventEmitter {
         }
 
         try {
-            // The signature checks on the worker threads, then the pass with the signatures verified. The genesis
-            // block keeps its own path: its transactions carry the fixed genesis signature, validated above.
-            if (advertisedBlockCount > 1) {
-                const checks = await verifySignatures(block.transactions);
-                const failed = checks.findIndex(check => !check.valid);
-                if (failed !== -1) {
-                    throw new AppError(ErrorCode.ERR_INVALID_SIGNATURE, `transaction ${failed} of block ${advertisedBlockCount}: ${checks[failed].error ?? 'Signature validation failed'}`, { index: failed });
-                }
-                // Every block the creator builds carries the hash of its state writes; one without it comes from a
-                // bug or an old node and is never applied unchecked. The genesis block is the one exception.
-                if (expectedStateHash === undefined) {
-                    throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, `block ${advertisedBlockCount} ${hash} carries no state hash`, { height: advertisedBlockCount });
-                }
+            // The signature checks on the worker threads, then the pass with the signatures verified
+            const checks = await verifySignatures(block.transactions);
+            const failed = checks.findIndex(check => !check.valid);
+            if (failed !== -1) {
+                throw new AppError(ErrorCode.ERR_INVALID_SIGNATURE, `transaction ${failed} of block ${advertisedBlockCount}: ${checks[failed].error ?? 'Signature validation failed'}`, { index: failed });
+            }
+            // Every block the creator builds carries the hash of its state writes; one without it comes from a
+            // bug or an old node and is never applied unchecked
+            if (expectedStateHash === undefined) {
+                throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, `block ${advertisedBlockCount} ${hash} carries no state hash`, { height: advertisedBlockCount });
             }
             await this.SubmitBlock(block, { propagate: false, signaturesVerified: true, stateHash: expectedStateHash });
             this.rejection = null;
@@ -200,7 +193,7 @@ export abstract class Engine extends EventEmitter {
      * service answering late), the second is the same verdict on the same state. Then this node halts: it
      * applies no further block, refuses sets, reports the halt on its status route and in its /p2p/latest
      * reply, keeps serving reads, and waits for an operator, who takes it out, wipes its store and restarts it
-     * on the same software so the catch-up rebuilds it from genesis. Nothing is wiped by the node itself: the
+     * on the same software so the catch-up rebuilds it from block 1. Nothing is wiped by the node itself: the
      * store is the evidence of what diverged.
      */
     private recordRejection(height: number, reason: string): void {
@@ -221,8 +214,8 @@ export abstract class Engine extends EventEmitter {
     }
 
     /**
-     * Apply a block this node received and commit it: the pass over its transactions on a state view (the
-     * genesis block through its own path), the per-block records, then the view's batch as the one write.
+     * Apply a block this node received and commit it: the pass over its transactions on a state view, the
+     * per-block records, then the view's batch as the one write.
      */
     public async SubmitBlock(block: Block, options: { propagate?: boolean; txIds?: string[]; signaturesVerified?: boolean; stateHash?: string } = {}): Promise<void> {
 
@@ -246,19 +239,10 @@ export abstract class Engine extends EventEmitter {
             // it from the header, so the states agree
             const feeTo = await attesterFeeAddress(block.header.attestation);
 
-            let txLogs: StateLogEntry[][];
-            let fees: BlockFee[];
-            if (newCount === 1) {
-                txLogs = await this.applyGenesisBlock(view, block);
-                fees = [];
-            } else {
-                const creatorId = block.header.creatorApproval.creatorId;
-                const result = await checkAndApply(view, block.transactions, txIds, creatorId, { allOrNothing: true, signaturesVerified, label: `block ${newCount}` });
-                txLogs = result.txLogs;
-                fees = result.fees;
-            }
+            const creatorId = block.header.creatorApproval.creatorId;
+            const result = await checkAndApply(view, block.transactions, txIds, creatorId, { allOrNothing: true, signaturesVerified, label: `block ${newCount}` });
 
-            await this.finishBlock(view, block, blockHash, txIds, txLogs, fees, newCount, feeTo, expectedStateHash);
+            await this.finishBlock(view, block, blockHash, txIds, result.txLogs, result.fees, newCount, feeTo, expectedStateHash);
         });
 
         await this.persist(view, block, blockHash, txIds, propagate);
@@ -279,32 +263,13 @@ export abstract class Engine extends EventEmitter {
         await this.persist(view, block, blockHash, txIds, true);
     }
 
-    /** The genesis block: its transactions applied in order in their own savepoints, no verdict check */
-    private async applyGenesisBlock(view: StateView, block: Block): Promise<StateLogEntry[][]> {
-        // validateBlock checked the genesis block: one GENESIS transaction whose policy is this node's published policy
-        if (block.transactions.length !== 1 || block.transactions[0].type !== TxType.GENESIS) {
-            logger.error('The genesis block does not hold exactly one GENESIS policy transaction');
-            throw new AppError(ErrorCode.ERR_CONSENSUS_INVALID_BLOCK, 'Invalid genesis block: expected one GENESIS policy transaction');
-        }
-
-        const txLogs: StateLogEntry[][] = [];
-        for (const tx of block.transactions) {
-            const savepoint = view.child();
-            await runPass(savepoint, () => buildState(tx));
-            txLogs.push(view.merge(savepoint).entries);
-        }
-        return txLogs;
-    }
-
     /**
      * After the transactions: the accumulated fees credited to the attester, the state hash over the writes so
-     * far (compared with the creator's when the block was received), the transaction index (or the genesis
-     * metadata), the block data, index and chain meta, and the state diff, all into the view.
+     * far (compared with the creator's when the block was received), the transaction index, the block data,
+     * index and chain meta, and the state diff, all into the view.
      */
-    private async finishBlock(view: StateView, block: Block, blockHash: string, txIds: string[], txLogs: StateLogEntry[][], fees: BlockFee[], newCount: number, feeTo: string | null, expectedStateHash?: string): Promise<void> {
-        if (feeTo !== null) {
-            await StateBuilder.creditFees(feeTo);
-        }
+    private async finishBlock(view: StateView, block: Block, blockHash: string, txIds: string[], txLogs: StateLogEntry[][], fees: BlockFee[], newCount: number, feeTo: string, expectedStateHash?: string): Promise<void> {
+        await StateBuilder.creditFees(feeTo);
 
         // The state writes of the block are complete here: the hash every node computes alike
         const stateHash = StateBuilder.stateHashOf(view.toBatchOps());
@@ -312,12 +277,8 @@ export abstract class Engine extends EventEmitter {
             throw new BlockRejectedError(`block ${newCount}: state hash mismatch: this node ${stateHash}, the creator ${expectedStateHash}`, { height: newCount, ours: stateHash, theirs: expectedStateHash });
         }
 
-        if (newCount === 1) {
-            await view.applyOps(StateBuilder.addGenesisMetadata(block));
-        } else {
-            // Transaction index for the public API; the genesis block is not indexed
-            await view.applyOps(StateBuilder.addTransactionIndex(block, blockHash, txIds));
-        }
+        // Transaction index for the public API
+        await view.applyOps(StateBuilder.addTransactionIndex(block, blockHash, txIds));
 
         // Block data, index, chain metadata and the published marker: the block is final once its batch is written
         await view.applyOps([

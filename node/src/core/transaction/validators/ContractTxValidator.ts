@@ -3,7 +3,6 @@
  *
  * Validates ContractTx (TxType.CONTRACT) for deploying new contracts.
  * This is distinct from:
- * - CONTRACT_GENESIS: Genesis system contracts (e.g., Treasury)
  * - CONTRACT_CALL: Calling existing contracts
  *
  * Validates:

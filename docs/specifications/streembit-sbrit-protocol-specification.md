@@ -30,9 +30,9 @@
 
 **Transaction value (TV):** the aggregate value of the ordinary transfers in a block that require collateral coverage; a block is valid only if TV ≤ D / 2 of its producer.
 
-**Genesis timestamp:** the time recorded in the genesis block from which hours, slots and rounds are counted.
+**Genesis timestamp:** the time published for the network before bootstrap and recorded by every node, from which hours, slots and rounds are counted.
 
-**Bootstrap sequence:** the genesis block and the system blocks that follow it, produced by the selected Accountable Node and attested by the genesis validators without reward or fee, ending at bootstrap completion.
+**Bootstrap sequence:** the first blocks of the chain, from block 1, produced by the selected Accountable Node and attested by the genesis validators without reward or fee, ending at bootstrap completion.
 
 **Bootstrap completion:** the point at which published startup conditions, verifiable by every node, are satisfied and the Foundation's launch-administration role ends.
 
@@ -130,7 +130,7 @@ The PoC protocol operates under several fundamental premises and key assumptions
 
 ### A) No Genesis Allocation
 
-The genesis state creates **no SBRIT** and makes no initial allocation. Genesis and required bootstrap transactions carry no fee, so network initialisation requires no fee reserve or pre-existing SBRIT balance. All SBRIT is issued as automatic rewards for genuine block production and transaction validation under the published **SBRIT Issuance Schedule**. Every node independently verifies issuance against the protocol rules.
+The chain starts with **no SBRIT** and no initial allocation. Required bootstrap transactions carry no fee, so network initialisation requires no fee reserve or pre-existing SBRIT balance. All SBRIT is issued as automatic rewards for genuine block production and transaction validation under the published **SBRIT Issuance Schedule**. Every node independently verifies issuance against the protocol rules.
 
 ### B) Open Source Software Agreement
 
@@ -239,7 +239,7 @@ While a participant’s locked deposit is below its target, **95% of each reward
 
 #### 2. Transaction Fees
 
-Ordinary transactions submitted to the network must include a fee in SBRIT. Genesis, required bootstrap transactions and protocol-scheduled SBRIT mint transactions carry no fee.
+Ordinary transactions submitted to the network must include a fee in SBRIT. Required bootstrap transactions and protocol-scheduled SBRIT mint transactions carry no fee.
 
 **Purpose:**
 - Discourage transaction spam.
@@ -434,7 +434,7 @@ The scheduled rate and allocation rule are enforced by the mint rules published 
 
 ### Initial Network Operation
 
-The Foundation administers the genesis Open Call, verifies Accountable Node applicants, checks readiness, administers the reproducible draw where needed and coordinates launch. The selected Accountable Node produces the **bootstrap sequence**: the genesis block and the system blocks that establish the system contracts, publish the initial governance and mint rules, and register the admitted Accountable Node and genesis validators. Genesis creates no SBRIT. The selected Accountable Node's deployer key signs the system-contract deployment transactions; the genesis validators attest the bootstrap blocks without reward or fee. No Foundation key is used on-chain.
+The Foundation administers the genesis Open Call, verifies Accountable Node applicants, checks readiness, administers the reproducible draw where needed and coordinates launch. The selected Accountable Node produces the **bootstrap sequence**: the system blocks, from block 1, that establish the system contracts, publish the initial governance and mint rules, and register the admitted Accountable Node and genesis validators. Genesis creates no SBRIT. The selected Accountable Node's deployer key signs the system-contract deployment transactions; the genesis validators attest the bootstrap blocks without reward or fee. No Foundation key is used on-chain.
 
 The genesis contents, system contracts and initial registrations are published and verified by every node. Genesis validators are admitted through the genesis Open Call (see *Open Call*) and complete technical readiness testing before genesis. Their selection authorises bootstrap attestation while their ACTIVE registrations are established within the sequence.
 
@@ -720,15 +720,15 @@ Here, `chainId` identifies the network, `timestamp` records block creation time,
 
 The block hash covers the header: `chainId`, `version`, the transaction root, `timestamp`, `parent_hash` and the set attestation. A block's hash therefore commits to the whole chain before it, and a block that does not follow a node's tip is detected by every node. Block height accompanies the block for sequential storage and acceptance.
 
-## The genesis block
+## The first block
 
-Genesis is block number **1**, predefined by the network software. It creates no SBRIT and carries no allocation or transaction fee. Its contents and the required system-contract deployments and initial registrations are published and verified by every node as part of bootstrap. The selected Accountable Node produces the bootstrap blocks, attested by the genesis validators without reward or fee.
+The chain has no predefined genesis block. The selected Accountable Node, the genesis validators and the genesis timestamp are published before bootstrap, and every node records them before it accepts a block. Block number **1** is the first block of the bootstrap sequence: an ordinary block, produced by the selected Accountable Node and attested by a genesis validator. The bootstrap creates no SBRIT and carries no allocation or transaction fee. The required system-contract deployments and initial registrations are verified by every node as part of bootstrap.
 
 ## Producing subsequent blocks
 
 The Accountable Node assembles each block from one set: the transactions that its own check and the validator's attestation both found valid, in set order, up to the configured set size. It applies the protocol checks and publishes successive blocks. It must not selectively exclude valid transactions for personal advantage.
 
-Ordinary transaction fees are fixed at **0.01 SBRIT** under the published rules; genesis, required bootstrap transactions and scheduled SBRIT mint transactions are fee-free. Block-production and validation rewards compensate the respective participants for protocol work, supporting predictable transaction costs without competitive fee bidding.
+Ordinary transaction fees are fixed at **0.01 SBRIT** under the published rules; required bootstrap transactions and scheduled SBRIT mint transactions are fee-free. Block-production and validation rewards compensate the respective participants for protocol work, supporting predictable transaction costs without competitive fee bidding.
 
 ## The right to create a block
 
@@ -902,7 +902,7 @@ Transaction identifiers are calculated as:
 txid = H(chainId ‖ timestamp ‖ payload ‖ signature ‖ salt ‖ sequence)
 ```
 
-Nodes reject transactions already recorded in the accepted ledger and enforce sequence, signature and balance checks before applying state changes. Genesis and protocol reward transactions follow their separately defined validation rules.
+Nodes reject transactions already recorded in the accepted ledger and enforce sequence, signature and balance checks before applying state changes. Bootstrap and protocol reward transactions follow their separately defined validation rules.
 
 During initial operation, the authorised Accountable Node publishes blocks sequentially, and receiving nodes accept new blocks at the next expected height. Block ordering does not replace transaction-level replay protection.
 

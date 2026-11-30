@@ -38,7 +38,7 @@ import { statusCommand } from './status';
 import { identityCmd } from './identity';
 import { sendToAddressCommand } from './transaction';
 import { registerBTCCommands } from './register-btccli';
-import { createGenesisCmd, displayGenesisCmd } from './genesis';
+import { displayGenesisCmd } from './genesis';
 import { generateKeys, validateKeys } from './crypto';
 import { geContractBalanceCommand, getAddressBalanceCommand, listTransactionsCommand } from './account';
 import {
@@ -88,7 +88,6 @@ export async function initCLI() {
     registerCommand(statusCommand);
     registerCommand(identityCmd);
     registerCommand(sendToAddressCommand);
-    registerCommand(createGenesisCmd);
     registerCommand(displayGenesisCmd);
     registerCommand(generateKeys);
     registerCommand(validateKeys);

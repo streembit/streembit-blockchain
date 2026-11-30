@@ -32,7 +32,7 @@ export const getTipHashCmd: CommandDef = {
     handler: async (_args: string[]) => {
         try {
             const tipHash = await getTipHash();
-            if (!tipHash) {
+            if ((await getBlocksCount()) === 0) {
                 printLine('Chain tip: null (no blocks)');
             } else {
                 printLine(`Chain tip hash: ${tipHash}`);
@@ -58,9 +58,9 @@ export const getChainInfoCmd: CommandDef = {
 
             printLine('=== Chain Information ===');
             printLine(`Block count: ${blockCount}`);
-            printLine(`Tip hash: ${tipHash ?? 'null (no blocks)'}`);
+            printLine(`Tip hash: ${blockCount > 0 ? tipHash : 'null (no blocks)'}`);
 
-            if (blockCount > 0 && tipHash) {
+            if (blockCount > 0) {
                 // Get tip block details
                 const tipBlock = await getBlock(tipHash);
                 if (tipBlock) {
@@ -81,14 +81,14 @@ export const getChainInfoCmd: CommandDef = {
                     }
                 }
 
-                // Get genesis block info for comparison
+                // The first block, for comparison
                 if (blockCount > 1) {
-                    const genesisIndex = await getBlockIndexByCount(1);
-                    if (genesisIndex) {
+                    const firstIndex = await getBlockIndexByCount(1);
+                    if (firstIndex) {
                         printLine('');
-                        printLine('=== Genesis Block ===');
-                        printLine(`Hash: ${genesisIndex.hash}`);
-                        printLine(`Timestamp: ${genesisIndex.timestamp}`);
+                        printLine('=== First Block ===');
+                        printLine(`Hash: ${firstIndex.hash}`);
+                        printLine(`Timestamp: ${firstIndex.timestamp}`);
                     }
                 }
             } else {

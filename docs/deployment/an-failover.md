@@ -45,9 +45,6 @@ block changed (`Engine.ts:305-331`):
 This batch, complete and unchanged, is the unit of replication. A receiver derives nothing: no entry of it
 is rebuilt on the receiving side.
 
-The genesis block is written the same way, as one batch (`core/genesis/Genesis.ts:143-183`), and is
-replicated like every other block.
-
 ## The new namespace: `batch/<height>`
 
 The store keeps only the latest value of a state key. Nothing records which block wrote a key or what its
@@ -147,7 +144,6 @@ To be developed. Node paths are in `node/src`.
 | `streembit-bc-types` `src/namespaces.ts` | The prefix `batch/` and `NSkey.blockBatch(height)`. |
 | `streembit-bc-types` `src/p2p.ts` | The wire types: the batch entry, and the request and answer of the pull. The envelope's `stateDiff` field and `StateDiffRangeResponse` are removed. |
 | `consensus/engine/Engine.ts` | `finishBlock` adds the entry as its last record, built from the batch the view holds at that point (`:315-331`). On a machine of the Accountable Node only; a validator writes no entry. |
-| `core/genesis/Genesis.ts` | The same for block 1 (`:163-176`). |
 | `api/rest/service/PeerMesh.ts` | `broadcastBlock` sends the block envelope to validators as today and the entry to every other receiver, in place of the mirror branch (`:186-201`). The entry is read from what was just written, not put together again. The pull request is added next to `requestRange`. |
 | `api/rest/routes/p2p/batches.ts` | New, in place of `statediffs.ts`, built like `blocks.ts`: answers a range of entries read from `batch/<height>`. |
 | `api/rest/routes/p2p/index.ts` | Registers `/p2p/batches` and, on a standby machine, `/p2p/stream/batch`. The body limit of the push route is sized for an entry, which is larger than a block (`:28`). |
@@ -335,7 +331,7 @@ block, and gives up the lease. A standby machine takes it and follows rule 7.
 
 ### The first start, and a machine that joins later
 
-The bootstrap (genesis block, contract deployment, the first calls) is run from the node's own prompt on
+The bootstrap (contract deployment, the first calls) is run from the node's own prompt on
 one machine, as described in `offline_docs/bootstrap/README.md`. That machine runs without the `failover`
 config section and behaves as the node does today. Then:
 
@@ -446,8 +442,6 @@ version and used in `LeaseService.ts` only. It has had no release since July 202
   Accountable Node serve entries. It is not enough once another system serves them.
 - **Data that is not chain data is not replicated.** The pending multisig requests are in the same store
   (`coordinator/pendingstore.ts:258`) and are not part of any block's batch. They are lost at a takeover.
-- **The genesis keys were not traced in full.** The genesis block is written as one batch
-  (`Genesis.ts:181-183`); whether every `genesis/…` key is in that batch was not checked.
 - **Not read:** in the node, `consensus/engine/BlockPass.ts` and `core/contract/ContractEngine.ts`; in the
   mirror, `src/db/apply.ts`, `src/sync/verify.ts` and `src/creator/peer-client.ts`. The mirror row of Part 1
   says what changes there, not how.
@@ -456,7 +450,7 @@ version and used in `LeaseService.ts` only. It has had no release since July 202
   `bootstrap.ts`, `peer-auth.ts`, `ValidatorNode.ts`, `ValidatorService.ts`, `TransactionPool.ts`,
   `TransactionBatcher.ts`, `engine-service.ts`, `external/index.ts` and the files of `routes/p2p`; in the
   mirror, `src/api/publish.ts` and `src/sync/syncer.ts`; in `streembit-bc-types`, the namespace, block and
-  p2p definitions. **Read in part:** `Genesis.ts`, `Transaction.ts`, `MintEpochScheduler.ts`,
+  p2p definitions. **Read in part:** `Transaction.ts`, `MintEpochScheduler.ts`,
   `LookupClient.ts`, `ValidatorProviders.ts`, `config.ts`, the route lists of `routes/multisig` and
   `routes/public`.
 

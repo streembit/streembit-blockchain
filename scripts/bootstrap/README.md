@@ -2,7 +2,7 @@
 
 ## What the bootstrap does
 
-The bootstrap creates a brand-new Streembit blockchain: the genesis block, the system contracts, the governance and minting rules, the registered and ACTIVE genesis validators, and the ACTIVE Accountable Node. No Foundation key is used: the Accountable Node signs with its own key, and each validator with its own key on its own machine. Genesis creates no SBRIT, and every bootstrap transaction is fee-free by its type (`BOOTSTRAP_DEPLOY`, `BOOTSTRAP_CALL`), so no participant needs a balance.
+The bootstrap creates a brand-new Streembit blockchain: the system contracts, the governance and minting rules, the registered and ACTIVE genesis validators, and the ACTIVE Accountable Node. No Foundation key is used: the Accountable Node signs with its own key, and each validator with its own key on its own machine. Genesis creates no SBRIT, and every bootstrap transaction is fee-free by its type (`BOOTSTRAP_DEPLOY`, `BOOTSTRAP_CALL`), so no participant needs a balance.
 
 Two scripts take part, each on its own machine:
 
@@ -15,26 +15,26 @@ Both scripts run node code in their own process, with their own config and datab
 
 ## The bootstrap policy
 
-Every node's config holds the same `bootstrap` section, the published bootstrap policy:
+Every node's config names the same policy file with `policyMode` and `policyFile`: a published policy in the `streembit-blockchain-registry` package (`registry`, for example `devnet-1`) or, on devnet only, a file on disk (`local`, for example `node/config/devnet-policy.json`). The file holds the genesis timestamp and the bootstrap policy:
 
 - `accountableNode`: the `nodeId` and `publicKey` of the selected Accountable Node
 - `validators`: the `validatorId` and `publicKey` of each admitted genesis validator, at least 2
 - `approvalThreshold`: how many validator signatures the Accountable Node's approval needs, from 1 to the number of validators
 - `approvalSender`: the `validatorId` whose address sends the approval transaction
 
-The genesis block records this policy. Every node compares the recorded policy with its own config and rejects a genesis whose policy differs, so every node runs the bootstrap everyone agreed to. The contracts and the nodes read the recorded policy; the bootstrap ends with the completion record the Accountable Node's approval writes, after which no bootstrap transaction is accepted.
+Each node writes this policy and the genesis timestamp from the file into its own store when it first opens it, before any block. A node whose store already holds a different policy stops at start, so every node runs the bootstrap everyone agreed to. The contracts and the nodes read the recorded policy; the bootstrap ends with the completion record the Accountable Node's approval writes, after which no bootstrap transaction is accepted.
 
 ## Configuration per machine
 
-- **The Accountable Node:** its config (for example `node/config/devnet-node1.json`) with `identity.role` `creator`, its identity key equal to `bootstrap.accountableNode.publicKey`, the `bootstrap` section, and every genesis validator in `peers` with the `validator` role and a `baseUrl`: the Accountable Node sends them the sets to attest, and they reach its coordinator. Its private key is in the environment variable `identity.privkeyEnv` names (`PRIVKEY_NODE_001` on devnet).
-- **Each validator:** its own config (for example `node/config/devnet-validator1.json`) with `identity.role` `validator`, its `identity.nodeId` and key equal to its entry in `bootstrap.validators`, the same `bootstrap` section, and the Accountable Node in `peers` with the `creator` role and a `baseUrl`. Its private key is in the environment variable its `identity.privkeyEnv` names (`PRIVKEY_VALIDATOR_0001`, `PRIVKEY_VALIDATOR_0002` on devnet). No other machine holds it.
+- **The Accountable Node:** its config (for example `node/config/devnet-node1.json`) with `identity.role` `creator`, its identity key equal to the policy's `accountableNode.publicKey`, `policyMode` and `policyFile`, and every genesis validator in `peers` with the `validator` role and a `baseUrl`: the Accountable Node sends them the sets to attest, and they reach its coordinator. Its private key is in the environment variable `identity.privkeyEnv` names (`PRIVKEY_NODE_001` on devnet).
+- **Each validator:** its own config (for example `node/config/devnet-validator1.json`) with `identity.role` `validator`, its `identity.nodeId` and key equal to its entry in the policy's `validators`, the same `policyMode` and `policyFile`, and the Accountable Node in `peers` with the `creator` role and a `baseUrl`. Its private key is in the environment variable its `identity.privkeyEnv` names (`PRIVKEY_VALIDATOR_0001`, `PRIVKEY_VALIDATOR_0002` on devnet). No other machine holds it.
 - **Input files** on the Accountable Node, in `contract_inputs/`: `governance_rules.json`, `mint_rules.json` and `acnode_application.json`, whose `nodeId` must be the policy's Accountable Node. `acnode_application.json` in the repository is a template with placeholder data; the applicant's own data replaces it through a pull request.
 - **Environment:** `CONFIG_PATH`, the path of that machine's config, set on every machine (the scripts load a `.env` file).
 
 ## Launch order
 
-1. **The Accountable Node:** `npm run bootstrap`. It deletes its own database (a new bootstrap starts a new chain), creates the genesis block, starts its node and waits for a genesis validator to be reachable.
-2. **Each validator:** `npm run bootstrap:validator`, on its own machine, with an empty data directory: delete the directory of any earlier chain first, since its node syncs the new chain from the Accountable Node from genesis.
+1. **The Accountable Node:** `npm run bootstrap`. It deletes its own database (a new bootstrap starts a new chain), writes the bootstrap policy into its store, starts its node and waits for a genesis validator to be reachable.
+2. **Each validator:** `npm run bootstrap:validator`, on its own machine, with an empty data directory: delete the directory of any earlier chain first, since its node syncs the new chain from the Accountable Node from block 1.
 3. The Accountable Node deploys and initializes the contracts as soon as a validator attests its sets, publishes the rules and registers its application.
 4. Each validator script registers its validator once the validator contract has synced. The Accountable Node waits for every policy validator's registration (with no time limit, logging every 30 seconds), then approves each one.
 5. The Accountable Node parks the unsigned approval of its application. Each validator script checks it and signs it; at the threshold, with the approval sender's signature among them, the Accountable Node's coordinator submits it.
@@ -54,7 +54,7 @@ The genesis block records this policy. Every node compares the recorded policy w
 9. **The completion** - the validators' signatures; the approval sets the Accountable Node ACTIVE, lists it and writes the completion record.
 10. **A summary** - the contract addresses, the validators' and the Accountable Node's status and the bootstrap state. Keep this output; it documents the founding state of the chain.
 
-Each step waits for its own state change. The bootstrap consists of the genesis block and 10 + 2 × (number of validators) transactions: three deployments, three initializations, two rule publications, the application, one registration and one approval per validator, and the approval of the Accountable Node. A block holds the transactions that were waiting when it was produced, so transactions that arrive together, for example two validators registering at the same moment, share a block. The bootstrap therefore produces at most 11 + 2 × (number of validators) blocks, 15 with the devnet's two validators, and fewer when transactions share a block. The block count is not a check of the result on its own: the nodes agree when they report the same block count and the same tip hash.
+Each step waits for its own state change. The bootstrap consists of 10 + 2 × (number of validators) transactions: three deployments, three initializations, two rule publications, the application, one registration and one approval per validator, and the approval of the Accountable Node. A block holds the transactions that were waiting when it was produced, so transactions that arrive together, for example two validators registering at the same moment, share a block. The bootstrap therefore produces at most 10 + 2 × (number of validators) blocks, 14 with the devnet's two validators, and fewer when transactions share a block. The block count is not a check of the result on its own: the nodes agree when they report the same block count and the same tip hash.
 
 To run only the first N steps of the Accountable Node's script, for example to test a partial bootstrap: `npm run bootstrap -- --fnindex 6`.
 
@@ -80,7 +80,7 @@ Each node has a built-in console, enabled with `--cli` (or `CLI=1`). After the b
 
 - `getblockcount` - the number of blocks the node holds
 - `gettiphash` - the hash of its latest block
-- `getchaininfo` - both, with details of the latest and the genesis block
-- `display-genesis` - the genesis block and the recorded bootstrap policy
+- `getchaininfo` - both, with details of the latest and the first block
+- `display-genesis` - the recorded bootstrap policy, its hash and the genesis timestamp
 
 The nodes agree when every node reports the same block count and the same tip hash.

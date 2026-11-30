@@ -26,7 +26,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { KVDatabase, RangeOptions } from './database';
 import { deserializeBlock } from '../core/block/Block';
 import type { Block, BlockIndex, BatchOp } from 'streembit-bc-types';
-import {  NSkey } from 'streembit-bc-types';
+import { NSkey, GENESIS_PARENT_HASH } from 'streembit-bc-types';
 import { AppError, ErrorCode } from '../common/errors';
 import { StateView } from './StateView';
 
@@ -158,14 +158,13 @@ export async function getBlockIndexByCount(blockCount: number): Promise<BlockInd
     return index as BlockIndex | null;
 }
 
-export async function getTipHash(): Promise<string | null> {
+/**
+ * The hash of the tip block: the parent the next block must name. An empty chain has no tip block and returns
+ * GENESIS_PARENT_HASH, the parent of the first block; getBlocksCount() tells whether the chain is empty.
+ */
+export async function getTipHash(): Promise<string> {
     const raw = await get(NSkey.metaTip());
-    if (!raw) {
-        return null;
-    }
-    else {
-        return Buffer.from(raw).toString();
-    }
+    return raw ? Buffer.from(raw).toString() : GENESIS_PARENT_HASH;
 }
 
 export async function getBlock(blockHash: string): Promise<Block | null> {

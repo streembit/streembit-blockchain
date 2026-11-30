@@ -14,7 +14,7 @@
  *    the block count and the tip hash, and ends; a result that does not verify ends the script with an error
  *
  * Prerequisites:
- * - CONFIG_PATH: the validator's config, with its identity (role validator), the bootstrap section and the
+ * - CONFIG_PATH: the validator's config, with its identity (role validator), the policy file (policyMode, policyFile) and the
  *   Accountable Node as a peer with the creator role and a baseUrl
  * - The identity's private key in the environment variable its privkeyEnv names
  *
@@ -245,7 +245,7 @@ async function ReportBootstrapResult(key: ValidatorKey, policy: BootstrapPolicy)
     console.log(`Accountable Node ${policy.accountableNode.nodeId}: ${node ? String(node.status).toUpperCase() : 'not registered'}`);
     console.log(`Bootstrap: ${completion ? `complete at ${new Date(completion.completedAt).toISOString()}` : 'open'}`);
     console.log(`Blocks: ${await Store.getBlocksCount()}`);
-    console.log(`Tip: ${(await Store.getTipHash()) ?? '-'}`);
+    console.log(`Tip: ${await Store.getTipHash()}`);
 
     const failures: string[] = [];
     if (!completion) {

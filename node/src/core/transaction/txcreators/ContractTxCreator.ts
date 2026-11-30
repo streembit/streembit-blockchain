@@ -1,9 +1,6 @@
 /**
  * Contract deployment transaction creator
  * Creates and signs contract deployment transactions (TxType.CONTRACT)
- *
- * NOTE: This is for deploying NEW contracts post-genesis, not genesis contracts.
- * Genesis contracts use TxType.CONTRACT_GENESIS.
  */
 
 import { TxCreator, CreateTxParams } from './TxCreator';
@@ -40,7 +37,6 @@ export class ContractTxCreator extends TxCreator {
     /**
      * Create a contract deployment transaction
      * Deploys a new contract to the blockchain
-     * Follows Genesis.ts pattern for contract code handling
      */
     async createTx(params: ContractDeployParams): Promise<ContractTx> {
 

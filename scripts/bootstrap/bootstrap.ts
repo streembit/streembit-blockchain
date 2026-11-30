@@ -2,12 +2,13 @@
  * Streembit Blockchain Bootstrap Script - the Accountable Node
  *
  * Runs on the Accountable Node's machine with the Accountable Node's own key only. No Foundation key and no
- * validator private key is used; genesis creates no SBRIT and every bootstrap transaction is fee-free by type.
+ * validator private key is used; every bootstrap transaction is fee-free by type.
  *
- * 1. Cleans this node's database, creates genesis (the bootstrap policy of the config) and starts block production
- *    and the HTTP server; the mint scheduler and the lookup client are not started
+ * 1. Cleans this node's database, opens the store (which writes the bootstrap policy and the genesis timestamp of
+ *    the policy file) and starts block production and the HTTP server; the mint scheduler and the lookup client
+ *    are not started
  * 2. Waits until a bootstrap policy validator is available to attest
- * 3. Deploys the governance, Accountable Node and validator contracts (BOOTSTRAP_DEPLOY)
+ * 3. Deploys the governance, Accountable Node and validator contracts (BOOTSTRAP_DEPLOY); the first is block 1
  * 4. Initializes them, publishes the governance and mint rules, registers the Accountable Node (BOOTSTRAP_CALL)
  * 5. Waits for the bootstrap policy validators' registrations and approves each of them
  * 6. Parks the unsigned genesis approval (approveApplication) for the validators' signatures
@@ -20,7 +21,7 @@
  * the genesis approval. Launch order and configs: scripts/bootstrap/README.md.
  *
  * Prerequisites:
- * - CONFIG_PATH: the Accountable Node's config, with its identity and the bootstrap section
+ * - CONFIG_PATH: the Accountable Node's config, with its identity and the policy file (policyMode, policyFile)
  * - The identity's private key in the environment variable its privkeyEnv names
  * - Contract input files in contract_inputs/, compiled contracts in dist/
  *
@@ -46,7 +47,6 @@ import { registerEngine } from '../../node/src/consensus/engine/engine-service';
 import { initializeContractServiceHandlers } from '../../node/src/core/contract/ContractEngine';
 import { startExternalServer } from '../../node/src/api/rest/index';
 import * as Synchronizer from '../../node/src/consensus/integration/Synchronizer';
-import { CreateGenesis } from '../../node/src/core/genesis/Genesis';
 import { createTransaction, SubmitSignedTx } from '../../node/src/core/transaction/Transaction';
 import { BootstrapCallTxCreator } from '../../node/src/core/transaction/txcreators/BootstrapCallTxCreator';
 import { createPending, getPending, isThresholdReached, markStale, collectedSignatures } from '../../node/src/coordinator/pendingstore';
@@ -167,8 +167,8 @@ async function StartBootstrapRuntime(): Promise<void> {
 }
 
 /**
- * Config, then delete this node's database (a new bootstrap starts a new chain), then storage, genesis and the
- * bootstrap runtime: its validator service reads the bootstrap policy genesis records
+ * Config, then delete this node's database (a new bootstrap starts a new chain), then the storage, which writes
+ * the bootstrap policy of the policy file, and the bootstrap runtime: its validator service reads that policy
  */
 async function StartNode(): Promise<void> {
     await initNodeConfig({ configPath: getConfigPath() });
@@ -180,11 +180,6 @@ async function StartNode(): Promise<void> {
     }
 
     await openNodeStorage();
-
-    console.log('Creating genesis block...');
-    await CreateGenesis();
-    const tip = await Store.getTipHash();
-    console.log(`Genesis block created: ${tip}`);
 
     await StartBootstrapRuntime();
     console.log('Bootstrap runtime started: block production and the HTTP server, no minting');
@@ -430,7 +425,7 @@ async function DisplaySummary(policy: BootstrapPolicy): Promise<void> {
     console.log(`Accountable Node ${policy.accountableNode.nodeId}: ${node ? String(node.status).toUpperCase() : 'not registered'}`);
     console.log(`Bootstrap: ${completion ? `complete at ${new Date(completion.completedAt).toISOString()}` : 'open'}`);
     console.log(`Blocks: ${await Store.getBlocksCount()}`);
-    console.log(`Tip: ${(await Store.getTipHash()) ?? '-'}`);
+    console.log(`Tip: ${await Store.getTipHash()}`);
 }
 
 /**
@@ -550,7 +545,7 @@ async function bootstrap(): Promise<void> {
             console.log('\nBootstrap complete. This script ends here; start the node as a normal node (devnet: npm run dev:creator).');
         } else {
             await getPeerMesh().sendQueuesDrained();
-            console.log(`\nPartial bootstrap: ${stepsToExecute} of ${steps.length} steps executed. Blocks: ${await Store.getBlocksCount()}, tip: ${(await Store.getTipHash()) ?? '-'}`);
+            console.log(`\nPartial bootstrap: ${stepsToExecute} of ${steps.length} steps executed. Blocks: ${await Store.getBlocksCount()}, tip: ${await Store.getTipHash()}`);
         }
         await Terminate();
     } catch (error) {

@@ -31,6 +31,7 @@ import { initializeContractServiceHandlers } from "../core/contract/ContractEngi
 import { startExternalServer } from "../api/rest/index";
 import { getPeerMesh } from "../api/rest/service/PeerMesh";
 import { initRegistry, getCurrentNodeIdentity, getAccountableNodes, getDeposits, getPeers } from "../common/services/registry";
+import { writeBootstrapPolicy } from "../core/utils/genesis_helper";
 import { initValidatorSrvc } from "../consensus/validators/ValidatorService";
 import { initVerifyPool } from "../common/services/verifypool";
 import { initValidatorNode } from "../consensus/validators/ValidatorNode";
@@ -110,7 +111,7 @@ function parseCliArgs(): ConfigInitParams {
 
 /**
  * The node's config and logger. The Accountable Node's bootstrap script deletes the data directory after this
- * (DataDir() is known, the database is not open yet), then opens the storage and creates genesis before the runtime.
+ * (DataDir() is known, the database is not open yet), then opens the storage before the runtime.
  */
 export async function initNodeConfig(params?: ConfigInitParams): Promise<void> {
         // The given params (a bootstrap script), else the CLI arguments; until initLogger runs the logger writes to stdout
@@ -133,7 +134,7 @@ export async function initNodeConfig(params?: ConfigInitParams): Promise<void> {
 
 /**
  * The node's storage and registry, at the configured data directory. The runtime's validator service reads the
- * bootstrap policy genesis records, so the Accountable Node creates genesis after this and before startNodeRuntime.
+ * bootstrap policy, which this writes into a store that has none.
  */
 export async function openNodeStorage(): Promise<void> {
         const dataDir = DataDir();
@@ -147,6 +148,9 @@ export async function openNodeStorage(): Promise<void> {
         configureStorage(storage);
 
         logger.debug(`Storage initialized at: ${storagePath}`);
+
+        // A store without a policy gets the bootstrap policy and the genesis timestamp of the policy file
+        await writeBootstrapPolicy();
 
         // initialize the registry provider
         await initRegistry();

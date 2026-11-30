@@ -19,7 +19,7 @@ import { getPeerMesh } from '../../../../../node/src/api/rest/service/PeerMesh';
 import { StateBuilder } from '../../../../../node/src/consensus/engine/StateBuilder';
 import { computeBlockHash, createBlockIndex } from '../../../../../node/src/core/block/Block';
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
-import { NSkey, AssetId } from 'streembit-bc-types';
+import { NSkey, AssetId, GENESIS_PARENT_HASH } from 'streembit-bc-types';
 import type { Block, StateDiff } from 'streembit-bc-types';
 import type { FastifyInstance } from 'fastify';
 
@@ -67,7 +67,7 @@ describe('P2P routes sign the transmitted response body', () => {
     it('/p2p/latest reply verifies and reports an empty chain', async () => {
         const { status, json } = await signedPost('/p2p/latest', {});
         expect(status).toBe(200);
-        expect(json).toEqual({ height: 0, hash: '' });
+        expect(json).toEqual({ height: 0, hash: GENESIS_PARENT_HASH });
     });
 
     it('/p2p/blocks reply verifies for a range beyond the chain', async () => {

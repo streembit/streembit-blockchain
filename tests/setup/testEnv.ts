@@ -4,7 +4,7 @@
  * This module provides utilities for setting up the test environment:
  * - Generates valid keypairs at runtime using cryptosrvc
  * - Sets required environment variables with generated private keys
- * - Creates runtime test config file with generated public keys
+ * - Creates runtime test config file with generated public keys, and the suite's policy file it names
  * - Initializes config service with runtime config file
  * - Provides cleanup functions
  */
@@ -72,10 +72,52 @@ export interface TestConfigOverrides {
     role?: 'creator' | 'validator';
 }
 
+/** The genesis timestamp of the test policy files */
+export const TEST_GENESIS_TIMESTAMP = 1640000000000;
+
+/** The policy file of a test suite, next to its runtime config: <testSuiteName>-policy.json, named in local mode */
+function policyFilePath(configPath: string): string {
+    return configPath.replace(/-testconfig-runtime.json$/, '-policy.json');
+}
+
+/**
+ * Write the suite's policy file with the generated keys, in the format of a published policy file. Only a devnet
+ * config names it: local mode is allowed on devnet only.
+ */
+function createPolicyFile(keypairs: TestKeypairs, policyPath: string): void {
+    const policyFile = {
+        name: path.basename(policyPath, '.json'),
+        network: "devnet",
+        chainId: 1337,
+        genesisTimestamp: TEST_GENESIS_TIMESTAMP,
+        policy: {
+            accountableNode: { nodeId: "test-node", publicKey: keypairs.node001.publicKey },
+            validators: [
+                { validatorId: "validator-0001", publicKey: keypairs.validator0001.publicKey },
+                { validatorId: "validator-0002", publicKey: keypairs.validator0002.publicKey }
+            ],
+            approvalThreshold: 2,
+            approvalSender: "validator-0001"
+        }
+    };
+    fs.mkdirSync(path.dirname(policyPath), { recursive: true });
+    fs.writeFileSync(policyPath, JSON.stringify(policyFile, null, 2), 'utf8');
+}
+
 function createRuntimeConfigFile(keypairs: TestKeypairs, configPath: string, overrides: TestConfigOverrides = {}): void {
+    // A devnet config names the suite's own policy file; a testnet or mainnet config names the published policy
+    // of its network in the registry package, as a node of that network does
+    const network = overrides.network ?? "devnet";
+    const policySource = network === "devnet"
+        ? { policyMode: "local", policyFile: policyFilePath(configPath) }
+        : { policyMode: "registry", policyFile: `${network}-1` };
+    if (network === "devnet") {
+        createPolicyFile(keypairs, policyFilePath(configPath));
+    }
+
     const config = {
         version: 1,
-        network: overrides.network ?? "devnet",
+        network,
         chainId: 1337,
         dataDir: "./data/test",
         identity: {
@@ -106,13 +148,6 @@ function createRuntimeConfigFile(keypairs: TestKeypairs, configPath: string, ove
             publicPort: 9999,
             corsOrigins: overrides.corsOrigins ?? []
         },
-        genesis: {
-            timestamp: 1640000000000,
-            allocations: {
-                "test-address-1": "1000000",
-                "test-address-2": "500000"
-            }
-        },
         validators: [
             {
                 nodeId: "validator-0001",
@@ -132,15 +167,7 @@ function createRuntimeConfigFile(keypairs: TestKeypairs, configPath: string, ove
                 address: "addr_test_node_placeholder"
             }
         ],
-        bootstrap: {
-            accountableNode: { nodeId: "test-node", publicKey: keypairs.node001.publicKey },
-            validators: [
-                { validatorId: "validator-0001", publicKey: keypairs.validator0001.publicKey },
-                { validatorId: "validator-0002", publicKey: keypairs.validator0002.publicKey }
-            ],
-            approvalThreshold: 2,
-            approvalSender: "validator-0001"
-        },
+        ...policySource,
         peers: overrides.peers ?? [],
         deposits: [
             {
@@ -202,6 +229,9 @@ export function cleanupTestEnvironment(testSuiteName: string): void {
     const suiteData = testSuiteData.get(testSuiteName);
     if (suiteData && fs.existsSync(suiteData.configPath)) {
         fs.unlinkSync(suiteData.configPath);
+    }
+    if (suiteData && fs.existsSync(policyFilePath(suiteData.configPath))) {
+        fs.unlinkSync(policyFilePath(suiteData.configPath));
     }
 
     // Remove from map

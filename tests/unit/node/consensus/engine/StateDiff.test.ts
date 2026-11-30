@@ -1,7 +1,7 @@
 // tests/unit/node/consensus/engine/StateDiff.test.ts
 // Verifies statediff/<height>: built from the pass's per-transaction log and equal to the change in stored state
 // for a transfer, the validator fee, a mint and a contract call; written in the block's own batch so block and
-// diff are both present or both absent; block 1 identical whether written by the genesis routine or by the engine.
+// diff are both present or both absent; block 1 on an empty chain is an ordinary block under the bootstrap policy.
 
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
@@ -13,15 +13,16 @@ import { StateBuilder } from '../../../../../node/src/consensus/engine/StateBuil
 import { processTransfer } from '../../../../../node/src/consensus/engine/TransferStateBuilder';
 import { handleBalanceChanges, applyFees } from '../../../../../node/src/consensus/engine/BatchOpHelper';
 import { Engine } from '../../../../../node/src/consensus/engine/Engine';
-import { CreateGenesis } from '../../../../../node/src/core/genesis/Genesis';
-import { computeBlockHash } from '../../../../../node/src/core/block/Block';
+import { checkAndApply } from '../../../../../node/src/consensus/engine/BlockPass';
+import { Validator } from '../../../../../node/src/consensus/validators/Validator';
+import { writeBootstrapPolicy } from '../../../../../node/src/core/utils/genesis_helper';
+import { computeBlockHash, createApprovedBlock } from '../../../../../node/src/core/block/Block';
 import { attesterFeeAddress } from '../../../../../node/src/consensus/validators/ValidatorService';
-import { initRegistry } from '../../../../../node/src/common/services/registry';
 import { ChainId, Version, GetBootstrapPolicy } from '../../../../../node/src/common/services/config';
 import { dec } from '../../../../../node/src/common/services/decimal';
 import { generateKeyPair, createUserAddress, createContractAddress, buildTransferTx, computeTxId, encodeDeterministic, decodeDeterministic, decodeDeterministicJSON, signTransaction, SoftwareSigner } from 'streembit-bc-sdk';
-import { NSkey, AssetId, TxType, SBRIT_FEE_AMOUNT, SYSTEM_MINT_ADDRESS, MintReward, ContractLocation, ContractFiles } from 'streembit-bc-types';
-import type { Block, BatchOp, StateDiff, StateDiffAccount, Transaction, TransferTransaction, MintTx, ContractCallTransaction, BalanceChange, SetAttestation } from 'streembit-bc-types';
+import { NSkey, AssetId, TxType, SBRIT_FEE_AMOUNT, SYSTEM_MINT_ADDRESS, MintReward, ContractLocation, ContractFiles, GENESIS_PARENT_HASH } from 'streembit-bc-types';
+import type { Block, BatchOp, StateDiff, StateDiffAccount, Transaction, TransferTransaction, MintTx, ContractCallTransaction, BalanceChange, SetAttestation, NodeIdentity } from 'streembit-bc-types';
 
 const TIMESTAMP = 1760700000000;
 const creator = generateKeyPair();
@@ -43,7 +44,7 @@ async function setBalance(address: string, amount: string): Promise<void> {
     await Store.put(NSkey.accountBalance(address, AssetId.SBRIT), encodeDeterministic(amount));
 }
 
-/** The chain's Foundation keys: the treasury contract's signer policy, as the genesis block writes it */
+/** The chain's Foundation keys: the treasury contract's signer policy */
 async function writeFoundationKeys(publicKeys: string[]): Promise<void> {
     await Store.put(NSkey.treasuryCID(), encodeDeterministic(CONTRACT));
     await Store.put(NSkey.contractState(CONTRACT, 'policy/authorizedSigners'), encodeDeterministic(JSON.stringify(publicKeys)));
@@ -109,9 +110,7 @@ async function commitWithDiff(height: number, tx: Transaction, build: () => Prom
         const savepoint = view.child();
         await Store.runPass(savepoint, build);
         const merged = view.merge(savepoint);
-        if (feeTo !== null) {
-            await StateBuilder.creditFees(feeTo);
-        }
+        await StateBuilder.creditFees(feeTo);
         const fees = merged.fees.map(fee => ({ txid, asset: fee.asset, amount: fee.amount }));
         await view.applyOps([await StateBuilder.addStateDiff(height, hash, block, [merged.entries], [txid], fees, feeTo)]);
     });
@@ -399,8 +398,8 @@ describe('StateBuilder.addStateDiff - two transactions of one block writing the 
     });
 
     it('the second change is measured from the first transaction\'s balance, not from storage', async () => {
-        // Genesis allocation writes set the balance, so a repeated address ends at the second amount. The
-        // builder must report +A then B - A, summing to the state.
+        // Writes that set the balance: a repeated address ends at the second amount. The builder must report
+        // +A then B - A, summing to the state.
         const target = newAddress();
         const first = transferTx(newAddress(), target, '30', 1);
         const second = transferTx(newAddress(), target, '20', 1);
@@ -419,7 +418,7 @@ describe('StateBuilder.addStateDiff - two transactions of one block writing the 
                 await savepoint.applyOps(ops);
                 txLogs.push(view.merge(savepoint).entries);
             }
-            await view.applyOps([await StateBuilder.addStateDiff(1, computeBlockHash(block), block, txLogs, [computeTxId(first), computeTxId(second)], [], null)]);
+            await view.applyOps([await StateBuilder.addStateDiff(1, computeBlockHash(block), block, txLogs, [computeTxId(first), computeTxId(second)], [], ATTESTOR)]);
         });
         await Store.batch(view.toBatchOps());
 
@@ -467,7 +466,7 @@ describe('StateBuilder.addStateDiff - two transactions of one block writing the 
                 await savepoint.applyOps(ops);
                 txLogs.push(view.merge(savepoint).entries);
             }
-            await view.applyOps([await StateBuilder.addStateDiff(2, computeBlockHash(block), block, txLogs, [computeTxId(first), computeTxId(second)], [], null)]);
+            await view.applyOps([await StateBuilder.addStateDiff(2, computeBlockHash(block), block, txLogs, [computeTxId(first), computeTxId(second)], [], ATTESTOR)]);
         });
         await Store.batch(view.toBatchOps());
 
@@ -489,7 +488,7 @@ describe('StateBuilder.addStateDiff - two transactions of one block writing the 
             const savepoint = view.child();
             await savepoint.applyOps([{ type: 'put', key: NSkey.accountBalance(tx.to, AssetId.SBRIT), value: encodeDeterministic('1') }]);
             const entries = view.merge(savepoint).entries;
-            await view.applyOps([await StateBuilder.addStateDiff(3, computeBlockHash(block), block, [entries], [computeTxId(tx)], [], null)]);
+            await view.applyOps([await StateBuilder.addStateDiff(3, computeBlockHash(block), block, [entries], [computeTxId(tx)], [], ATTESTOR)]);
         });
         await Store.batch(view.toBatchOps());
         expect((await readDiff(3))!.cells).toEqual([]);
@@ -569,52 +568,95 @@ describe('Engine.SubmitBlock - the diff is in the block batch', () => {
     });
 });
 
-describe('Genesis block - the same statediff/1 from the genesis routine and from the engine', () => {
-    let genesisDiff: StateDiff | null = null;
-    let genesisBlock: Block | null = null;
+describe('Block 1 - an ordinary block on an empty chain, under the bootstrap policy', () => {
+    const aliceKeys = generateKeyPair();
+    const alice = createUserAddress(aliceKeys.publicKey);
+    const bob = newAddress();
+    let tx: TransferTransaction;
+    let block: Block;
+    let feeTo: string;
+
+    /**
+     * A store as a node holds it after opening it: the bootstrap policy and the genesis timestamp of the policy
+     * file, no block. The policy's Accountable Node has its record with a deposit and is not ACTIVE; alice is
+     * funded, so block 1 can carry a transfer.
+     */
+    async function emptyChain(): Promise<void> {
+        Store.configureStorage(await Store.makeStorage('memory', { type: 'memory' }));
+        await writeBootstrapPolicy();
+        await Store.put(NSkey.accountableNodeData('test-node'), Buffer.from(JSON.stringify({ nodeId: 'test-node', deposit: { amount: '1000000', depositFrom: '' } })));
+        await setBalance(alice, '100');
+    }
+
+    /** Block 1 on GENESIS_PARENT_HASH, attested by the policy's first validator and signed by the given creator */
+    function blockOne(creator: NodeIdentity): Block {
+        const policyValidator = GetBootstrapPolicy().validators[0];
+        const validator = new Validator(policyValidator.validatorId, policyValidator.publicKey, process.env.PRIVKEY_VALIDATOR_0001!);
+        return createApprovedBlock([tx], creator, GENESIS_PARENT_HASH, validator.signSet(1, GENESIS_PARENT_HASH, [{ txid: computeTxId(tx), valid: true }]));
+    }
+
+    /** The state hash the creator sends with block 1: the pass on the empty chain, the fee credit, the hash of the writes */
+    async function stateHashOfBlockOne(): Promise<string> {
+        const view = Store.newBlockView();
+        return Store.runPass(view, async () => {
+            await checkAndApply(view, [tx], [computeTxId(tx)], 'test-node', { allOrNothing: true, signaturesVerified: true, label: 'expected' });
+            await StateBuilder.creditFees(feeTo);
+            return StateBuilder.stateHashOf(view.toBatchOps());
+        });
+    }
 
     beforeAll(async () => {
-        setupTests('state-diff-genesis');
-        await initRegistry();
-        Store.configureStorage(await Store.makeStorage('memory', { type: 'memory' }));
-        await CreateGenesis();
-        const tip = await Store.getTipHash();
-        genesisBlock = tip ? await Store.getBlock(tip) : null;
-        genesisDiff = await readDiff(1);
+        setupTests('state-diff-block1');
+        const policy = GetBootstrapPolicy();
+        tx = await signTransaction(transferTx(alice, bob, '7', 1), [new SoftwareSigner(aliceKeys.privateKey)]);
+        block = blockOne({ nodeId: policy.accountableNode.nodeId, role: 'creator', publicKey: policy.accountableNode.publicKey, privateKey: process.env.PRIVKEY_NODE_001! } as NodeIdentity);
+        feeTo = createUserAddress(Buffer.from(policy.validators[0].publicKey, 'hex'));
     });
 
     afterAll(() => {
-        cleanupTestEnvironment('state-diff-genesis');
+        cleanupTestEnvironment('state-diff-block1');
     });
 
-    it('the genesis routine writes statediff/1 for the single policy transaction, with no account and no cell', () => {
-        expect(genesisBlock).not.toBeNull();
-        expect(genesisDiff).not.toBeNull();
-        expect(genesisDiff!.height).toBe(1);
-        expect(genesisDiff!.hash).toBe(computeBlockHash(genesisBlock!));
-        expect(genesisBlock!.transactions.map(tx => tx.type)).toEqual([TxType.GENESIS]);
-        expect(genesisBlock!.transactions[0].amount).toBe('0');
-        expect(genesisDiff!.accounts).toEqual([]);
-        expect(genesisDiff!.cells).toEqual([]);
-    });
+    it('SubmitBlock applies block 1 through the ordinary pass: the transaction index and statediff/1 are written', async () => {
+        await emptyChain();
+        expect(await Store.getTipHash()).toBe(GENESIS_PARENT_HASH);
+        expect(await Store.getBlocksCount()).toBe(0);
 
-    it('the genesis block records the bootstrap policy of the config, and creates no SBRIT', async () => {
-        const recorded = await Store.get(NSkey.bootstrapPolicy());
-        expect(recorded).not.toBeNull();
-        expect(JSON.parse(Buffer.from(recorded!).toString())).toEqual(GetBootstrapPolicy());
-        expect((await Store.get(NSkey.treasuryCID())) ?? null).toBeNull();
-    });
+        await new TestEngine().SubmitBlock(block, { propagate: false });
 
-    it('the engine applying the same block writes an identical statediff/1', async () => {
-        Store.configureStorage(await Store.makeStorage('memory', { type: 'memory' }));
-        await new TestEngine().SubmitBlock(genesisBlock!, { propagate: false });
-        expect(await readDiff(1)).toEqual(genesisDiff);
-    });
-
-    it('a receiving node syncing block 1 applies it through the inbound path, with the fixed genesis signatures', async () => {
-        Store.configureStorage(await Store.makeStorage('memory', { type: 'memory' }));
-        await new TestEngine().ApplyInboundBlock(JSON.parse(JSON.stringify(genesisBlock)), 1);
-        expect(await readDiff(1)).toEqual(genesisDiff);
+        const hash = computeBlockHash(block);
         expect(await Store.getBlocksCount()).toBe(1);
+        expect(await Store.getTipHash()).toBe(hash);
+        const indexed = await Store.get(NSkey.txIndex(computeTxId(tx)));
+        expect(indexed ? decodeDeterministic(indexed) : null).toBe(hash);
+
+        const diff = await readDiff(1);
+        expect(diff!.height).toBe(1);
+        expect(diff!.hash).toBe(hash);
+        expect(entryOf(diff!, alice).transactions).toEqual([{ txid: computeTxId(tx), role: 'sent', change: '-7.01' }]);
+        expect(entryOf(diff!, feeTo).transactions).toEqual([{ txid: computeTxId(tx), role: 'fee', change: '0.01' }]);
+        expect(await balance(feeTo)).toBe('0.01');
+    });
+
+    it('a receiving node applies block 1 through the inbound path with its state hash, and refuses it without one', async () => {
+        await emptyChain();
+        const stateHash = await stateHashOfBlockOne();
+
+        await expect(new TestEngine().ApplyInboundBlock(JSON.parse(JSON.stringify(block)), 1)).rejects.toThrow('carries no state hash');
+        expect(await Store.getBlocksCount()).toBe(0);
+
+        await new TestEngine().ApplyInboundBlock(JSON.parse(JSON.stringify(block)), 1, stateHash);
+        expect(await Store.getBlocksCount()).toBe(1);
+        expect(await balance(bob)).toBe('7');
+        expect((await readDiff(1))!.hash).toBe(computeBlockHash(block));
+    });
+
+    it('a receiving node refuses a block 1 whose creator is not the bootstrap policy Accountable Node', async () => {
+        await emptyChain();
+        const stranger = generateKeyPair();
+        const forged = blockOne({ nodeId: 'test-node', role: 'creator', publicKey: stranger.publicKey, privateKey: stranger.privateKey } as NodeIdentity);
+
+        await expect(new TestEngine().ApplyInboundBlock(JSON.parse(JSON.stringify(forged)), 1, '00'.repeat(32))).rejects.toThrow('nor the bootstrap policy Accountable Node');
+        expect(await Store.getBlocksCount()).toBe(0);
     });
 });

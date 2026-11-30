@@ -1,20 +1,14 @@
-import {
-    GenesisPolicyTx,
-    GenesisBlock,
-    NSkey,
-    BatchOp,
-    Transaction,
-    type BootstrapPolicy
-} from 'streembit-bc-types';
-import { encodeDeterministicJSON } from 'streembit-bc-sdk';
+import { NSkey, type BootstrapPolicy } from 'streembit-bc-types';
+import { encodeDeterministicJSON, blake2b256, bytesToHex } from 'streembit-bc-sdk';
 import { type BootstrapCompletion } from 'streembit-bc-types';
-import { ChainId, GetBootstrapPolicy } from '../../common/services/config';
-import { get } from '../../storage/index';
+import { Network, GetBootstrapPolicyFile } from '../../common/services/config';
+import { logger } from '../../common/util/logger';
+import { get, batch } from '../../storage/index';
 
 /** The contract methods a BOOTSTRAP_CALL may call */
 export const BOOTSTRAP_METHODS: readonly string[] = ['initialize', 'publishRules', 'publishMintRules', 'register', 'approve', 'approveApplication'];
 
-/** The bootstrap policy genesis recorded in state, null before genesis */
+/** The bootstrap policy in the chain state, null in a store that has not been given one */
 export async function readBootstrapPolicy(): Promise<BootstrapPolicy | null> {
     const raw = await get(NSkey.bootstrapPolicy());
     return raw ? JSON.parse(Buffer.from(raw).toString()) as BootstrapPolicy : null;
@@ -26,7 +20,7 @@ export async function readBootstrapCompletion(): Promise<BootstrapCompletion | n
     return raw ? JSON.parse(Buffer.from(raw).toString()) as BootstrapCompletion : null;
 }
 
-/** The canonical bytes of a policy: the four fields in fixed order, deterministic JSON, the same on creation and replay */
+/** The canonical bytes of a policy: the four fields in fixed order, deterministic JSON, the same on every node */
 export function bootstrapPolicyBytes(policy: BootstrapPolicy): Uint8Array {
     return encodeDeterministicJSON({
         accountableNode: { nodeId: policy.accountableNode.nodeId, publicKey: policy.accountableNode.publicKey },
@@ -36,88 +30,31 @@ export function bootstrapPolicyBytes(policy: BootstrapPolicy): Uint8Array {
     });
 }
 
-/** True when a recorded policy is the published one of this node's config */
-export function matchesConfiguredPolicy(policy: BootstrapPolicy): boolean {
-    try {
-        return Buffer.compare(Buffer.from(bootstrapPolicyBytes(policy)), Buffer.from(bootstrapPolicyBytes(GetBootstrapPolicy()))) === 0;
-    } catch {
-        return false;
+/** The hash of a policy an operator compares with the published one: hex of blake2b256 over its canonical bytes */
+export function bootstrapPolicyHash(policy: BootstrapPolicy): string {
+    return bytesToHex(blake2b256(bootstrapPolicyBytes(policy)));
+}
+
+/**
+ * Give a store without a policy the one of the policy file the config names: the bootstrap policy and the
+ * genesis timestamp, in one batch. A store that holds a policy is not written; a stored policy that differs
+ * from the file's stops the node. Called once, when the node opens its storage.
+ */
+export async function writeBootstrapPolicy(): Promise<void> {
+    const file = GetBootstrapPolicyFile();
+    const policyBytes = Buffer.from(bootstrapPolicyBytes(file.policy));
+
+    const stored = await get(NSkey.bootstrapPolicy());
+    if (stored) {
+        if (Buffer.compare(Buffer.from(stored), policyBytes) !== 0) {
+            throw new Error(`The bootstrap policy in the store differs from the policy file ${file.name}: this store belongs to another chain`);
+        }
+        return;
     }
-}
 
-/** The genesis policy transaction's state: the bootstrap policy record that contracts and node validation read */
-export function buildGenesisPolicyStates(policyTx: GenesisPolicyTx): BatchOp[] {
-    return [{
-        type: 'put',
-        key: NSkey.bootstrapPolicy(),
-        value: Buffer.from(bootstrapPolicyBytes(policyTx.policy))
-    }];
-}
-
-function buildBlockHeaderStates(genesisBlock: GenesisBlock): BatchOp[] {
-    const batchOps: BatchOp[] = [];
-
-    batchOps.push({
-        type: 'put',
-        key: NSkey.genesisConfig('chain_id'),
-        value: Buffer.from(ChainId().toString())
-    });
-
-    // Genesis timestamp is taken from the genesis block itself (same value on creation and replay)
-    batchOps.push({
-        type: 'put',
-        key: NSkey.genesisTimestamp(),
-        value: Buffer.from(genesisBlock.header.timestamp.toString())
-    });
-
-    return batchOps;
-}
-
-
-function buildBlockConfigStates(block: GenesisBlock): BatchOp[] {
-    const batchOps: BatchOp[] = [];
-
-    const transactions: Transaction[] = block.transactions
-
-    // Store serialized transactions for reference
-    batchOps.push({
-        type: 'put',
-        key: NSkey.genesisConfig('transactions'),
-        value: Buffer.from(JSON.stringify(transactions))
-    });
-
-    // Store serialized block for reference
-    batchOps.push({
-        type: 'put',
-        key: NSkey.genesisBlock(),
-        value: Buffer.from(JSON.stringify(block))
-    });
-
-    return batchOps;
-}
-
-
-function getGenesisProcessedState(): BatchOp {
-    const batchOp : BatchOp = {
-        type: 'put',
-        key: NSkey.genesisProcessed(),
-        value: Buffer.from('true')
-    };
-    return batchOp;
-}
-
-
-export function buildGenesisBlockStates(genesisBlock: GenesisBlock): BatchOp[] {
-    const batchOps: BatchOp[] = [];
-
-    const blockheaderOps = buildBlockHeaderStates(genesisBlock);
-    batchOps.push(...blockheaderOps);
-
-    const blockConfigOps = buildBlockConfigStates(genesisBlock);
-    batchOps.push(...blockConfigOps);
-
-    const processedState = getGenesisProcessedState();
-    batchOps.push(processedState);
-
-    return batchOps;
+    await batch([
+        { type: 'put', key: NSkey.bootstrapPolicy(), value: policyBytes },
+        { type: 'put', key: NSkey.genesisTimestamp(), value: Buffer.from(file.genesisTimestamp.toString()) }
+    ]);
+    logger.info(`[bootstrap] policy ${file.name} written to the store: network ${Network()}, genesis timestamp ${file.genesisTimestamp}, policy hash ${bootstrapPolicyHash(file.policy)}`);
 }

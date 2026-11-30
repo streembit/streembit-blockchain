@@ -21,7 +21,7 @@ import { initBlockTransport, startBlockConsumer, stopBlockConsumer, creatorConta
 import { computeBlockHash } from '../../../../../node/src/core/block/Block';
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
 import { encodeDeterministicJSON, generateKeyPair, sign, sha256, utf8ToBytes, bytesToHex } from 'streembit-bc-sdk';
-import { NSkey } from 'streembit-bc-types';
+import { NSkey, GENESIS_PARENT_HASH } from 'streembit-bc-types';
 import type { Block } from 'streembit-bc-types';
 
 const TIMESTAMP = 1760700000000;
@@ -255,7 +255,7 @@ describe('HttpBlockTransport - a validator reports its Accountable Node unreacha
 
     /** A signed tip reply the validator accepts, the way signResponsePayload builds it on the creator */
     function signedLatest(): { body: string; headers: Record<string, string> } {
-        const body = encodeDeterministicJSON({ height: 0, hash: '' }, { asString: true });
+        const body = encodeDeterministicJSON({ height: 0, hash: GENESIS_PARENT_HASH }, { asString: true });
         const bodyHashHex = bytesToHex(sha256(utf8ToBytes(body)));
         const timestamp = Date.now().toString();
         const nonce = randomBytes(16).toString('base64');

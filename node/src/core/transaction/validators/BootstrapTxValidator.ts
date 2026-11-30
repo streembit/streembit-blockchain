@@ -2,8 +2,8 @@
  * Bootstrap Transaction Validator
  *
  * Validates BootstrapDeployTx (TxType.BOOTSTRAP_DEPLOY) and BootstrapCallTx (TxType.BOOTSTRAP_CALL). Both are
- * fee-free by type: genesis creates no SBRIT, so no bootstrap transaction can pay a fee. They are valid only
- * while the bootstrap is open, for the senders the bootstrap policy recorded by genesis names. This is the only
+ * fee-free by type: no SBRIT exists while the bootstrap is open, so no bootstrap transaction can pay a fee. They are valid only
+ * while the bootstrap is open, for the senders the bootstrap policy in the chain state names. This is the only
  * place that reads the bootstrap state; every other transaction is decided by its type alone.
  *
  * Both: the base validation (salt, chain id, version, timestamp, signature verification), a signer that owns the
@@ -40,10 +40,10 @@ export class BootstrapTxValidator extends TxValidator {
             throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, 'A bootstrap transaction carries no fee', { field: 'fee' });
         }
 
-        // 2. The bootstrap is open: the policy genesis recorded exists, the completion record does not
+        // 2. The bootstrap is open: the policy exists in the chain state, the completion record does not
         const policy = await readBootstrapPolicy();
         if (!policy) {
-            throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, 'No bootstrap policy is recorded: a bootstrap transaction needs the genesis policy', { field: 'type' });
+            throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, 'No bootstrap policy is recorded: a bootstrap transaction needs the bootstrap policy', { field: 'type' });
         }
         if (await readBootstrapCompletion()) {
             throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, 'The bootstrap is complete: bootstrap transactions are no longer accepted', { field: 'type' });

@@ -2,7 +2,7 @@
  * Contract upgrade transaction creator
  * Creates and signs contract upgrade transactions (TxType.CONTRACT_UPGRADE)
  *
- * Upgrades require M-of-N signatures from genesis keys (foundation multisig)
+ * Upgrades require M-of-N signatures (foundation multisig)
  * Maintains same CID while updating contract code
  */
 
@@ -35,21 +35,21 @@ export interface ContractUpgradeParams extends CreateTxParams {
     contractCodePath: string;       // Path to new contract code file
     sandboxCodePath: string;        // Path to new sandbox code file
     version: number;                // New version number
-    publickeys: string[];           // Genesis public keys (M-of-N)
-    privatekeys: string[];          // Genesis private keys (M-of-N)
+    publickeys: string[];           // The signers' public keys (M-of-N)
+    privatekeys: string[];          // The signers' private keys (M-of-N)
 }
 
 export class ContractUpgradeTxCreator extends TxCreator {
 
     /**
      * Create a contract upgrade transaction
-     * Requires M-of-N genesis signatures for authorization
+     * Requires M-of-N signatures for authorization
      */
     async createTx(params: ContractUpgradeParams): Promise<ContractUpgradeTx> {
         // Validate upgrade specific fields
         this.validateUpgradeParams(params);
 
-        // Validate genesis keys
+        // Validate the signer keys
         await this.validateSignerKeys(params.publickeys, params.privatekeys);
 
         // Validate at least one signer owns from address (any order allowed for multi-sig)
@@ -73,7 +73,7 @@ export class ContractUpgradeTxCreator extends TxCreator {
         if (!fromOwnerFound) {
             const details = failedSigners.map(s => `  - Public key: ${s.publickey.substring(0, 16)}... (derived address: ${s.derivedAddress || 'unknown'})`).join('\n');
             throw new Error(
-                `None of the ${params.publickeys.length} genesis signers control the from address: ${params.from}\n` +
+                `None of the ${params.publickeys.length} signers control the from address: ${params.from}\n` +
                 `Failed signers:\n${details}`
             );
         }
@@ -137,7 +137,7 @@ export class ContractUpgradeTxCreator extends TxCreator {
             version: params.version,            // Contract version number (v2, v3, etc.) - shadows TransactionBase.version
             chainId: chainid,
             type: TxType.CONTRACT_UPGRADE,
-            from: params.from,                  // Can be any genesis key holder
+            from: params.from,                  // Can be any signer key holder
             to: params.contractCID,             // Contract CID to upgrade
             amount: '0',                        // No value transfer
             asset: AssetId.SBRIT,
@@ -157,7 +157,7 @@ export class ContractUpgradeTxCreator extends TxCreator {
             sandbox: sandboxHex
         } as any;  // Cast needed because version field shadows TransactionBase.version
 
-        // Sign with M-of-N genesis keys
+        // Sign with the M-of-N signer keys
         const signParams: TxSignParam[] = params.publickeys.map((pubkey, index) => ({
             publickey: pubkey,
             privatekey: params.privatekeys[index]
@@ -192,13 +192,13 @@ export class ContractUpgradeTxCreator extends TxCreator {
             throw new Error('Version must be an integer >= 2 (v1 is initial deployment)');
         }
 
-        // Validate genesis keys arrays
+        // Validate the signer key arrays
         if (!params.publickeys || !Array.isArray(params.publickeys) || params.publickeys.length === 0) {
-            throw new Error('Genesis public keys array is required');
+            throw new Error('Public keys array is required');
         }
 
         if (!params.privatekeys || !Array.isArray(params.privatekeys) || params.privatekeys.length === 0) {
-            throw new Error('Genesis private keys array is required');
+            throw new Error('Private keys array is required');
         }
 
         if (params.publickeys.length !== params.privatekeys.length) {

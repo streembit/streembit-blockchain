@@ -216,8 +216,9 @@ class PeerMesh {
             throw new AppError(ErrorCode.ERR_PEER_UNKNOWN, 'Peer not registered', { peerId });
         }
 
+        // An empty chain has no block to push
         const tipHash = await getTipHash();
-        if (!tipHash || state.lastAck?.hash === tipHash) {
+        if ((await getBlocksCount()) === 0 || state.lastAck?.hash === tipHash) {
             return;
         }
         if (state.queue.length() > 0 || state.queue.running() > 0) {

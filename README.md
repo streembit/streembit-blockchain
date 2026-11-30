@@ -40,9 +40,9 @@ The repository ships a three-node devnet in `node/config/`:
    ```
    node -e "import('streembit-bc-sdk').then(s => console.log(s.generateKeyPair()))"
    ```
-   Put each private key in `.env`. In all three config files, replace the matching public key everywhere it appears: `identity`, `peers` and `bootstrap`.
+   Put each private key in `.env`. In all three config files, replace the matching public key everywhere it appears: `identity` and `peers`, and in the policy file `node/config/devnet-policy.json`. The three devnet configs use the published policy `devnet-1` (`policyMode` `registry`), which holds the devnet's own public keys; with your own keys, set `policyMode` to `local` and `policyFile` to `node/config/devnet-policy.json` in all three.
 4. Create the chain, with no node running and one terminal per node. Each script starts its own node and does its side of the bootstrap with its own key only. See [scripts/bootstrap/README.md](scripts/bootstrap/README.md) for each step.
-   - The Accountable Node, with `CONFIG_PATH` from `.env`. It deletes its own data directory, creates the genesis block and waits for a validator:
+   - The Accountable Node, with `CONFIG_PATH` from `.env`. It deletes its own data directory, writes the bootstrap policy into its store and waits for a validator:
      ```
      npm run bootstrap
      ```
@@ -73,7 +73,7 @@ The node is built from source on the server, on Debian 13 with Node 26.
    npm run build
    npm test
    ```
-2. Write the node config (see [Configuration](#configuration)). `network`, `chainId` and `bootstrap` must be identical to the network you join. `identity` is your own node, with the public key registered for it on chain. `peers` lists the nodes you exchange requests with.
+2. Write the node config (see [Configuration](#configuration)). `network`, `chainId` and the policy file (`policyMode`, `policyFile`) must be those of the network you join. `identity` is your own node, with the public key registered for it on chain. `peers` lists the nodes you exchange requests with.
 3. Create `/opt/streembit-node/.env` with `NODE_ENV=production`, `CONSENSUS_MODE=instant` and your private key under the variable named in `identity.privkeyEnv`. Make it readable by the service user only.
 4. Open `rest.publicPort` to your peers and the public.
 5. Run it under systemd. The working directory matters: `.env`, a relative `dataDir` and `logs/` resolve against it.
@@ -97,7 +97,7 @@ The node is built from source on the server, on Debian 13 with Node 26.
 
 - **Applied live:** `logLevel`, `peers` and `sets`. Removing `logLevel` returns to the level set by `LOGLEVEL` at start.
 - **Need a restart:** `rest.host`, `rest.publicPort`, `rest.corsOrigins`, `logMaxFileSize`, `logMaxFileCount`, `lookup`. The reload logs a warning and applies the rest.
-- **Never change while running:** `identity`, `network`, `chainId`, `dataDir`, `consensus`, `genesis`, `bootstrap`. A reload that changes one of them, or an invalid file, is rejected and the node keeps its current config.
+- **Never change while running:** `identity`, `network`, `chainId`, `dataDir`, `consensus`, `policyMode`, `policyFile`. A reload that changes one of them, or an invalid file, is rejected and the node keeps its current config.
 - Environment variables are read only at start.
 
 ## Logging
@@ -127,7 +127,8 @@ The node reads one JSON file. Command line flags: `--config <file>`, `--data-dir
 | `rest.host`, `rest.publicPort` | Bind address (default `0.0.0.0`; `--rest-host` and `STREEMBIT_REST_HOST` override it) and port of the public and peer API. |
 | `rest.corsOrigins` | Browser origins allowed on the public API, such as `https://wallet.sbrit.org`. Default none. |
 | `peers` | Nodes this node exchanges requests with: `nodeId`, `name`, `roles`, `baseUrl`, `publicKey`. |
-| `bootstrap` | The published bootstrap policy, identical on every node: the Accountable Node, the genesis validators, the approval threshold and the approval sender. Genesis records it. |
+| `policyMode` | Where the node takes its policy file from: `registry`, the installed `streembit-blockchain-registry` package, or `local`, a file on disk. `local` is allowed on `devnet` only. |
+| `policyFile` | The policy file of the network, identical on every node: the bootstrap policy (the Accountable Node, the genesis validators, the approval threshold and the approval sender) and the genesis timestamp. In `registry` mode the name of a published policy, for example `devnet-1`; in `local` mode the path of the file, for example `node/config/devnet-policy.json`. A node writes its content into a store that has no policy yet. |
 | `sets` | The set values: `setSize` (transactions per set), `setWaitMs` (wait for more transactions before a set is cut), `setTimeoutMs` and `setTxBudgetMs` (the set deadline: the base plus the budget per transaction), `poolLimit` (waiting transactions before new ones are refused) and `verifyWorkers` (worker threads for the signature checks). |
 | `consensus.minValidators` | Below this number of available validators an outage is logged at error; reported in the status. It never stops block production. |
 | `lookup` | Optional, Accountable Node only: the lookup worker of the external payment contract (`workerUrl`, `pollMs`, `resyncEvery`). |
@@ -188,7 +189,7 @@ npm run type-check    # tsc --noEmit
 | `node/config/` | Devnet configs |
 | `cli/src/` | Node console commands |
 | `wallet/`, `wallet.ts` | HD wallet and the standalone wallet console |
-| `scripts/bootstrap/` | Chain bootstrap (genesis and registrations) |
+| `scripts/bootstrap/` | Chain bootstrap (contract deployments and registrations) |
 | `contract_inputs/` | Governance rules, mint rules and the Accountable Node application template used by the bootstrap |
 | `tests/unit/` | Unit tests |
 

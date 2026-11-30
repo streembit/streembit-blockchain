@@ -17,7 +17,7 @@ import { computeBlockHash, createBlockIndex } from '../../../../../node/src/core
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
 import { initRegistry } from '../../../../../node/src/common/services/registry';
 import { generateKeyPair, createUserAddress, createContractAddress, buildTransferTx, signTransaction, getTxSignatures, SoftwareSigner, computeTxId, txToString, encodeDeterministic } from 'streembit-bc-sdk';
-import { NSkey, AssetId, ContractLocation, SBRIT_FEE_AMOUNT, GENESIS_PARENT_HASH, GENESIS_ATTESTATION } from 'streembit-bc-types';
+import { NSkey, AssetId, ContractLocation, SBRIT_FEE_AMOUNT, GENESIS_PARENT_HASH } from 'streembit-bc-types';
 import type { Block, TransferTransaction } from 'streembit-bc-types';
 import type { FastifyInstance } from 'fastify';
 
@@ -54,7 +54,7 @@ async function signedByAlice(amount: string, sequence: number, chainId = ChainId
 /** Persist a one-transaction block the way Engine.SubmitBlock does, index included */
 async function persistBlock(tx: TransferTransaction, blockCount: number): Promise<string> {
     const block: Block = {
-        header: { chainId: ChainId(), version: Version(), txRoot: 'ef'.repeat(32), timestamp: 1760700000000 + blockCount, parentHash: GENESIS_PARENT_HASH, attestation: GENESIS_ATTESTATION, creatorApproval: { creatorId: 'test-node', creatorPubKey: '', signature: '' } },
+        header: { chainId: ChainId(), version: Version(), txRoot: 'ef'.repeat(32), timestamp: 1760700000000 + blockCount, parentHash: GENESIS_PARENT_HASH, attestation: { setNumber: 0, parentHash: GENESIS_PARENT_HASH, validatorId: 'validator1', attestorPubKey: '', verdicts: [], signature: '' }, creatorApproval: { creatorId: 'test-node', creatorPubKey: '', signature: '' } },
         transactions: [tx]
     };
     const hash = computeBlockHash(block);

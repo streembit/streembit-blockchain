@@ -21,7 +21,6 @@ import { runPass } from '../../storage';
 import type { StateView, StateLogEntry } from '../../storage';
 import type { SignatureCheck } from '../../common/services/verifypool';
 import type { BlockFee } from './StateBuilder';
-import { processGenesisPolicy } from './GenesisAllocStateBuilder';
 import { processTransfer } from './TransferStateBuilder';
 import { processContractCall, processBootstrapCall } from './ContractCallStateBuilder';
 import { processContractDeploy, processBootstrapDeploy } from './ContractDeployStateBuilder';
@@ -33,7 +32,6 @@ type StateBuildProcessor = (tx: Transaction) => Promise<void>;
 
 // Transaction processor registry
 const txProcessors: Record<TxType, StateBuildProcessor> = {
-    [TxType.GENESIS]: processGenesisPolicy,
     [TxType.TRANSFER]: processTransfer,
     [TxType.CONTRACT_CALL]: processContractCall,
     [TxType.CONTRACT]: processContractDeploy,
@@ -125,10 +123,6 @@ export async function checkAndApply(view: StateView, transactions: Transaction[]
         const txid = txids[i];
         const savepoint = view.child();
         try {
-            // A genesis transaction belongs to the genesis block only, which has its own path
-            if (tx.type === TxType.GENESIS) {
-                throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, 'PoC Engine refuses to process a genesis transaction');
-            }
             const check = options.signatureChecks?.[i];
             if (check && !check.valid) {
                 throw new AppError(ErrorCode.ERR_INVALID_SIGNATURE, check.error ?? 'Signature validation failed', { field: 'signature' });

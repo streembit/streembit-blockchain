@@ -20,9 +20,8 @@
  *
  * Selection: the candidates are the available, not excluded network validators sorted by validator id; the
  * selected one is at position (first txid of the set) mod (candidate count). When it does not answer, the set
- * goes to the next candidates in that order, at most SET_MAX_ATTEMPTS in all. During the bootstrap run the
- * genesis keys attest a set with no available validator locally and no fee is paid; a running creator never
- * does, its set fails and the chain waits for a validator.
+ * goes to the next candidates in that order, at most SET_MAX_ATTEMPTS in all. With no available validator the
+ * set fails and the chain waits for a validator.
  */
 
 import { URL } from 'node:url';
@@ -650,7 +649,7 @@ export class ValidatorManager {
         };
     }
 
-    /** True when a network validator will attest the set, so its fees are paid; false when the genesis keys attest */
+    /** True when a network validator is available to attest the set */
     hasCandidate(firstTxid: string): boolean {
         return this.networkProviders.length > 0 && this.candidatesFor(firstTxid).length > 0;
     }

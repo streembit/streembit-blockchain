@@ -3,7 +3,7 @@
  *
  * Contract upgrades:
  * 1. Verify contract exists
- * 2. Validate genesis multisig signatures
+ * 2. Validate the multisig signatures
  * 3. Update contract metadata with new version
  * 4. Maintain version history
  * 5. Contract state remains under same CID namespace

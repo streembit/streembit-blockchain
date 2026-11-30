@@ -3,7 +3,7 @@
 // path (checkAndApply on a view), the validator's path (validateSet) and the receiver's path (SubmitBlock); a
 // transaction that fails is discarded without a trace and the later ones see only the valid ones; a receiving
 // node rejects a block with one failing transaction and writes nothing; signatures are verified unless the
-// caller verified them; a genesis transaction is refused outside the genesis block.
+// caller verified them.
 
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
@@ -17,7 +17,7 @@ import { Validator } from '../../../../../node/src/consensus/validators/Validato
 import { computeBlockHash, createApprovedBlock } from '../../../../../node/src/core/block/Block';
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
 import { generateKeyPair, createUserAddress, buildTransferTx, computeTxId, signTransaction, SoftwareSigner, encodeDeterministic, decodeDeterministic } from 'streembit-bc-sdk';
-import { NSkey, AssetId, TxType, GENESIS_FROM, AccountableNodeStatus } from 'streembit-bc-types';
+import { NSkey, AssetId, AccountableNodeStatus } from 'streembit-bc-types';
 import type { Block, Transaction, SetAttestation, NodeIdentity } from 'streembit-bc-types';
 
 const TIMESTAMP = 1760700000000;
@@ -166,20 +166,17 @@ describe('BlockPass.checkAndApply - one pass on every node', () => {
         expect(view.feeTotals()).toEqual(new Map([[AssetId.SBRIT, '0.02']]));
     });
 
-    it('verifies the signatures unless the caller did, and refuses a genesis transaction', async () => {
+    it('verifies the signatures unless the caller did', async () => {
         await freshState();
         const good = await transfer(alice, BOB, '1', 1);
         const forged = { ...good, amount: '2' } as Transaction;
-        const genesis = { ...good, type: TxType.GENESIS, from: GENESIS_FROM } as Transaction;
-        const txs = [forged, genesis];
-        const txids = txs.map(tx => computeTxId(tx));
+        const txids = [computeTxId(forged)];
 
         const verified = await checkAndApply(Store.newBlockView(), [forged], [txids[0]], 'creator', { signaturesVerified: true, label: 'trusted' });
         expect(verified.verdicts[0].valid).toBe(true);
 
-        const checked = await checkAndApply(Store.newBlockView(), txs, txids, 'creator', { label: 'checked' });
-        expect(checked.verdicts.map(v => v.valid)).toEqual([false, false]);
-        expect(checked.verdicts[1].reason).toContain('genesis transaction');
+        const checked = await checkAndApply(Store.newBlockView(), [forged], txids, 'creator', { label: 'checked' });
+        expect(checked.verdicts.map(v => v.valid)).toEqual([false]);
         expect(checked.included).toEqual([]);
     });
 
@@ -204,7 +201,7 @@ describe('BlockPass.checkAndApply - one pass on every node', () => {
         const chainKey = new Validator('validator1', attestor.publicKey, attestor.privateKey);
         const attested = createApprovedBlock(txs, creator, PARENT, chainKey.signSet(1, PARENT, txs.map(t => ({ txid: computeTxId(t), valid: true }))));
 
-        // A block without the hash of its state writes is never applied after block 1
+        // A block without the hash of its state writes is never applied
         await expect(new TestEngine().ApplyInboundBlock(JSON.parse(JSON.stringify(attested)), 2)).rejects.toThrow('carries no state hash');
         expect(await Store.getBlocksCount()).toBe(1);
 

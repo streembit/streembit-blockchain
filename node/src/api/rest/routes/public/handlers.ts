@@ -112,9 +112,10 @@ let faucetQueue: Promise<unknown> = Promise.resolve();
  */
 export async function handleStatus(_request: FastifyRequest, _reply: FastifyReply): Promise<StatusResponse> {
     // One block's pair: the tip hash first, its height from the tip's own index, so a block committed between
-    // two reads can never pair the height of one block with the hash of the next
-    const tip = (await getTipHash()) ?? '';
-    const tipIndex = tip ? await getBlockIndex(tip) as BlockIndex | null : null;
+    // two reads can never pair the height of one block with the hash of the next. An empty chain reports height 0
+    // and GENESIS_PARENT_HASH
+    const tip = await getTipHash();
+    const tipIndex = await getBlockIndex(tip) as BlockIndex | null;
     const payload: StatusResponse = { chainId: ChainId(), version: Version(), network: Network(), height: tipIndex ? tipIndex.blockCount : 0, tip };
     const validators = getValidatorAvailability();
     if (validators) {

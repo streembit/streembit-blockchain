@@ -72,18 +72,15 @@ export class InstantEngine extends Engine {
      * The creator's pass over the set runs on a state view at the same time as the validator checks the set
      * on its own state. The pass does not depend on which validator answers: the fees are accumulated and
      * credited at commit, so the view is committed as it is when every verdict agrees. The pass runs again,
-     * on a fresh view, only when a transaction it applied is left out after the comparison, or when the
-     * attestation's kind (validator or genesis key, fee or no fee) differs from what the pass assumed.
+     * on a fresh view, only when a transaction it applied is left out after the comparison.
      */
     private async processSet(set: TransactionSet, answered: Set<string>): Promise<void> {
         const { setNumber, transactions, txids } = set;
         logger.debug(`[InstantEngine] set ${setNumber}: ${transactions.length} transaction(s)`);
 
         const identity = await getCurrentNodeIdentity();
+        // On an empty chain the tip is the fixed parent of the first block
         const parentHash = await getTipHash();
-        if (!parentHash) {
-            throw new AppError(ErrorCode.ERR_CONSENSUS_INVALID_BLOCK, 'No tip block: the chain has no genesis block');
-        }
         const parentHeight = await getBlocksCount();
 
         // The creator's own pass and the validator's attestation, on the same parent, at the same time
@@ -139,8 +136,7 @@ export class InstantEngine extends Engine {
      * sides: answered with the creator's reason. Different, or missing from the attestation: answered "not
      * included, retry", logged as an alarm with both verdicts and both reasons (the validator's travel unsigned
      * next to its attestation), and the validator is taken out of set selection until it is back on the
-     * creator's tip above the parent's height (not for a Foundation key, whose state is this node's own:
-     * genesisAttester). Returns the ids valid on both sides.
+     * creator's tip above the parent's height. Returns the ids valid on both sides.
      */
     private compareVerdicts(setNumber: number, parentHeight: number, own: PassResult, attestation: SetAttestation, reasons: Record<string, string>, answered: Set<string>): Set<string> {
         const validatorVerdicts = new Map(attestation.verdicts.map(v => [v.txid, v.valid]));

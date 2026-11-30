@@ -1,6 +1,6 @@
 // tests/unit/node/smart-contracts/bootstrapContracts.test.ts
 // Verifies who may call the system contracts' Accountable Node methods, during the bootstrap (a BOOTSTRAP_CALL
-// against the bootstrap policy genesis recorded) and after it (an ordinary call by an ACTIVE Accountable Node):
+// against the bootstrap policy in the chain state) and after it (an ordinary call by an ACTIVE Accountable Node):
 // governance initialize and publishRules, validator approve, and the Accountable Node approveApplication with
 // the genesis validator approval and the bootstrap completion record. No Foundation key is used.
 // The contract methods are called directly; the ops they return are applied to an in-memory store.

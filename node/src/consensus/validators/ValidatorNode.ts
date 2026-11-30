@@ -69,7 +69,8 @@ export async function initValidatorNode(): Promise<void> {
  * Wait until this node's tip is the parent the creator named, at most maxWaitMs. The creator pushes its tip
  * before sending the set, so the block is usually being applied when the set arrives. The BLOCK_FINALIZED
  * listener is registered before the tip is read, and a block finalized between a read and the wait is caught
- * by the counter, so no block is missed. Returns the tip at the end, equal to parentHash on success.
+ * by the counter, so no block is missed. Returns the tip at the end, equal to parentHash on success. On an empty
+ * chain getTipHash returns the fixed parent the creator names for the first block.
  */
 async function waitForParent(parentHash: string, maxWaitMs: number): Promise<string> {
     let finalized = 0;
@@ -86,7 +87,7 @@ async function waitForParent(parentHash: string, maxWaitMs: number): Promise<str
     try {
         for (;;) {
             const seen = finalized;
-            const tip = (await getTipHash()) ?? '';
+            const tip = await getTipHash();
             if (tip === parentHash) {
                 return tip;
             }
@@ -158,7 +159,7 @@ export async function handleSetRequest(request: SetRequestPayload): Promise<SetR
         }
 
         const { attestation, reasons } = await getPeerMesh().exclusive(async () => {
-            const current = (await getTipHash()) ?? '';
+            const current = await getTipHash();
             if (current !== request.parentHash) {
                 throw new Error(`parent missing: have ${current} need ${request.parentHash}`);
             }
