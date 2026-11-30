@@ -213,15 +213,7 @@ export async function startNodeRuntime(): Promise<void> {
 
         const mode = process.env.CONSENSUS_MODE;
 
-        let engine: Engine;
-
-        if (mode === 'instant') {
-            engine = new InstantEngine();
-        } else if (mode === 'epoch') {
-            throw new Error(`Engine ${mode} is not implemented yet`);
-        } else {
-            throw new Error(`Unknown consensus mode: ${mode}`);
-        }
+        let engine: Engine = new InstantEngine();
 
         registerEngine(engine);
         await engine.create();
@@ -231,6 +223,8 @@ export async function startNodeRuntime(): Promise<void> {
         if (isCreator) {
             getTransactionBatcher().registerSetConsumer((set) => engine.HandleSet(set));
             logger.info('[bootstrap] Engine registered as the transaction set consumer');
+            // start the publisher at the Synchroniser
+            Synchronizer.startPublisher();
         }
 
         // Contract service handlers must listen before any block can be applied: crash recovery,

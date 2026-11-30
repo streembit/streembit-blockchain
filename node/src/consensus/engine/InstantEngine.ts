@@ -1,7 +1,5 @@
 import { Engine } from './Engine';
-import type { Transaction, Block, SetAttestation } from "streembit-bc-types";
-
-import { computeTxId } from 'streembit-bc-sdk';
+import type { SetAttestation } from "streembit-bc-types";
 
 import { createApprovedBlock } from "../../core/block/Block";
 
@@ -23,22 +21,14 @@ import type { TransactionSet } from '../../mempool/TransactionBatcher';
 export class InstantEngine extends Engine {
 
     constructor() {
-        super('instant');
+        super();
     }
 
     /**
      * Complete async initialization
      */
     public async create(): Promise<void> {
-        // Call base initialization (loads nodeIdentity and accountableNodes)
-        await this.initialize();
-    }
 
-    /**
-     * Transactions reach the engine as sets from the batcher (HandleSet); there is no single-transaction path
-     */
-    public async HandleTransaction(transaction: Transaction): Promise<void> {
-        throw new AppError(ErrorCode.ERR_NOT_IMPLEMENTED, 'InstantEngine handles transactions as sets, see HandleSet', { txId: computeTxId(transaction) });
     }
 
     /**
@@ -175,26 +165,6 @@ export class InstantEngine extends Engine {
             ? { requestId: '', success: true, txId: txid }
             : { requestId: '', success: false, txId: txid, errors });
     }
-
-    /**
-     * Build block - blocks are built inside the set flow with the parent hash and the set attestation
-     */
-    public async BuildBlock(transactions?: Transaction[]): Promise<Block> {
-        throw new AppError(ErrorCode.ERR_NOT_IMPLEMENTED, 'InstantEngine builds blocks inside HandleSet', { count: transactions?.length ?? 0 });
-    }
-
-    // ============= EVENT HANDLING =============
-
-    public OnExtendedEvents(): void {
-    }
-
-    /**
-     * Nothing to clear: the set flow keeps no per-transaction state between blocks
-     */
-    protected ClearProcessedTransactions(): void {
-    }
-
-    // ============= CLEANUP =============
 
     public async Shutdown(): Promise<void> {
         logger.info('[InstantEngine] Shutting down...');

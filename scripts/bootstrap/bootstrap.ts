@@ -161,6 +161,8 @@ async function StartBootstrapRuntime(): Promise<void> {
     await engine.create();
     getTransactionBatcher().registerSetConsumer((set) => engine.HandleSet(set));
 
+    Synchronizer.startPublisher();
+
     initializeContractServiceHandlers();
     await startExternalServer();
     await Synchronizer.startConsumer();

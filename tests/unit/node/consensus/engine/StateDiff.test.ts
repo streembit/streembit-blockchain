@@ -123,19 +123,6 @@ async function commitWithDiff(height: number, tx: Transaction, build: () => Prom
     return { diff, before };
 }
 
-class TestEngine extends Engine {
-    constructor() {
-        super('instant');
-    }
-    public async create(): Promise<void> {}
-    async HandleTransaction(): Promise<void> {}
-    OnExtendedEvents(): void {}
-    protected ClearProcessedTransactions(): void {}
-    async BuildBlock(): Promise<Block> {
-        throw new Error('not used');
-    }
-}
-
 /** A store whose batch always fails, over a real in-memory store, to show a failed commit leaves neither block nor diff */
 function failingBatchStore(db: KVDatabase): KVDatabase {
     return {

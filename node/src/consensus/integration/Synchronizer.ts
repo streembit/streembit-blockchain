@@ -19,6 +19,11 @@ import { applyInboundBlock } from '../engine/engine-service';
 import { logger } from '../../common/util/logger';
 import { getBlocksCount } from '../../storage';
 import { publishBlock as publishBlockToTransport, startBlockConsumer, stopBlockConsumer } from '../../net/http/HttpBlockTransport';
+import eventBus, { EVENTS } from 'streembit-bc-events';
+
+
+// The publishes run one after the other in block order: each is queued behind the one before it
+let publishChain: Promise<void> = Promise.resolve();
 
 /**
  * Publish a block: hand it to the transport, which signs it once and puts it into every peer's send queue,
@@ -45,6 +50,31 @@ export async function startConsumer(): Promise<void> {
     await startBlockConsumer(localCount, handler);
     logger.info('[Synchronizer] Consumer started');
 }
+
+
+/** A block was written: hand it to the transport. A failure is logged; the peers recover the block by catch-up sync */
+const onBlockFinalized = (block: Block, height: number): void => {
+    publishChain = publishChain
+        .then(() => publishBlock(block, height))
+        .catch(error => logger.error(`[Synchronizer] block ${height} not handed to the transport: ${error instanceof Error ? error.message : String(error)}`));
+};
+
+/**
+ * Start publishing the blocks this node writes. Only the Accountable Node calls this.
+ */
+export function startPublisher(): void {
+    eventBus.on(EVENTS.BLOCK_FINALIZED, onBlockFinalized);
+    logger.info('[Synchronizer] Publisher started');
+}
+
+/**
+ * Stop publishing
+ */
+export function stopPublisher(): void {
+    eventBus.off(EVENTS.BLOCK_FINALIZED, onBlockFinalized);
+    logger.info('[Synchronizer] Publisher stopped');
+}
+
 
 /**
  * Stop consuming blocks

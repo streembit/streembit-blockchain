@@ -89,19 +89,6 @@ async function expectedStateHash(txs: Transaction[], feeTo: string): Promise<str
     });
 }
 
-class TestEngine extends Engine {
-    constructor() {
-        super('instant');
-    }
-    public async create(): Promise<void> {}
-    async HandleTransaction(): Promise<void> {}
-    OnExtendedEvents(): void {}
-    protected ClearProcessedTransactions(): void {}
-    async BuildBlock(): Promise<Block> {
-        throw new Error('not used');
-    }
-}
-
 describe('BlockPass.checkAndApply - one pass on every node', () => {
     beforeAll(async () => {
         setupTests('block-pass');

@@ -1,5 +1,5 @@
 import { EventEmitter } from 'events';
-import type { Block, Transaction } from 'streembit-bc-types';
+import type { Block } from 'streembit-bc-types';
 import { computeBlockHash, createBlockIndex, deserializeBlock, validateBlock } from '../../core/block/Block';
 import { computeTxId } from 'streembit-bc-sdk';
 import { logger } from '../../common/util/logger';
@@ -14,11 +14,8 @@ import { isEligibleCreator } from '../../common/services/registry';
 import { StateBuilder, type BlockFee } from './StateBuilder';
 import { checkAndApply, BlockRejectedError } from './BlockPass';
 import { verifySignatures } from '../../common/services/verifypool';
-import * as Synchronizer from '../integration/Synchronizer';
 import type { TransactionSet } from '../../mempool/TransactionBatcher';
 
-
-export type EngineMode = 'instant' | 'epoch' | 'shadow';
 
 /** The halt of a receiving node: the creator's block at height did not apply, twice, for reason; operator action required */
 export interface EngineHalt {
@@ -27,58 +24,16 @@ export interface EngineHalt {
 }
 
 export abstract class Engine extends EventEmitter {
-    protected mode: EngineMode;
-
-    // Block production tracking
-    protected blocksCreated: number = 0;
-    protected transactions: Transaction[] = [];
 
     // A receiving node's deterministic rejections of the creator's block at one height, and its halt
     private rejection: { height: number; count: number } | null = null;
     private halt: EngineHalt | null = null;
-
-    // Note: Storage functions are imported at top and used directly (service pattern)
-    // No storage or network properties needed - we use the imported service functions
-
-    constructor(mode: EngineMode) {
-        super();
-        this.mode = mode;
-    }
 
     /**
     * Abstract create method - must be implemented by all engines
     * Called after construction to complete async initialization
     */
     public abstract create(): Promise<void>;
-
-    abstract HandleTransaction(transaction: Transaction): Promise<void>;
-    abstract OnExtendedEvents(): void;
-
-    /**
-     * Clear processed transactions from tracking
-     * Called after block finalization to reset for next block
-     * Abstract because InstantEngine (1 tx) and EpochEngine (multiple) handle differently
-     */
-    protected abstract ClearProcessedTransactions(): void;
-
-    /**
-     * Build block - implementation specific to each engine mode
-     * InstantEngine will override to require transactions parameter
-     */
-    abstract BuildBlock(transactions?: Transaction[]): Promise<Block>;
-
-    public Destroy(): void {
-        // Clear event subscriptions
-        // EventBus service handles cleanup internally
-    }
-
-    /**
-     * Common initialization for all engines
-     */
-    protected async initialize(): Promise<void> {
-        // Subscribe to events
-        this.SubscribeToEvents();
-    }
 
 
     /**
@@ -175,7 +130,7 @@ export abstract class Engine extends EventEmitter {
             if (expectedStateHash === undefined) {
                 throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, `block ${advertisedBlockCount} ${hash} carries no state hash`, { height: advertisedBlockCount });
             }
-            await this.SubmitBlock(block, { propagate: false, signaturesVerified: true, stateHash: expectedStateHash });
+            await this.SubmitBlock(block, { signaturesVerified: true, stateHash: expectedStateHash });
             this.rejection = null;
         } catch (error) {
             // The alarm of a receiving node: the creator's block does not apply on this node's state
@@ -217,9 +172,9 @@ export abstract class Engine extends EventEmitter {
      * Apply a block this node received and commit it: the pass over its transactions on a state view, the
      * per-block records, then the view's batch as the one write.
      */
-    public async SubmitBlock(block: Block, options: { propagate?: boolean; txIds?: string[]; signaturesVerified?: boolean; stateHash?: string } = {}): Promise<void> {
+    public async SubmitBlock(block: Block, options: { txIds?: string[]; signaturesVerified?: boolean; stateHash?: string } = {}): Promise<void> {
 
-        const { propagate = true, signaturesVerified = false, stateHash: expectedStateHash } = options;
+        const { signaturesVerified = false, stateHash: expectedStateHash } = options;
 
         // The transaction ids, in block order: the creator passes the set's, a receiver computes them once here
         const txIds = options.txIds ?? block.transactions.map(tx => computeTxId(tx));
@@ -228,7 +183,7 @@ export abstract class Engine extends EventEmitter {
         const blockHash = computeBlockHash(block);
 
         const view = newBlockView();
-        await runPass(view, async () => {
+        const newBlockCount = await runPass(view, async () => {
             const newCount = (await getBlocksCount()) + 1;
 
             if (block.transactions.length === 0) {
@@ -243,9 +198,10 @@ export abstract class Engine extends EventEmitter {
             const result = await checkAndApply(view, block.transactions, txIds, creatorId, { allOrNothing: true, signaturesVerified, label: `block ${newCount}` });
 
             await this.finishBlock(view, block, blockHash, txIds, result.txLogs, result.fees, newCount, feeTo, expectedStateHash);
+            return newCount;
         });
 
-        await this.persist(view, block, blockHash, txIds, propagate);
+        await this.persist(view, block, blockHash, txIds, newBlockCount);
     }
 
     /**
@@ -255,12 +211,13 @@ export abstract class Engine extends EventEmitter {
      */
     public async CommitBlock(block: Block, view: StateView, txIds: string[], txLogs: StateLogEntry[][], fees: BlockFee[]): Promise<void> {
         const blockHash = computeBlockHash(block);
-        await runPass(view, async () => {
+        const newBlockCount = await runPass(view, async () => {
             const newCount = (await getBlocksCount()) + 1;
             const feeTo = await attesterFeeAddress(block.header.attestation);
             await this.finishBlock(view, block, blockHash, txIds, txLogs, fees, newCount, feeTo);
+            return newCount;
         });
-        await this.persist(view, block, blockHash, txIds, true);
+        await this.persist(view, block, blockHash, txIds, newBlockCount);
     }
 
     /**
@@ -293,69 +250,13 @@ export abstract class Engine extends EventEmitter {
     }
 
     /** The commit: the view's batch is the one write, then publish and announce; a committed block is final */
-    private async persist(view: StateView, block: Block, blockHash: string, txIds: string[], propagate: boolean): Promise<void> {
+    private async persist(view: StateView, block: Block, blockHash: string, txIds: string[], newCount: number): Promise<void> {
         await batch(view.toBatchOps());
 
         logger.debug('[Engine] block persisted', { hash: blockHash });
 
-        // Propagate to network when requested
-        if (propagate) {
-            await Synchronizer.publishBlock(block, (await getBlocksCount()));
-        }
-
         // Notify other systems about finalized block so they can update state/mempool
-        eventBus.emit(EVENTS.BLOCK_FINALIZED, block, 0, blockHash, txIds);
-
-        // Clear processed transactions
-        this.ClearProcessedTransactions();
-
-        // Update metrics
-        this.blocksCreated++;
-    }
-
-    public async RollbackBlock(index: number): Promise<void> {
-        console.log(`[Engine] Rolling back block at index ${index}`);
-
-        // Load undo data
-        const undoData = await this.LoadUndoData(index);
-
-        // Revert state changes
-        await this.RevertState(undoData);
-
-        // Return transactions to mempool
-        await this.ReturnTransactionsToMempool(undoData.transactions);
-
-    }
-
-
-    protected async LoadUndoData(_index: number): Promise<any> {
-        // TODO: Implement proper undo data - requires block hash and index
-        // Undo key format: undo/<padded-index>/<blockHash>/<idx>
-        // This is incomplete - need blockHash to use NSkey.undoKey(index, blockHash, idx)
-        throw new AppError(ErrorCode.ERR_NOT_IMPLEMENTED, 'LoadUndoData not implemented - requires blockHash parameter', { index: _index });
-    }
-
-    protected async RevertState(undoData: any): Promise<void> {
-        if (!undoData) return;
-
-        // Revert balance changes
-        const batchOps = undoData.balanceChanges.map((change: any) => ({
-            type: 'put' as const,
-            key: change.key,
-            value: Buffer.from(change.oldValue)
-        }));
-
-        await batch(batchOps);
-    }
-
-    protected async ReturnTransactionsToMempool(txs: Transaction[]): Promise<void> {
-        for (const tx of txs) {
-            eventBus.emit(EVENTS.MEMPOOL_RETURN, tx);
-        }
-    }
-
-    public SubscribeToEvents(): void {
-        // Transactions arrive as sets from the batcher (HandleSet); inbound blocks are handled by the Synchronizer
+        eventBus.emit(EVENTS.BLOCK_FINALIZED, block, newCount, blockHash, txIds);
     }
 
     /**
@@ -366,7 +267,7 @@ export abstract class Engine extends EventEmitter {
      */
     public async HandleSet(set: TransactionSet): Promise<void> {
         set.release();
-        throw new AppError(ErrorCode.ERR_NOT_IMPLEMENTED, `HandleSet is not implemented by the ${this.mode} engine`, { setNumber: set.setNumber });
+        throw new AppError(ErrorCode.ERR_NOT_IMPLEMENTED, `HandleSet is not implemented by this engine`, { setNumber: set.setNumber });
     }
 
 }
