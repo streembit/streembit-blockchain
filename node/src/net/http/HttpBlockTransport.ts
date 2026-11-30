@@ -79,10 +79,7 @@ export class HttpBlockTransport implements BlockTransport {
      * Live inbound blocks arrive via the external REST server route
      * (/p2p/stream/publish) independently of this loop.
      */
-    async startConsuming(
-        localBlockCount: number,
-        _handler: (block: Block, blockCount: number, producerId: string) => Promise<void>
-    ): Promise<void> {
+    async startConsuming(localBlockCount: number): Promise<void> {
         this.started = true;
 
         logger.info(`[HttpBlockTransport] Starting consumer at local block count ${localBlockCount}`);
@@ -261,11 +258,8 @@ export async function publishBlock(block: Block, blockCount: number): Promise<vo
 /**
  * Start consuming blocks from the transport layer
  */
-export async function startBlockConsumer(
-    localBlockCount: number,
-    handler: (block: Block, blockCount: number, producerId: string) => Promise<void>
-): Promise<void> {
-    return getBlockTransport().startConsuming(localBlockCount, handler);
+export async function startBlockConsumer(localBlockCount: number): Promise<void> {
+    return getBlockTransport().startConsuming(localBlockCount);
 }
 
 /**

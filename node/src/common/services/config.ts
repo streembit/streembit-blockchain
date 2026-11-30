@@ -86,7 +86,7 @@ export interface TestScriptConfig {
 
 export interface NodeIdentityConfig {
     nodeId: string;
-    role: 'creator' | 'validator' | 'public';
+    role: 'creator' | 'validator';
     publicKey: string;
     privkeyEnv: string;  // Environment variable name for private key
     deposit: string; // Deposit amount in SBRIT
@@ -128,7 +128,7 @@ export interface NodeConfig {
     // The policy file of the network: its bootstrap policy and genesis timestamp, the same on every node.
     // registry: policyFile is the name of a published policy, loaded from the installed registry package
     // local: policyFile is the path of a policy file on disk; devnet only
-    // Both are required in a node config file (validatePolicySource); the user mode config has none
+    // Both are required in a node config file (validatePolicySource)
     policyMode?: PolicyMode,
     policyFile?: string,
     peers: PeerConfig[],
@@ -502,11 +502,11 @@ function loadValidatedConfig(configPath: string, networkSource: ResolutionSource
     }
 
     // Validate role
-    if (!['creator', 'validator', 'public'].includes(role)) {
+    if (!['creator', 'validator'].includes(role)) {
         throw new AppError(
             ErrorCode.ERR_ENV_VAR_INVALID,
-            'identity.role must be: creator, validator, or public',
-            { role, validRoles: ['creator', 'validator', 'public'] }
+            'identity.role must be: creator or validator',
+            { role, validRoles: ['creator', 'validator'] }
         );
     }
 
@@ -896,64 +896,4 @@ export function ConfigResolution(): ConfigResolutionMeta {
         );
     }
     return { ...configMeta };
-}
-
-/**
- * Initialize config in user mode (for standalone wallet CLI)
- * This creates a minimal config without requiring a full node config file.
- * Only sets up dataDir and network - no identity, validators, or other node-specific config.
- *
- * @param dataDir The data directory path (defaults to ./data/devnet/user)
- * @param network The network name (defaults to devnet)
- */
-export function initUserMode(dataDir?: string, network: NetworkName = 'devnet'): void {
-    if (configInstance) {
-        // Already initialized - skip
-        return;
-    }
-
-    const resolvedDataDir = path.resolve(process.cwd(), dataDir || './data/devnet/user');
-
-    // Create minimal config instance for user mode
-    configInstance = {
-        version: 1,
-        network,
-        chainId: network === 'mainnet' ? 1 : network === 'testnet' ? 1337 : 1337,
-        dataDir: resolvedDataDir,
-        identity: {
-            nodeId: 'user',
-            role: 'public',
-            publicKey: '',
-            privkeyEnv: '',
-            deposit: '0'
-        },
-        consensus: {
-            mode: 'instant',
-            minValidators: 0,
-            blockTime: 0,
-            depositMultiplier: 0
-        },
-        sets: {
-            setSize: 1,
-            setWaitMs: 50,
-            setTimeoutMs: 500,
-            setTxBudgetMs: 3,
-            poolLimit: 10000,
-            verifyWorkers: 0
-        },
-        rest: {
-            publicPort: 0,
-            host: '127.0.0.1',
-            corsOrigins: []
-        },
-        validators: [],
-        creators: [],
-        peers: []
-    } as ResolvedNodeConfig;
-
-    configMeta = {
-        networkSource: 'default',
-        dataDirSource: dataDir ? 'cli' : 'default',
-        restHostSource: 'default'
-    };
 }

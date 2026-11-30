@@ -38,11 +38,11 @@ import { initNodeConfig, openNodeStorage } from '../../node/src/app/bootstrap';
 import { initVerifyPool, shutdownVerifyPool } from '../../node/src/common/services/verifypool';
 import { logger } from '../../node/src/common/util/logger';
 import { initTransactionPool } from '../../node/src/mempool/TransactionPool';
-import { initTransactionBatcher, getTransactionBatcher } from '../../node/src/mempool/TransactionBatcher';
+import { initTransactionBatcher } from '../../node/src/mempool/TransactionBatcher';
 import { getCurrentNodeIdentity, getPeers } from '../../node/src/common/services/registry';
 import { getPeerMesh } from '../../node/src/api/rest/service/PeerMesh';
 import { initBlockTransport } from '../../node/src/net/http/HttpBlockTransport';
-import { InstantEngine } from '../../node/src/consensus/engine/InstantEngine';
+import { EngineActiveCreator } from '../../node/src/consensus/engine/EngineActiveCreator';
 import { registerEngine } from '../../node/src/consensus/engine/engine-service';
 import { initializeContractServiceHandlers } from '../../node/src/core/contract/ContractEngine';
 import { startExternalServer } from '../../node/src/api/rest/index';
@@ -156,10 +156,10 @@ async function StartBootstrapRuntime(): Promise<void> {
     getPeerMesh().initPeers(await getPeers(), identity.nodeId);
     await initBlockTransport();
 
-    const engine = new InstantEngine();
+    // The engine registers itself as the batcher's set consumer in create()
+    const engine = new EngineActiveCreator();
     registerEngine(engine);
     await engine.create();
-    getTransactionBatcher().registerSetConsumer((set) => engine.HandleSet(set));
 
     Synchronizer.startPublisher();
 

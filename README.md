@@ -59,8 +59,6 @@ The repository ships a three-node devnet in `node/config/`:
    ```
    These scripts open the node console (`--cli`); type `help` for the commands. To start a node without the console, run `npx tsx ./index.ts --config <file>`.
 
-A standalone user wallet console runs against a node's public API: `npx tsx wallet.ts`. It uses `NODE_URL` (default `http://127.0.0.1:8080`) and `WALLET_DATA_DIR` (default `./data/devnet/user`).
-
 ## Operators: running the node on a server
 
 The node is built from source on the server, on Debian 13 with Node 26.
@@ -188,7 +186,7 @@ npm run type-check    # tsc --noEmit
 | `node/smart-contracts/` | Governance, Accountable Node, validator and external payment contracts |
 | `node/config/` | Devnet configs |
 | `cli/src/` | Node console commands |
-| `wallet/`, `wallet.ts` | HD wallet and the standalone wallet console |
+| `wallet/` | HD wallet |
 | `scripts/bootstrap/` | Chain bootstrap (contract deployments and registrations) |
 | `contract_inputs/` | Governance rules, mint rules and the Accountable Node application template used by the bootstrap |
 | `tests/unit/` | Unit tests |

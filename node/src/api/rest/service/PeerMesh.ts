@@ -449,7 +449,7 @@ class PeerMesh {
         }
 
         // The block's batch carries its published marker; the cursor's state hash is checked before it is written
-        await applyInboundBlock(envelope.block, height, envelope.cursor.stateHash);
+        await applyInboundBlock(envelope);
 
         return envelope.cursor;
     }

@@ -15,7 +15,6 @@
  */
 
 import type { Block } from 'streembit-bc-types';
-import { applyInboundBlock } from '../engine/engine-service';
 import { logger } from '../../common/util/logger';
 import { getBlocksCount } from '../../storage';
 import { publishBlock as publishBlockToTransport, startBlockConsumer, stopBlockConsumer } from '../../net/http/HttpBlockTransport';
@@ -41,13 +40,7 @@ export async function publishBlock(block: Block, blockCount: number): Promise<vo
 export async function startConsumer(): Promise<void> {
     const localCount = await getBlocksCount();
 
-    // Handler for incoming blocks; the block's batch carries its published marker
-    const handler = async (block: Block, blockCount: number, _producerId: string) => {
-        await applyInboundBlock(block, blockCount);
-        logger.debug('[Synchronizer] Applied inbound block', { blockCount });
-    };
-
-    await startBlockConsumer(localCount, handler);
+    await startBlockConsumer(localCount);
     logger.info('[Synchronizer] Consumer started');
 }
 

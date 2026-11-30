@@ -34,7 +34,7 @@ interface IRegistryProvider {
     getDeposits(): Promise<DepositRegistry[] | null>;
 }
 
-const VALID_ROLES = new Set(['validator', 'creator', 'public']);
+const VALID_ROLES = new Set(['validator', 'creator']);
 
 const ACTIVE_VALIDATOR_STATUS = 'ACTIVE';
 

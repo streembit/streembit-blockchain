@@ -1,4 +1,4 @@
-import type { Engine, EngineHalt } from './Engine';
+import type { Engine, EngineHalt, InboundBlockEnvelope } from './Engine';
 
 let activeEngine: Engine | null = null;
 
@@ -18,8 +18,8 @@ export function engineHalt(): EngineHalt | null {
     return activeEngine ? activeEngine.halted() : null;
 }
 
-/** Apply a block a peer sent; expectedStateHash is the creator's hash over the block's state writes, when the envelope carries it */
-export async function applyInboundBlock(blockPayload: unknown, advertisedBlockCount?: number, expectedStateHash?: string): Promise<void> {
+/** Apply what a peer sent: the envelope goes to this node's engine, which handles it by the node's role */
+export async function applyInboundBlock(envelope: InboundBlockEnvelope): Promise<void> {
     const engine: Engine = getActiveEngine();
-    await engine.ApplyInboundBlock(blockPayload, advertisedBlockCount, expectedStateHash);
+    await engine.ApplyInboundBlock(envelope);
 }

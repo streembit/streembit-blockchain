@@ -307,7 +307,7 @@ describe('HttpBlockTransport - a validator reports its Accountable Node unreacha
 
     it('reports the Accountable Node unreachable once after three missed polls, with the status carrying since when', async () => {
         // The first poll runs at start: miss 1; nothing is logged above debug for one or two misses
-        await startBlockConsumer(0, async () => undefined);
+        await startBlockConsumer(0);
         mock.timers.tick(SYNC_POLL_INTERVAL_MS);
         await sleep(50);
         expect(transportLines(errorMock)).toEqual([]);

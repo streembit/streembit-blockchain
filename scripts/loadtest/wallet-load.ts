@@ -24,7 +24,7 @@
 //   - agreement is height and tip hash from every node's status route, plus the last included transaction
 //     found in the same block on every node (GET /api/v1/transactions/:txid)
 //   - the pool size is not observable; the evidence is that every transfer resolved and the creator log
-//     has no "[InstantEngine] set" line after the last response (a debug line; absent at info level)
+//     has no "[EngineActiveCreator] set" line after the last response (a debug line; absent at info level)
 //   - sampled_height per transfer is the creator height sampled once per second for the whole phase, approximate;
 //     block is the transaction's own block, resolved after the phase through GET /api/v1/transactions/:txid
 //     (twenty requests at a time); the sampler is the only extra request the script puts on the creator during the load
@@ -552,7 +552,7 @@ async function runChecks(label: string, rows: Row[], wallets: Wallet[], pool: st
     const setFailed = lines.filter(l => l.msg.includes('[TransactionBatcher] Set') && l.msg.includes('failed'));
     checks.push({ name: 'no batcher failure', pass: setFailed.length === 0, evidence: setFailed.length ? setFailed.slice(0, 3).map(l => l.msg).join('; ') : 'no [TransactionBatcher] Set ... failed line' });
     const lastResponse = rows.reduce((m, r) => Math.max(m, r.submitTime + r.latencyMs), 0);
-    const setLines = lines.filter(l => l.msg.startsWith('[InstantEngine] set '));
+    const setLines = lines.filter(l => l.msg.startsWith('[EngineActiveCreator] set '));
     const setsAfter = setLines.filter(l => l.time > lastResponse + 3000);
     checks.push({ name: 'pool drained', pass: setsAfter.length === 0 && lost === 0, evidence: setsAfter.length ? `${setsAfter.length} sets pulled after the last response` : setLines.length ? 'every transfer resolved; no set pulled after the last response' : 'every transfer resolved; set lines are not logged at this log level' });
 
@@ -657,7 +657,7 @@ function blockTimes(windowFrom: number, windowTo: number): { median: number; p95
     const durations: number[] = [];
     let pulledAt: number | null = null;
     for (const l of lines) {
-        if (typeof l.msg === 'string' && l.msg.startsWith('[InstantEngine] set ')) pulledAt = l.time;
+        if (typeof l.msg === 'string' && l.msg.startsWith('[EngineActiveCreator] set ')) pulledAt = l.time;
         else if (l.msg === '[Synchronizer] Block marked as published' && pulledAt !== null) { durations.push(l.time - pulledAt); pulledAt = null; }
     }
     durations.sort((a, b) => a - b);

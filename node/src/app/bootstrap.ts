@@ -23,10 +23,11 @@ import { logger, initLogger } from "../common/util/logger";
 import { makeStorage } from "../storage/factory";
 import { configureStorage } from "../storage/index";
 import { Engine } from "../consensus/engine/Engine";
-import { InstantEngine } from '../consensus/engine/InstantEngine';
+import { EngineActiveCreator } from '../consensus/engine/EngineActiveCreator';
+import { EngineValidator } from '../consensus/engine/EngineValidator';
 import { registerEngine } from '../consensus/engine/engine-service';
 import { initTransactionPool } from "../mempool/TransactionPool";
-import { initTransactionBatcher, getTransactionBatcher } from "../mempool/TransactionBatcher";
+import { initTransactionBatcher } from "../mempool/TransactionBatcher";
 import { initializeContractServiceHandlers } from "../core/contract/ContractEngine";
 import { startExternalServer } from "../api/rest/index";
 import { getPeerMesh } from "../api/rest/service/PeerMesh";
@@ -213,16 +214,14 @@ export async function startNodeRuntime(): Promise<void> {
 
         const mode = process.env.CONSENSUS_MODE;
 
-        let engine: Engine = new InstantEngine();
+        // The engine by the node's role: the creator builds the blocks from sets, the validator replays the blocks it receives
+        const engine: Engine = isCreator ? new EngineActiveCreator() : new EngineValidator();
 
         registerEngine(engine);
         await engine.create();
         logger.info(`Consensus engine started in mode: ${mode}`);
 
-        // The creator's engine consumes the sets the batcher cuts, one at a time in cut order
         if (isCreator) {
-            getTransactionBatcher().registerSetConsumer((set) => engine.HandleSet(set));
-            logger.info('[bootstrap] Engine registered as the transaction set consumer');
             // start the publisher at the Synchroniser
             Synchronizer.startPublisher();
         }

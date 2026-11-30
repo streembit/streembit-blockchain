@@ -1,20 +1,12 @@
 import { EventEmitter } from 'events';
-import type { Block } from 'streembit-bc-types';
-import { computeBlockHash, createBlockIndex, deserializeBlock, validateBlock } from '../../core/block/Block';
-import { computeTxId } from 'streembit-bc-sdk';
+import type { Block, BlockEnvelope } from 'streembit-bc-types';
+import { createBlockIndex } from '../../core/block/Block';
 import { logger } from '../../common/util/logger';
-import { batch, get, getBlock, getBlocksCount, getTipHash, newBlockView, runPass } from '../../storage/index';
+import { batch } from '../../storage/index';
 import type { StateView, StateLogEntry } from '../../storage/index';
-import { NSkey } from 'streembit-bc-types';
 import eventBus, { EVENTS } from 'streembit-bc-events';
-import { AppError, ErrorCode } from '../../common/errors';
-import { encodeDeterministicJSON } from 'streembit-bc-sdk';
-import { isEligibleAttester, attesterFeeAddress } from '../validators/ValidatorService';
-import { isEligibleCreator } from '../../common/services/registry';
 import { StateBuilder, type BlockFee } from './StateBuilder';
-import { checkAndApply, BlockRejectedError } from './BlockPass';
-import { verifySignatures } from '../../common/services/verifypool';
-import type { TransactionSet } from '../../mempool/TransactionBatcher';
+import { BlockRejectedError } from './BlockPass';
 
 
 /** The halt of a receiving node: the creator's block at height did not apply, twice, for reason; operator action required */
@@ -23,11 +15,19 @@ export interface EngineHalt {
     reason: string;
 }
 
-export abstract class Engine extends EventEmitter {
+/**
+ * What an engine receives from a peer: the block envelope. The parts only the machines of the Accountable Node
+ * exchange are added here, not in the shared types.
+ */
+export interface InboundBlockEnvelope extends BlockEnvelope {
+}
 
-    // A receiving node's deterministic rejections of the creator's block at one height, and its halt
-    private rejection: { height: number; count: number } | null = null;
-    private halt: EngineHalt | null = null;
+/**
+ * The base of the engines: the per-block records and the one store write, which every node that writes a block
+ * does alike. What a node does before the write is its engine: EngineActiveCreator builds the block from a set,
+ * EngineValidator replays the block it received.
+ */
+export abstract class Engine extends EventEmitter {
 
     /**
     * Abstract create method - must be implemented by all engines
@@ -35,189 +35,12 @@ export abstract class Engine extends EventEmitter {
     */
     public abstract create(): Promise<void>;
 
+    /** Apply what a peer sent; the envelope passed the transport's checks (hash, duplicate, conflict, gap) */
+    public abstract ApplyInboundBlock(envelope: InboundBlockEnvelope): Promise<void>;
 
-    /**
-     * Apply an inbound block from a peer
-     * Validates block structure, verifies block count sequence, and applies to chain. The transactions are
-     * checked (signatures included) and applied by the pass in SubmitBlock: one failing transaction rejects
-     * the block.
-     *
-     * @param blockPayload - The block data received from peer
-     * @param advertisedBlockCount - The block count advertised by peer
-     * @returns Status and hash of applied block
-     */
-    public async ApplyInboundBlock(blockPayload: unknown, advertisedBlockCount?: number, expectedStateHash?: string): Promise<void> {
-
-        logger.debug('ApplyInboundBlock() block received', { advertisedBlockCount });
-
-        if (this.halt) {
-            throw new AppError(ErrorCode.ERR_CONSENSUS_INVALID_BLOCK, `halted at block ${this.halt.height}: ${this.halt.reason}; operator action required`, { halt: this.halt });
-        }
-
-        if (!blockPayload || typeof blockPayload !== 'object') {
-            throw new AppError(ErrorCode.ERR_CONSENSUS_INVALID_BLOCK, 'Block payload must be an object', { blockPayload: typeof blockPayload });
-        }
-
-        if (typeof advertisedBlockCount !== 'number' || advertisedBlockCount <= 0) {
-            throw new AppError(ErrorCode.ERR_CONSENSUS_INVALID_BLOCK, 'Invalid block count', { advertisedBlockCount });
-        }
-
-        let block: Block;
-        try {
-            const encoded = encodeDeterministicJSON(blockPayload as Record<string, unknown>);
-            block = deserializeBlock(encoded);
-        } catch (error) {
-            throw new AppError(ErrorCode.ERR_CONSENSUS_INVALID_BLOCK, 'Invalid block payload', { error: (error as Error).message });
-        }
-
-        const validation = validateBlock(block);
-        if (!validation.valid) {
-            throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, 'Block validation failed', { errors: validation.errors });
-        }
-
-        // The block must follow this node's tip, its creator must be an ACTIVE Accountable Node signing with a
-        // registered key (the bootstrap policy's Accountable Node while the bootstrap is open), and its attester
-        // must be an ACTIVE validator or a bootstrap policy validator
-        const localTip = await getTipHash();
-        if (block.header.parentHash !== localTip) {
-            throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, 'Block parentHash does not match the local tip', { parentHash: block.header.parentHash, localTip });
-        }
-        // validateBlock verified the creator signature under the key the header carries; here that key is bound to the state
-        const creator = block.header.creatorApproval;
-        if (!creator.signature) {
-            throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, 'Block carries no creator signature', { creatorId: creator.creatorId });
-        }
-        if (!(await isEligibleCreator(creator.creatorId, creator.creatorPubKey))) {
-            throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, 'Block creator is not an ACTIVE Accountable Node signing with a registered key, nor the bootstrap policy Accountable Node', { creatorId: creator.creatorId });
-        }
-        const attestation = block.header.attestation;
-        if (!(await isEligibleAttester(attestation.validatorId, attestation.attestorPubKey))) {
-            throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, 'Block attester is not an ACTIVE validator or a bootstrap policy validator', { validatorId: attestation.validatorId });
-        }
-
-        // Block timestamp must not predate the genesis timestamp in chain state
-        const genesisTimestampRaw = await get(NSkey.genesisTimestamp());
-        if (genesisTimestampRaw) {
-            const genesisTimestamp = parseInt(Buffer.from(genesisTimestampRaw).toString(), 10);
-            if (block.header.timestamp < genesisTimestamp) {
-                throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, 'Block timestamp predates the genesis timestamp', { timestamp: block.header.timestamp, genesisTimestamp });
-            }
-        }
-
-        const localCount = await getBlocksCount();
-        if (advertisedBlockCount !== localCount + 1) {
-            throw new AppError(ErrorCode.ERR_CONSENSUS_BLOCK_COUNT_MISMATCH, 'Block count mismatch', {
-                expectedNext: localCount + 1,
-                provided: advertisedBlockCount
-            });
-        }
-
-        const hash = computeBlockHash(block);
-        const existing = await getBlock(hash);
-        if (existing) {
-            throw new Error(`Block ${hash} already exists`);
-        }
-
-        try {
-            // The signature checks on the worker threads, then the pass with the signatures verified
-            const checks = await verifySignatures(block.transactions);
-            const failed = checks.findIndex(check => !check.valid);
-            if (failed !== -1) {
-                throw new AppError(ErrorCode.ERR_INVALID_SIGNATURE, `transaction ${failed} of block ${advertisedBlockCount}: ${checks[failed].error ?? 'Signature validation failed'}`, { index: failed });
-            }
-            // Every block the creator builds carries the hash of its state writes; one without it comes from a
-            // bug or an old node and is never applied unchecked
-            if (expectedStateHash === undefined) {
-                throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, `block ${advertisedBlockCount} ${hash} carries no state hash`, { height: advertisedBlockCount });
-            }
-            await this.SubmitBlock(block, { signaturesVerified: true, stateHash: expectedStateHash });
-            this.rejection = null;
-        } catch (error) {
-            // The alarm of a receiving node: the creator's block does not apply on this node's state
-            const message = error instanceof Error ? error.message : String(error);
-            logger.error(`[Engine] block ${advertisedBlockCount} ${hash} rejected: ${message}`);
-            if (error instanceof BlockRejectedError) {
-                this.recordRejection(advertisedBlockCount, message);
-            }
-            throw error;
-        }
-    }
-
-    /**
-     * A deterministic rejection of the creator's block: the first at a height may be a passing fault (a contract
-     * service answering late), the second is the same verdict on the same state. Then this node halts: it
-     * applies no further block, refuses sets, reports the halt on its status route and in its /p2p/latest
-     * reply, keeps serving reads, and waits for an operator, who takes it out, wipes its store and restarts it
-     * on the same software so the catch-up rebuilds it from block 1. Nothing is wiped by the node itself: the
-     * store is the evidence of what diverged.
-     */
-    private recordRejection(height: number, reason: string): void {
-        if (!this.rejection || this.rejection.height !== height) {
-            this.rejection = { height, count: 1 };
-            return;
-        }
-        this.rejection.count += 1;
-        if (this.rejection.count >= 2 && !this.halt) {
-            this.halt = { height, reason };
-            logger.error(`[Engine] halted at block ${height}: the creator's block was rejected twice: ${reason}; operator action required: take this node out, wipe its store and restart it on the same software`);
-        }
-    }
-
-    /** The halt of this node, null while it applies blocks */
+    /** The halt of this node, null while it applies blocks; only a receiving engine halts */
     public halted(): EngineHalt | null {
-        return this.halt;
-    }
-
-    /**
-     * Apply a block this node received and commit it: the pass over its transactions on a state view, the
-     * per-block records, then the view's batch as the one write.
-     */
-    public async SubmitBlock(block: Block, options: { txIds?: string[]; signaturesVerified?: boolean; stateHash?: string } = {}): Promise<void> {
-
-        const { signaturesVerified = false, stateHash: expectedStateHash } = options;
-
-        // The transaction ids, in block order: the creator passes the set's, a receiver computes them once here
-        const txIds = options.txIds ?? block.transactions.map(tx => computeTxId(tx));
-
-        // Compute block hash
-        const blockHash = computeBlockHash(block);
-
-        const view = newBlockView();
-        const newBlockCount = await runPass(view, async () => {
-            const newCount = (await getBlocksCount()) + 1;
-
-            if (block.transactions.length === 0) {
-                throw new AppError(ErrorCode.ERR_CONSENSUS_INVALID_BLOCK, 'A block must hold at least one transaction');
-            }
-
-            // The fees of every transaction of the block go to the attester named in the header; every node derives
-            // it from the header, so the states agree
-            const feeTo = await attesterFeeAddress(block.header.attestation);
-
-            const creatorId = block.header.creatorApproval.creatorId;
-            const result = await checkAndApply(view, block.transactions, txIds, creatorId, { allOrNothing: true, signaturesVerified, label: `block ${newCount}` });
-
-            await this.finishBlock(view, block, blockHash, txIds, result.txLogs, result.fees, newCount, feeTo, expectedStateHash);
-            return newCount;
-        });
-
-        await this.persist(view, block, blockHash, txIds, newBlockCount);
-    }
-
-    /**
-     * Commit a block the creator built from a pass that already ran on the view (the set's included
-     * transactions, in order): the per-block records go into the same view, then its batch is written, and
-     * the block is published.
-     */
-    public async CommitBlock(block: Block, view: StateView, txIds: string[], txLogs: StateLogEntry[][], fees: BlockFee[]): Promise<void> {
-        const blockHash = computeBlockHash(block);
-        const newBlockCount = await runPass(view, async () => {
-            const newCount = (await getBlocksCount()) + 1;
-            const feeTo = await attesterFeeAddress(block.header.attestation);
-            await this.finishBlock(view, block, blockHash, txIds, txLogs, fees, newCount, feeTo);
-            return newCount;
-        });
-        await this.persist(view, block, blockHash, txIds, newBlockCount);
+        return null;
     }
 
     /**
@@ -225,7 +48,7 @@ export abstract class Engine extends EventEmitter {
      * far (compared with the creator's when the block was received), the transaction index, the block data,
      * index and chain meta, and the state diff, all into the view.
      */
-    private async finishBlock(view: StateView, block: Block, blockHash: string, txIds: string[], txLogs: StateLogEntry[][], fees: BlockFee[], newCount: number, feeTo: string, expectedStateHash?: string): Promise<void> {
+    protected async finishBlock(view: StateView, block: Block, blockHash: string, txIds: string[], txLogs: StateLogEntry[][], fees: BlockFee[], newCount: number, feeTo: string, expectedStateHash?: string): Promise<void> {
         await StateBuilder.creditFees(feeTo);
 
         // The state writes of the block are complete here: the hash every node computes alike
@@ -249,25 +72,14 @@ export abstract class Engine extends EventEmitter {
         await view.applyOps([await StateBuilder.addStateDiff(newCount, blockHash, block, txLogs, txIds, fees, feeTo)]);
     }
 
-    /** The commit: the view's batch is the one write, then publish and announce; a committed block is final */
-    private async persist(view: StateView, block: Block, blockHash: string, txIds: string[], newCount: number): Promise<void> {
+    /** The commit: the view's batch is the one write, then the block is announced; a committed block is final */
+    protected async persist(view: StateView, block: Block, blockHash: string, txIds: string[], newCount: number): Promise<void> {
         await batch(view.toBatchOps());
 
         logger.debug('[Engine] block persisted', { hash: blockHash });
 
         // Notify other systems about finalized block so they can update state/mempool
         eventBus.emit(EVENTS.BLOCK_FINALIZED, block, newCount, blockHash, txIds);
-    }
-
-    /**
-     * Consume one set from the batcher. The batcher delivers one set at a time, in cut order, and waits for the
-     * set's "released" signal, so block creation is serialized. The engine mode implements the set flow
-     * (InstantEngine.HandleSet); the set is released once its block is committed and queued for sending to
-     * the peers, or once the set has failed. The creator never waits for the peers.
-     */
-    public async HandleSet(set: TransactionSet): Promise<void> {
-        set.release();
-        throw new AppError(ErrorCode.ERR_NOT_IMPLEMENTED, `HandleSet is not implemented by this engine`, { setNumber: set.setNumber });
     }
 
 }
