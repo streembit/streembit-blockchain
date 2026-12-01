@@ -194,7 +194,7 @@ export class EngineValidator extends Engine {
             return newCount;
         });
 
-        await this.persist(view, block, blockHash, txIds, newBlockCount);
+        await this.persist(view.toBatchOps(), block, blockHash, txIds, newBlockCount);
     }
 
 }

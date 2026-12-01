@@ -13,6 +13,7 @@ import type { StateView, StateLogEntry } from '../../storage';
 import { attestSet, recordDisagreement, attesterFeeAddress } from '../validators/ValidatorService';
 import { checkAndApply } from './BlockPass';
 import type { PassResult } from './BlockPass';
+import { StateBuilder } from './StateBuilder';
 import type { BlockFee } from './StateBuilder';
 import { getTransactionBatcher } from '../../mempool/TransactionBatcher';
 import type { TransactionSet } from '../../mempool/TransactionBatcher';
@@ -44,7 +45,7 @@ export class EngineActiveCreator extends Engine {
 
     /**
      * Commit a block built from a pass that already ran on the view (the set's included transactions, in
-     * order): the per-block records go into the same view, then its batch is written.
+     * order): the per-block records go into the same view, then its batch is written with the block's batch entry.
      */
     private async CommitBlock(block: Block, view: StateView, txIds: string[], txLogs: StateLogEntry[][], fees: BlockFee[]): Promise<void> {
         const blockHash = computeBlockHash(block);
@@ -54,7 +55,12 @@ export class EngineActiveCreator extends Engine {
             await this.finishBlock(view, block, blockHash, txIds, txLogs, fees, newCount, feeTo);
             return newCount;
         });
-        await this.persist(view, block, blockHash, txIds, newBlockCount);
+
+        // The batch entry of the block, for the standby machines of the Accountable Node: built from the complete
+        // batch and stored under batch/<height> in the same write, so the block and its entry exist together
+        const ops = view.toBatchOps();
+        const entry = StateBuilder.blockBatchEntry(newBlockCount, blockHash, block.header.parentHash, ops);
+        await this.persist([...ops, StateBuilder.addBlockBatch(entry)], block, blockHash, txIds, newBlockCount);
     }
 
     /**

@@ -16,7 +16,8 @@
 import type { Block, BlockTransport } from 'streembit-bc-types';
 import { logger } from '../../common/util/logger';
 import { getCurrentNodeIdentity } from '../../common/services/registry';
-import { getPeerMesh } from '../../api/rest/service/PeerMesh';
+import { getPeerMesh, CLUSTER_ROLE } from '../../api/rest/service/PeerMesh';
+import { IsStandby } from '../../common/services/config';
 import { engineHalt } from '../../consensus/engine/engine-service';
 import { getBlocksCount } from '../../storage';
 
@@ -127,9 +128,10 @@ export class HttpBlockTransport implements BlockTransport {
         this.syncing = true;
 
         try {
-            // Only Accountable Nodes define the tip; validators are mirrors and are never a sync source
+            // Only Accountable Nodes define the tip; validators are mirrors and are never a sync source. A standby
+            // machine of the Accountable Node catches up from the other machines of its cluster
             const mesh = getPeerMesh();
-            const peerIds = mesh.listPeersByRole('creator');
+            const peerIds = mesh.listPeersByRole(IsStandby() ? CLUSTER_ROLE : 'creator');
             if (peerIds.length === 0) {
                 return;
             }

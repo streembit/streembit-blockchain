@@ -17,7 +17,7 @@ import {
     Network, ChainId, DataDir, RestConfig,
     ConfigResolution, initConfig, LogMaxFileSize, LogMaxFileCount,
     type ConfigInitParams, type NetworkName,
-    IsValidatorIdentity, IsCreatorIdentity
+    IsValidatorIdentity, IsActiveCreator, IsStandby
 } from "../common/services/config";
 import { logger, initLogger } from "../common/util/logger";
 import { makeStorage } from "../storage/factory";
@@ -25,6 +25,7 @@ import { configureStorage } from "../storage/index";
 import { Engine } from "../consensus/engine/Engine";
 import { EngineActiveCreator } from '../consensus/engine/EngineActiveCreator';
 import { EngineValidator } from '../consensus/engine/EngineValidator';
+import { EngineStandbyCreator } from '../consensus/engine/EngineStandbyCreator';
 import { registerEngine } from '../consensus/engine/engine-service';
 import { initTransactionPool } from "../mempool/TransactionPool";
 import { initTransactionBatcher } from "../mempool/TransactionBatcher";
@@ -43,7 +44,7 @@ import { startLookupClient } from "../accountable_node/LookupClient";
 
 void startMintScheduler;
 
-const ALLOWED_FLAGS = new Set(["--config", "--data-dir", "--network", "--rest-host", "--cli"]);
+const ALLOWED_FLAGS = new Set(["--config", "--data-dir", "--network", "--rest-host", "--cli", "--standby"]);
 
 // for TypeScript compiler
 
@@ -70,6 +71,12 @@ function parseCliArgs(): ConfigInitParams {
 
         // Skip --cli flag (used for CLI mode detection)
         if (flag === "--cli") {
+            continue;
+        }
+
+        // --standby takes no value: this machine of the Accountable Node starts as a standby machine
+        if (flag === "--standby") {
+            params.standby = true;
             continue;
         }
 
@@ -169,8 +176,10 @@ export async function startNodeRuntime(): Promise<void> {
         const identity = await getCurrentNodeIdentity();
         logger.info("[bootstrap] current node identity resolved", { nodeId: identity.nodeId, role: identity.role });
 
-        const isCreator: boolean = IsCreatorIdentity();
-        logger.info(`[bootstrap] isCreator=${isCreator}`);
+        // The machine that produces blocks: the creator role, and not a standby machine of the Accountable Node's cluster
+        const isCreator: boolean = IsActiveCreator();
+        const isStandby: boolean = IsStandby();
+        logger.info(`[bootstrap] isCreator=${isCreator} isStandby=${isStandby}`);
 
         // The signature checks of intake, set checks and inbound blocks run on worker threads
         initVerifyPool();
@@ -214,8 +223,9 @@ export async function startNodeRuntime(): Promise<void> {
 
         const mode = process.env.CONSENSUS_MODE;
 
-        // The engine by the node's role: the creator builds the blocks from sets, the validator replays the blocks it receives
-        const engine: Engine = isCreator ? new EngineActiveCreator() : new EngineValidator();
+        // The engine by the node's role: the active creator builds the blocks from sets, a standby machine writes the
+        // batch entries the active machine ships, the validator replays the blocks it receives
+        const engine: Engine = isCreator ? new EngineActiveCreator() : isStandby ? new EngineStandbyCreator() : new EngineValidator();
 
         registerEngine(engine);
         await engine.create();

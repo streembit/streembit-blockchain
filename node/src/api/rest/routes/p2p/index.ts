@@ -9,11 +9,14 @@ import type { PublishRequestContext } from './publish';
 import { handleSet } from './set';
 import type { SetRequestContext } from './set';
 import { handleGetStateDiffs } from './statediffs';
-import { Sets } from '../../../../common/services/config';
+import { Sets, ClusterMachines } from '../../../../common/services/config';
 import { DEFAULT_MAX_TX_SIZE } from '../../../../mempool/TransactionPool';
 
 // Headroom over the transactions of a set or a block for the envelope: the header, the ids, the state diff
 const SET_BODY_HEADROOM = 1024 * 1024;
+// An envelope with its batch entry, against the bytes of the block's transactions: once in the block, and as hex
+// (two characters per byte) in the entry's copy of the block and of a deployed contract's code
+const BATCH_ENVELOPE_FACTOR = 6;
 
 export function registerP2PRoutes(fastify: FastifyInstance): void {
     // Block production and set requests originate from creators only;
@@ -26,6 +29,13 @@ export function registerP2PRoutes(fastify: FastifyInstance): void {
     // set size takes effect on these routes at the next start). A larger body is refused with HTTP 413, which
     // the creator counts as a failed attempt.
     const setBodyLimit = Sets().setSize * DEFAULT_MAX_TX_SIZE + SET_BODY_HEADROOM;
+
+    // A machine of the Accountable Node's cluster receives the envelope with the block's batch entry. The entry
+    // lists every value of the batch as hex: the block again, the code of a deployment, the indexes and the
+    // state diff, so the envelope is several times the block's transactions.
+    const publishBodyLimit = ClusterMachines().length > 0
+        ? Sets().setSize * DEFAULT_MAX_TX_SIZE * BATCH_ENVELOPE_FACTOR + SET_BODY_HEADROOM
+        : setBodyLimit;
 
     fastify.post('/p2p/latest', {
         preHandler: peerAuth
@@ -41,7 +51,7 @@ export function registerP2PRoutes(fastify: FastifyInstance): void {
 
     fastify.post<PublishRequestContext>('/p2p/stream/publish', {
         preHandler: creatorAuth,
-        bodyLimit: setBodyLimit
+        bodyLimit: publishBodyLimit
     }, handlePublish);
 
     fastify.post<SetRequestContext>('/p2p/set', {

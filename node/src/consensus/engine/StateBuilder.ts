@@ -9,13 +9,22 @@
 import { Block, NSkey, BatchOp, TxType } from 'streembit-bc-types';
 import type { Transaction, MintTx, StateDiff, StateDiffAccount, StateDiffRole, StateDiffCell } from 'streembit-bc-types';
 import { AssetId } from 'streembit-bc-types';
-import { encodeDeterministicJSON, sha256, bytesToHex } from 'streembit-bc-sdk';
+import { encodeDeterministicJSON, sha256, bytesToHex, hexToBytes } from 'streembit-bc-sdk';
+import type { BlockBatchEntry } from './Engine';
 import { getBalance } from '../../core/account/Account';
 import { dec } from '../../common/services/decimal';
 import { serializeBlock } from '../../core/block/Block';
 import { get, requireView } from '../../storage';
 import type { StateLogEntry } from '../../storage';
 import { encodeDeterministic, decodeDeterministic } from 'streembit-bc-sdk';
+
+// The log of the replication to the standby machines of the Accountable Node: batch/<height> holds the batch entry
+// of that block. TEMPORARY: a local key for the prototype; before the pull request it moves to streembit-bc-types
+// as NS.BLOCK_BATCH and NSkey.blockBatch(height), where all storage keys live.
+export const BLOCK_BATCH_PREFIX = 'batch/';
+export function blockBatchKey(height: number): string {
+    return `${BLOCK_BATCH_PREFIX}${height}`;
+}
 
 // Account keys are acct/<address>/balance/<asset> and acct/<address>/sequence
 const ACCOUNT_KEY_PREFIX = NSkey.accountMeta('').replace(/\/meta$/, '');
@@ -263,6 +272,36 @@ export class StateBuilder {
     public static stateHashOf(ops: BatchOp[]): string {
         const writes = ops.map(op => [op.key, op.type === 'put' && op.value ? bytesToHex(op.value) : null]);
         return bytesToHex(sha256(encodeDeterministicJSON({ writes })));
+    }
+
+    /**
+     * The batch entry of a block: every key and value of the block's batch in the order written, a value as hex,
+     * a deleted key with no value. The entry does not contain itself: it is built from the complete batch and
+     * then stored under batch/<height> in the same write.
+     */
+    public static blockBatchEntry(height: number, blockHash: string, parentHash: string, ops: BatchOp[]): BlockBatchEntry {
+        return {
+            height,
+            blockHash,
+            parentHash,
+            ops: ops.map(op => op.type === 'put' && op.value ? { key: op.key, value: bytesToHex(op.value) } : { key: op.key })
+        };
+    }
+
+    /** The store operation that keeps a batch entry under batch/<height> */
+    public static addBlockBatch(entry: BlockBatchEntry): BatchOp {
+        return {
+            type: 'put',
+            key: blockBatchKey(entry.height),
+            value: encodeDeterministicJSON(entry)
+        };
+    }
+
+    /** The batch of a block as its entry lists it: the store operations a standby machine writes */
+    public static blockBatchOps(entry: BlockBatchEntry): BatchOp[] {
+        return entry.ops.map(op => op.value !== undefined
+            ? { type: 'put' as const, key: op.key, value: hexToBytes(op.value) }
+            : { type: 'del' as const, key: op.key });
     }
 
     /**

@@ -1,5 +1,5 @@
 import { EventEmitter } from 'events';
-import type { Block, BlockEnvelope } from 'streembit-bc-types';
+import type { Block, BlockEnvelope, BatchOp } from 'streembit-bc-types';
 import { createBlockIndex } from '../../core/block/Block';
 import { logger } from '../../common/util/logger';
 import { batch } from '../../storage/index';
@@ -16,16 +16,30 @@ export interface EngineHalt {
 }
 
 /**
+ * The batch entry of a block, the unit of the replication to the standby machines of the Accountable Node: every
+ * key and value the block's batch wrote, in the order written, a value as hex, a deleted key with no value. It
+ * is stored under batch/<height> in the same write as the block.
+ */
+export interface BlockBatchEntry {
+    height: number;
+    blockHash: string;
+    parentHash: string;
+    ops: Array<{ key: string; value?: string }>;
+}
+
+/**
  * What an engine receives from a peer: the block envelope. The parts only the machines of the Accountable Node
- * exchange are added here, not in the shared types.
+ * exchange are added here, not in the shared types: the batch entry of the block, which the active machine
+ * sends to the standby machines.
  */
 export interface InboundBlockEnvelope extends BlockEnvelope {
+    batch?: BlockBatchEntry;
 }
 
 /**
  * The base of the engines: the per-block records and the one store write, which every node that writes a block
  * does alike. What a node does before the write is its engine: EngineActiveCreator builds the block from a set,
- * EngineValidator replays the block it received.
+ * EngineValidator replays the block it received, EngineStandbyCreator takes the batch the active machine wrote.
  */
 export abstract class Engine extends EventEmitter {
 
@@ -72,9 +86,9 @@ export abstract class Engine extends EventEmitter {
         await view.applyOps([await StateBuilder.addStateDiff(newCount, blockHash, block, txLogs, txIds, fees, feeTo)]);
     }
 
-    /** The commit: the view's batch is the one write, then the block is announced; a committed block is final */
-    protected async persist(view: StateView, block: Block, blockHash: string, txIds: string[], newCount: number): Promise<void> {
-        await batch(view.toBatchOps());
+    /** The commit: the block's batch is the one write, then the block is announced; a committed block is final */
+    protected async persist(ops: BatchOp[], block: Block, blockHash: string, txIds: string[], newCount: number): Promise<void> {
+        await batch(ops);
 
         logger.debug('[Engine] block persisted', { hash: blockHash });
 

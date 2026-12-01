@@ -109,6 +109,17 @@ export interface LookupConfig {
     resyncEvery?: number;
 }
 
+/**
+ * One machine of the Accountable Node's cluster: the machines that run the same node identity and key, one
+ * active and the others standby. The list is the same on every machine except for the self mark.
+ */
+export interface ClusterMachineConfig {
+    // Base URL of the machine's server, for example http://100.64.0.1:8080
+    url: string;
+    // true on the entry of this machine, on exactly one entry
+    self?: boolean;
+}
+
 export interface NodeConfig {
     version: number;
     network: NetworkName;
@@ -136,6 +147,8 @@ export interface NodeConfig {
     testScript?: TestScriptConfig,
     // Optional lookup worker connection; creator only
     lookup?: LookupConfig,
+    // Optional cluster of the Accountable Node's machines; creator only. Absent, the node is one machine, always active
+    cluster?: ClusterMachineConfig[],
     // Optional log level; takes precedence over the LOGLEVEL environment variable and is applied again on a config reload
     logLevel?: LogLevel,
     // Optional log file rotation: size of one file in pino-roll units (k, m, g; default 50m) and the number of rotated files kept (default 20); need a restart
@@ -155,7 +168,7 @@ const DEFAULT_LOG_MAX_FILE_COUNT = 20;
 // pino-roll size: a number with an optional k, m or g unit
 const LOG_MAX_FILE_SIZE_PATTERN = /^[0-9]+[kmg]?$/;
 // Top-level fields read once at start, by the logger and by the lookup client; a reload reports a change as restart required
-const RESTART_REQUIRED_FIELDS = ['logMaxFileSize', 'logMaxFileCount', 'lookup'] as const;
+const RESTART_REQUIRED_FIELDS = ['logMaxFileSize', 'logMaxFileCount', 'lookup', 'cluster'] as const;
 
 // Fields that define who the node is and which chain it is on; a reload that changes any of them is rejected
 const IMMUTABLE_FIELDS = ['identity', 'network', 'chainId', 'dataDir', 'consensus', 'policyMode', 'policyFile'] as const;
@@ -181,6 +194,8 @@ export interface ConfigInitParams {
     network?: NetworkName;
     dataDir?: string;
     restHost?: string;
+    // --standby: this machine of the Accountable Node starts as a standby machine; needs a cluster section
+    standby?: boolean;
 }
 
 // Store CLI parameters passed during initialization
@@ -343,6 +358,47 @@ function validateSets(sets: SetsConfig | undefined): void {
  * The config names its policy file with policyMode and policyFile, both required. Local mode is for devnet only:
  * the nodes of a published network load the policy from the registry package.
  */
+/**
+ * The cluster section and the --standby argument. The machines of a cluster sign with the node's own key and are
+ * looked up under the node's own id, so that id must be in the peers list with the creator role.
+ */
+function validateCluster(config: NodeConfig): void {
+    const cluster = config.cluster;
+    if (cluster === undefined) {
+        if (cliParams.standby) {
+            throw new Error('Invalid start: --standby needs a cluster section in the config');
+        }
+        return;
+    }
+    if (config.identity.role !== 'creator') {
+        throw new Error(`Invalid config: the cluster section is for the creator role only; this node has role ${config.identity.role}`);
+    }
+    if (!Array.isArray(cluster) || cluster.length < 2) {
+        throw new Error('Invalid config: cluster must list at least two machines, this one included');
+    }
+    const urls = new Set<string>();
+    for (const machine of cluster) {
+        if (!machine || typeof machine.url !== 'string' || !isOrigin(machine.url)) {
+            throw new Error(`Invalid config: every cluster entry needs a url written as scheme://host[:port]; got ${JSON.stringify(machine)}`);
+        }
+        if (machine.self !== undefined && typeof machine.self !== 'boolean') {
+            throw new Error(`Invalid config: cluster entry ${machine.url} has a self value that is not true or false`);
+        }
+        if (urls.has(machine.url)) {
+            throw new Error(`Invalid config: cluster lists ${machine.url} more than once`);
+        }
+        urls.add(machine.url);
+    }
+    const selfCount = cluster.filter(machine => machine.self === true).length;
+    if (selfCount !== 1) {
+        throw new Error(`Invalid config: exactly one cluster entry must have "self": true, the entry of this machine; found ${selfCount}`);
+    }
+    const nodeId = config.identity.nodeId;
+    if (!(config.peers ?? []).some(peer => peer.nodeId === nodeId && (peer.roles ?? []).includes('creator'))) {
+        throw new Error(`Invalid config: with a cluster section the peers list must hold this node (${nodeId}) with the creator role; the machines of the cluster authenticate each other under it`);
+    }
+}
+
 function validatePolicySource(config: NodeConfig): void {
     if (config.policyMode !== 'local' && config.policyMode !== 'registry') {
         throw new Error(`Invalid config: policyMode "${String(config.policyMode)}" must be "local" or "registry"`);
@@ -517,6 +573,7 @@ function loadValidatedConfig(configPath: string, networkSource: ResolutionSource
 
     validateSets(base.sets);
     validatePolicySource(base);
+    validateCluster(base);
 
     if (base.logLevel !== undefined && !LOG_LEVELS.includes(base.logLevel)) {
         throw new Error(`Invalid config: logLevel "${String(base.logLevel)}" is not a valid log level; use one of ${LOG_LEVELS.join(', ')}, or remove the field to keep the LOGLEVEL environment variable`);
@@ -826,6 +883,25 @@ export function IsCreatorIdentity(): boolean {
 export function IsValidatorIdentity(): boolean {
     const identity = getConfigInstance().identity;
     return identity.role === 'validator';
+}
+
+/** The other machines of the Accountable Node's cluster (this machine's own entry left out); empty without a cluster section */
+export function ClusterMachines(): ClusterMachineConfig[] {
+    return (getConfigInstance().cluster ?? []).filter(machine => machine.self !== true);
+}
+
+/**
+ * true on a machine of the Accountable Node started with --standby: it produces nothing and applies the batch
+ * entries of the active machine. Fixed for the run of the process until the leader election decides it.
+ */
+export function IsStandby(): boolean {
+    getConfigInstance();
+    return cliParams.standby === true;
+}
+
+/** true on the machine of the Accountable Node that produces blocks: the creator role and not standby */
+export function IsActiveCreator(): boolean {
+    return IsCreatorIdentity() && !IsStandby();
 }
 
 /**

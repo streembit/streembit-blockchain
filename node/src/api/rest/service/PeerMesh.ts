@@ -10,6 +10,9 @@ import { createSignedRequestHeaders, verifySignedResponse } from '../auth/peer-a
 import { computeBlockHash } from '../../../core/block/Block';
 import { get, getBlock, getBlockIndex, getBlockIndexByCount, getBlocksCount, getTipHash } from '../../../storage';
 import { applyInboundBlock } from '../../../consensus/engine/engine-service';
+import type { BlockBatchEntry, InboundBlockEnvelope } from '../../../consensus/engine/Engine';
+import { blockBatchKey } from '../../../consensus/engine/StateBuilder';
+import { ClusterMachines } from '../../../common/services/config';
 import { AppError, ErrorCode } from '../../../common/errors';
 import fastq from 'fastq';
 import type { queueAsPromised } from 'fastq';
@@ -24,6 +27,13 @@ import type {
 
 function isMirrorOnly(roles: string[]): boolean {
     return roles.includes('mirror') && !roles.includes('creator') && !roles.includes('validator');
+}
+
+/** The role, in this table only, of another machine of this Accountable Node's cluster */
+export const CLUSTER_ROLE = 'cluster';
+
+function isClusterMachine(roles: string[]): boolean {
+    return roles.includes(CLUSTER_ROLE);
 }
 
 function countsSince(now: DeliveryCounts, then: DeliveryCounts): DeliveryCounts {
@@ -57,6 +67,8 @@ interface PeerState {
     baseUrl: string;
     publicKey: string;
     roles: string[];
+    // The node id the peer signs its replies under: its own, or this node's for a machine of this node's cluster
+    signerId: string;
     // One send at a time per peer, in height order; a slow or dead peer delays only its own queue
     queue: queueAsPromised<SendEntry, void>;
     // Totals since the peer table was built
@@ -121,11 +133,28 @@ class PeerMesh {
                 baseUrl: peer.baseUrl,
                 publicKey: peer.publicKey,
                 roles: peer.roles ?? [],
+                signerId: peer.nodeId,
                 queue: fastq.promise((entry: SendEntry) => this.sendQueued(peer.nodeId, state, entry), 1),
                 counts: { skipped: 0, failed: 0, rejected: 0 },
                 down: null
             };
             this.peers.set(peer.nodeId, state);
+        }
+
+        // The other machines of the Accountable Node's cluster: they run this node's identity, so each is in the
+        // table under its URL with the role cluster, and signs its replies under this node's own id
+        const selfKey = peers.find(peer => peer.nodeId === selfNodeId)?.publicKey ?? '';
+        for (const machine of ClusterMachines()) {
+            const state: PeerState = {
+                baseUrl: machine.url,
+                publicKey: selfKey,
+                roles: [CLUSTER_ROLE],
+                signerId: selfNodeId,
+                queue: fastq.promise((entry: SendEntry) => this.sendQueued(machine.url, state, entry), 1),
+                counts: { skipped: 0, failed: 0, rejected: 0 },
+                down: null
+            };
+            this.peers.set(machine.url, state);
         }
         logger.info(`[PeerMesh] Peer table initialized with ${this.peers.size} peer(s): ${Array.from(this.peers.keys()).join(', ')}`);
     }
@@ -184,7 +213,17 @@ class PeerMesh {
 
         const peers = Array.from(this.peers.entries());
         const mirrors = peers.filter(([, state]) => isMirrorOnly(state.roles));
-        const validators = peers.filter(([, state]) => !isMirrorOnly(state.roles));
+        const machines = peers.filter(([, state]) => isClusterMachine(state.roles));
+        const validators = peers.filter(([, state]) => !isMirrorOnly(state.roles) && !isClusterMachine(state.roles));
+
+        // The standby machines of this Accountable Node get the envelope with the block's batch entry
+        if (machines.length > 0) {
+            const batch = await this.readBatchEntry(blockCount);
+            const machineEntry = await this.signEntry(batch ? { ...envelope, batch } : envelope);
+            for (const [peerId, state] of machines) {
+                this.enqueue(peerId, state, machineEntry);
+            }
+        }
 
         if (validators.length > 0) {
             const entry = await this.signEntry(envelope);
@@ -260,7 +299,7 @@ class PeerMesh {
         await Promise.all(Array.from(this.peers.values()).map(state => state.queue.drained()));
     }
 
-    private async signEntry(envelope: BlockEnvelope): Promise<SendEntry> {
+    private async signEntry(envelope: InboundBlockEnvelope): Promise<SendEntry> {
         const canonicalBody = encodeDeterministicJSON(envelope, { asString: true });
         const headers = await createSignedRequestHeaders('POST', PUBLISH_PATH, canonicalBody);
         return { cursor: envelope.cursor, canonicalBody, headers, signedAt: Date.now() };
@@ -289,7 +328,8 @@ class PeerMesh {
                 return;
             }
             this.notDelivered(peerId, state, 'rejected', `block ${entry.cursor.height} rejected: ${result.reason}`);
-            if (this.rejectHandler) {
+            // The reject handler is the validator service's; a machine of this node's cluster is not a validator
+            if (this.rejectHandler && !isClusterMachine(state.roles)) {
                 this.rejectHandler(peerId, entry.cursor.height, result.reason ?? 'unknown', result.code);
             }
         } catch (error) {
@@ -338,6 +378,16 @@ class PeerMesh {
         return decodeDeterministicJSON<StateDiff>(raw);
     }
 
+    /** The block's batch entry as committed with it; null, with a warning, when the store has none. */
+    private async readBatchEntry(blockCount: number): Promise<BlockBatchEntry | null> {
+        const raw = await get(blockBatchKey(blockCount));
+        if (!raw) {
+            logger.warn(`[PeerMesh] No batch entry for block ${blockCount}; the standby machines receive the block alone and cannot apply it`);
+            return null;
+        }
+        return decodeDeterministicJSON<BlockBatchEntry>(raw);
+    }
+
     private async getParentHash(blockCount: number): Promise<string> {
         const previousIndex = await getBlockIndexByCount(blockCount - 1);
         return previousIndex?.hash ?? '';
@@ -375,7 +425,7 @@ class PeerMesh {
             return { status: 'nak', cursor, reason, code };
         }
 
-        await verifySignedResponse('POST', path, text, response.headers, peerId);
+        await verifySignedResponse('POST', path, text, response.headers, state.signerId);
 
         let parsed: any;
         try {
@@ -400,11 +450,11 @@ class PeerMesh {
      * Process a block pushed by a peer. Applications are serialized so that
      * concurrent pushes cannot interleave state mutations.
      */
-    public processInboundPublish(envelope: BlockEnvelope): Promise<BlockCursor> {
+    public processInboundPublish(envelope: InboundBlockEnvelope): Promise<BlockCursor> {
         return this.exclusive(() => this.applyInbound(envelope));
     }
 
-    private async applyInbound(envelope: BlockEnvelope): Promise<BlockCursor> {
+    private async applyInbound(envelope: InboundBlockEnvelope): Promise<BlockCursor> {
         await this.ensureIdentity();
 
         if (!envelope?.cursor || !envelope.block) {
@@ -481,7 +531,7 @@ class PeerMesh {
         }
 
         const text = await response.text();
-        await verifySignedResponse('POST', path, text, response.headers, peerId);
+        await verifySignedResponse('POST', path, text, response.headers, state.signerId);
 
         const parsed = JSON.parse(text) as BlockRangeResponse;
         return parsed;
@@ -517,7 +567,7 @@ class PeerMesh {
         }
 
         const text = await response.text();
-        await verifySignedResponse('POST', path, text, response.headers, peerId);
+        await verifySignedResponse('POST', path, text, response.headers, state.signerId);
 
         return JSON.parse(text) as LatestResponse;
     }
