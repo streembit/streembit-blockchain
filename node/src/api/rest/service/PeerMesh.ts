@@ -245,8 +245,8 @@ class PeerMesh {
      * Make sure a peer holds this node's tip before a set is sent to it. Nothing to do when the peer's last
      * acknowledged block is the tip, or when its queue has a block waiting or running (the tip is on its way).
      * Otherwise the tip block is signed and queued for that peer alone, through its ordinary send queue. A peer
-     * that is current but has not acknowledged anything yet (fresh start, or after a reload rebuilt the peer
-     * table) gets one redundant push, which it acknowledges as a duplicate.
+     * that is current but has not acknowledged anything yet (a fresh start) gets one redundant push, which it
+     * acknowledges as a duplicate.
      */
     public async pushTipIfBehind(peerId: string): Promise<void> {
         await this.ensureIdentity();

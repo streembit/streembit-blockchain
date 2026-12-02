@@ -17,17 +17,13 @@ import {
     Network, ChainId, DataDir, RestConfig,
     ConfigResolution, initConfig, LogMaxFileSize, LogMaxFileCount,
     type ConfigInitParams, type NetworkName,
-    IsValidatorIdentity
+    IsValidatorIdentity, IsCreatorIdentity
 } from "../common/services/config";
 import { initCluster, getNodeStatus, NodeStatus } from "../common/services/cluster";
 import { logger, initLogger } from "../common/util/logger";
 import { makeStorage } from "../storage/factory";
 import { configureStorage } from "../storage/index";
-import { Engine } from "../consensus/engine/Engine";
-import { EngineActiveCreator } from '../consensus/engine/EngineActiveCreator';
-import { EngineValidator } from '../consensus/engine/EngineValidator';
-import { EngineStandbyCreator } from '../consensus/engine/EngineStandbyCreator';
-import { registerEngine } from '../consensus/engine/EngineService';
+import { initEngineService } from '../consensus/engine/EngineService';
 import { initTransactionPool } from "../mempool/TransactionPool";
 import { initTransactionBatcher } from "../mempool/TransactionBatcher";
 import { initializeContractServiceHandlers } from "../core/contract/ContractEngine";
@@ -45,7 +41,7 @@ import { startLookupClient } from "../accountable_node/LookupClient";
 
 void startMintScheduler;
 
-const ALLOWED_FLAGS = new Set(["--config", "--data-dir", "--network", "--rest-host", "--cli"]);
+const ALLOWED_FLAGS = new Set(["--config", "--data-dir", "--network", "--rest-host"]);
 
 // for TypeScript compiler
 
@@ -68,11 +64,6 @@ function parseCliArgs(): ConfigInitParams {
         // Validate flag
         if (!ALLOWED_FLAGS.has(flag)) {
             throw new Error(`Unknown CLI flag: ${flag}`);
-        }
-
-        // Skip --cli flag (used for CLI mode detection)
-        if (flag === "--cli") {
-            continue;
         }
 
         // Extract value
@@ -194,9 +185,11 @@ export async function startNodeRuntime(): Promise<void> {
 
             // initialize the validator service
             await initValidatorSrvc();
+        }
 
-            // The mempool runs on the creator only: the pool is the queue, the batcher pulls sets from it for
-            // the engine, which registers as the batcher's set consumer below.
+        if (IsCreatorIdentity()) {
+            // The mempool runs on every machine of the Accountable Node: the pool is the queue, the batcher pulls
+            // sets from it for the engine service, which becomes the batcher's set consumer below.
             const transactionPool = initTransactionPool();
             logger.info(`[bootstrap] TransactionPool initialized with size limit: ${transactionPool.getStats().maxSize}`);
             initTransactionBatcher();
@@ -221,12 +214,8 @@ export async function startNodeRuntime(): Promise<void> {
 
         const mode = process.env.CONSENSUS_MODE;
 
-        // The engine by the node's role: the active creator builds the blocks from sets, a standby machine writes the
-        // batch entries the active machine ships, the validator replays the blocks it receives
-        const engine: Engine = isCreator ? new EngineActiveCreator() : isStandby ? new EngineStandbyCreator() : new EngineValidator();
-
-        registerEngine(engine);
-        await engine.create();
+        // The engine service creates the engines of this node and hands sets and inbound blocks to the right one
+        await initEngineService();
         logger.info(`Consensus engine started in mode: ${mode}`);
 
         if (isCreator) {

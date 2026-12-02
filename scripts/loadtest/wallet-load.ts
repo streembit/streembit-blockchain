@@ -17,7 +17,7 @@
 //      stopping at the first step whose 95th-percentile latency exceeds 1 s or that loses a transfer
 //
 // The three nodes are started here as child processes (node --import tsx index.ts --config ...) with
-// CLI=0 and LOG_DIR per node, so each child PID is the node itself and phase 2 can kill validator2.
+// LOG_DIR per node, so each child PID is the node itself and phase 2 can kill validator2.
 // --no-nodes uses nodes that are already running.
 //
 // Differences from the brief, agreed before writing:
@@ -118,8 +118,7 @@ const children = new Map<string, ChildProcess>();
 
 function startNode(def: NodeDef): ChildProcess {
     mkdirSync(def.logDir, { recursive: true });
-    // CLI=0 explicitly: .env carries CLI=1 and dotenv would fill it in; the console would then exit on the closed stdin
-    const env: NodeJS.ProcessEnv = { ...process.env, LOG_DIR: def.logDir, CLI: '0' };
+    const env: NodeJS.ProcessEnv = { ...process.env, LOG_DIR: def.logDir };
     const child = spawn(process.execPath, ['--import', 'tsx', 'index.ts', '--config', def.config], { env, stdio: 'ignore', windowsHide: true });
     children.set(def.name, child);
     child.on('exit', (code, signal) => log(`node ${def.name} exited code=${code} signal=${signal}`));

@@ -15,7 +15,7 @@ import { checkAndApply } from './BlockPass';
 import type { PassResult } from './BlockPass';
 import { StateBuilder } from './StateBuilder';
 import type { BlockFee } from './StateBuilder';
-import { getTransactionBatcher } from '../../mempool/TransactionBatcher';
+import { getNodeStatus, NodeStatus } from '../../common/services/cluster';
 import type { TransactionSet } from '../../mempool/TransactionBatcher';
 
 /**
@@ -30,12 +30,11 @@ export class EngineActiveCreator extends Engine {
     }
 
     /**
-     * The engine consumes the sets the batcher cuts, one at a time in cut order: the batcher waits for each
-     * set's "released" signal, so block creation is serialized. The batcher is initialized before the engine.
+     * The engine receives the sets the batcher cuts from the engine service, one at a time in cut order: the
+     * batcher waits for each set's "released" signal, so block creation is serialized.
      */
     public async create(): Promise<void> {
-        getTransactionBatcher().registerSetConsumer((set) => this.HandleSet(set));
-        logger.info('[EngineActiveCreator] Registered as the transaction set consumer');
+        logger.info('[EngineActiveCreator] Creator engine: builds the blocks from the sets while this machine is active');
     }
 
     /** The active machine of the Accountable Node builds the blocks; it accepts none from a peer */
@@ -66,9 +65,10 @@ export class EngineActiveCreator extends Engine {
     /**
      * Consume one set from the batcher. The set's transactions are answered one by one on TRANSACTION_RESPONSE
      * by txid: included, rejected with the reason, or "not included, retry". The set is released at the end,
-     * whatever happened; the batcher then cuts the next one.
+     * whatever happened; the batcher then cuts the next one. A set that arrives, or is still in work, when this
+     * machine is not the active one is not written: its transactions are answered "not included, retry".
      */
-    private async HandleSet(set: TransactionSet): Promise<void> {
+    public async HandleSet(set: TransactionSet): Promise<void> {
         const answered = new Set<string>();
         try {
             await this.processSet(set, answered);
@@ -77,7 +77,7 @@ export class EngineActiveCreator extends Engine {
             // A set refused because no validator is available is logged at debug: the validator manager logged
             // the transition once at error and reports a summary while it lasts; a set that failed otherwise is an error.
             const message = error instanceof Error ? error.message : String(error);
-            if (error instanceof AppError && error.code === ErrorCode.ERR_NO_VALIDATORS && error.context.noCandidate === true) {
+            if (error instanceof AppError && ((error.code === ErrorCode.ERR_NO_VALIDATORS && error.context.noCandidate === true) || error.context.notActive === true)) {
                 logger.debug(`[EngineActiveCreator] set ${set.setNumber} refused: ${message}`);
             } else {
                 logger.error(`[EngineActiveCreator] set ${set.setNumber} failed: ${message}`);
@@ -99,6 +99,9 @@ export class EngineActiveCreator extends Engine {
     private async processSet(set: TransactionSet, answered: Set<string>): Promise<void> {
         const { setNumber, transactions, txids } = set;
         logger.debug(`[EngineActiveCreator] set ${setNumber}: ${transactions.length} transaction(s)`);
+
+        // Only the active machine works on a set
+        this.requireActive();
 
         const identity = await getCurrentNodeIdentity();
         // On an empty chain the tip is the fixed parent of the first block
@@ -137,6 +140,10 @@ export class EngineActiveCreator extends Engine {
                 return;
             }
         }
+
+        // Asked again directly before the block is built and written: the status may have changed while the set
+        // was checked and attested
+        this.requireActive();
 
         try {
             const block = createApprovedBlock(pass.included, identity, parentHash, attestation);
@@ -185,6 +192,13 @@ export class EngineActiveCreator extends Engine {
         }
 
         return agreed;
+    }
+
+    /** Throws unless this machine is the active one at this moment; the set in work is then answered "not included, retry" */
+    private requireActive(): void {
+        if (getNodeStatus() !== NodeStatus.ACTIVE) {
+            throw new AppError(ErrorCode.ERR_NOT_INITIALIZED, 'The node is not accepting requests at the moment; send the request again', { notActive: true });
+        }
     }
 
     /** Answer one transaction's waiter once; the txid identifies the waiter */

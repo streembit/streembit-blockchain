@@ -4,7 +4,7 @@
 // failing consumer, pauses and resumes, reports its stats; the pool is the one queue and refuses at its limit.
 
 import { describe, it, expect, beforeAll, afterAll, afterEach } from '../../../helper';
-import { setupTests, cleanupTestEnvironment } from '../../../setup/testEnv';
+import { setupTests, initTestConfig, cleanupTestEnvironment } from '../../../setup/testEnv';
 import { setTimeout as sleep } from 'node:timers/promises';
 // Load the transaction module first, as the application does, so the creator module cycle resolves in the same order
 import '../../../../node/src/core/transaction/Transaction';
@@ -41,8 +41,10 @@ describe('TransactionBatcher', () => {
     let pool: TransactionPool;
     let batcher: TransactionBatcher | null = null;
 
-    function newBatcher(maxTx: number, maxWaitMs: number): TransactionBatcher {
-        batcher = new TransactionBatcher(maxTx, maxWaitMs);
+    // The batcher reads its values from the config: the suite's config is started with them, then the batcher is built
+    function newBatcher(setSize: number, setWaitMs: number): TransactionBatcher {
+        initTestConfig('transaction-batcher', { sets: { setSize, setWaitMs } });
+        batcher = new TransactionBatcher();
         return batcher;
     }
 
@@ -116,21 +118,7 @@ describe('TransactionBatcher', () => {
         await sleep(60);
 
         expect(c.sets.length).toBe(1);
-        expect(b.stats()).toEqual({ inFlight: 0, setsCut: 1, timerPending: false, paused: false, setSize: 1, setWaitMs: 20 });
-    });
-
-    it('configure applies new values at the next cut', async () => {
-        const b = newBatcher(1, 20);
-        const c = collector();
-        b.registerSetConsumer(c.consume);
-        b.configure({ setSize: 1, setWaitMs: 40 });
-        expect(b.stats().setWaitMs).toBe(40);
-        expect(() => b.configure({ setSize: 0, setWaitMs: 40 })).toThrow('maxTx must be a positive integer');
-
-        await admit(1, 1);
-        await b.idle();
-        await sleep(60);
-        expect(c.sets.length).toBe(1);
+        expect(b.stats()).toEqual({ inFlight: 0, setsCut: 1, timerPending: false, paused: false });
     });
 
     it('keeps arrival order inside a set and across sets', async () => {
@@ -272,12 +260,10 @@ describe('TransactionBatcher', () => {
         sets[1].release();
     });
 
-    it('refuses a second consumer and invalid limits', () => {
+    it('refuses a second consumer', () => {
         const b = newBatcher(1, 10);
         b.registerSetConsumer(async (set) => set.release());
         expect(() => b.registerSetConsumer(async (set) => set.release())).toThrow('set consumer already registered');
-        expect(() => new TransactionBatcher(0, 10)).toThrow('maxTx must be a positive integer');
-        expect(() => new TransactionBatcher(1, 0)).toThrow('maxWaitMs must be a positive integer');
     });
 });
 

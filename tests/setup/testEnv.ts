@@ -70,6 +70,8 @@ export interface TestConfigOverrides {
     network?: 'devnet' | 'testnet' | 'mainnet';
     /** identity.role of the runtime config; creator by default */
     role?: 'creator' | 'validator';
+    /** values of the sets section of the runtime config, over the defaults */
+    sets?: { setSize?: number; setWaitMs?: number; poolLimit?: number };
 }
 
 /** The genesis timestamp of the test policy files */
@@ -138,7 +140,8 @@ function createRuntimeConfigFile(keypairs: TestKeypairs, configPath: string, ove
             setTimeoutMs: 500,
             setTxBudgetMs: 3,
             poolLimit: 10000,
-            verifyWorkers: 2
+            verifyWorkers: 2,
+            ...overrides.sets
         },
         p2p: {
             enabled: false

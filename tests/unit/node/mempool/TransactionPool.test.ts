@@ -119,16 +119,4 @@ describe('TransactionPool', () => {
         expect(stats.maxSize).toBe(POOL_LIMIT);
         expect(stats.oldestTxAge).toBeGreaterThanOrEqual(stats.newestTxAge);
     });
-
-    it('setLimit applies a new limit from a config reload and keeps what is in the pool', async () => {
-        pool.setLimit(POOL_LIMIT - 1);
-        expect(pool.getStats().maxSize).toBe(POOL_LIMIT - 1);
-        expect(pool.size()).toBe(POOL_LIMIT - 1);
-        await expect(pool.add(tx(1000 + POOL_LIMIT + 2))).rejects.toThrow('Transaction pool is full');
-
-        pool.setLimit(POOL_LIMIT);
-        await pool.add(tx(1000 + POOL_LIMIT + 2));
-        expect(pool.size()).toBe(POOL_LIMIT);
-        expect(() => pool.setLimit(0)).toThrow('pool limit must be a positive integer');
-    });
 });

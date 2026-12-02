@@ -20,7 +20,6 @@
 
 import * as fs from "fs";
 import * as path from "path";
-import { isDeepStrictEqual } from "node:util";
 
 import { type PeerRole, type BootstrapPolicy, type BootstrapPolicyFile, BOOTSTRAP_MIN_VALIDATORS, MAX_ALLOWED_SIGNATURES } from 'streembit-bc-types';
 import { AppError, ErrorCode } from '../errors/index';
@@ -40,7 +39,7 @@ export interface NodeConsensusConfig {
 }
 
 /**
- * The transaction set values; a top-level section, applied at runtime by a config reload (SIGHUP).
+ * The transaction set values; a top-level section.
  * A set of setSize transactions becomes one block; the in-block state view applies them in order.
  * The deadline of a set is setTimeoutMs plus setTxBudgetMs per transaction (SetDeadlineMs): the creator waits
  * that long for the validator's answer, and the validator drops a set it cannot answer within it.
@@ -129,7 +128,7 @@ export interface NodeConfig {
     // Current node's identity
     identity: NodeIdentityConfig;
     consensus: NodeConsensusConfig;
-    // Transaction set values of the creator; required, reloadable
+    // Transaction set values of the creator; required
     sets: SetsConfig;
     // placeholder; Phase - 1 uses REST only
     p2p?: { enabled?: boolean };
@@ -149,16 +148,12 @@ export interface NodeConfig {
     lookup?: LookupConfig,
     // Optional cluster of the Accountable Node's machines; creator only. Absent, the node is one machine, always active
     cluster?: ClusterMachineConfig[],
-    // Optional log level; takes precedence over the LOGLEVEL environment variable and is applied again on a config reload
+    // Optional log level; takes precedence over the LOGLEVEL environment variable
     logLevel?: LogLevel,
-    // Optional log file rotation: size of one file in pino-roll units (k, m, g; default 50m) and the number of rotated files kept (default 20); need a restart
+    // Optional log file rotation: size of one file in pino-roll units (k, m, g; default 50m) and the number of rotated files kept (default 20)
     logMaxFileSize?: string,
     logMaxFileCount?: number
 }
-
-export type ConfigReloadResult =
-    | { ok: true; changed: string[]; restartRequired: string[]; revert: () => void }
-    | { ok: false; reason: string };
 
 const LOG_LEVELS: LogLevel[] = ['error', 'warn', 'info', 'debug', 'trace'];
 
@@ -167,15 +162,6 @@ const DEFAULT_LOG_MAX_FILE_SIZE = '50m';
 const DEFAULT_LOG_MAX_FILE_COUNT = 20;
 // pino-roll size: a number with an optional k, m or g unit
 const LOG_MAX_FILE_SIZE_PATTERN = /^[0-9]+[kmg]?$/;
-// Top-level fields read once at start, by the logger and by the lookup client; a reload reports a change as restart required
-const RESTART_REQUIRED_FIELDS = ['logMaxFileSize', 'logMaxFileCount', 'lookup', 'cluster'] as const;
-
-// Fields that define who the node is and which chain it is on; a reload that changes any of them is rejected
-const IMMUTABLE_FIELDS = ['identity', 'network', 'chainId', 'dataDir', 'consensus', 'policyMode', 'policyFile'] as const;
-
-// rest fields bound when the HTTP servers start; a reload reports changes to them but does not apply them
-const RESTART_REQUIRED_REST_FIELDS = ['host', 'publicPort', 'corsOrigins'] as const;
-
 type ResolutionSource = 'cli' | 'env' | 'config' | 'default';
 
 interface ValueResolution<T> {
@@ -319,10 +305,6 @@ let configInstance: ResolvedNodeConfig | null = null;
 // The policy file the config names, loaded at its first use
 let policyFileInstance: BootstrapPolicyFile | null = null;
 let configMeta: ConfigResolutionMeta | null = null;
-// The file the node started with; a reload rereads the same file
-let configFilePath: string | null = null;
-// The log level before the config file's logLevel was applied (LOGLEVEL, NODE_ENV or initLogger); a reload without logLevel returns to it
-let startupLogLevel: LogLevel | null = null;
 
 function ensureValidNetworkName(network: string): asserts network is NetworkName {
     if (network !== 'devnet' && network !== 'testnet' && network !== 'mainnet') {
@@ -447,7 +429,7 @@ function validateBootstrap(policy: BootstrapPolicy | undefined): void {
 }
 
 /**
- * Read and validate a config file. Startup and reload use this same function, so both apply the same rules.
+ * Read and validate a config file. A changed file takes effect at the next start of the process.
  */
 function loadValidatedConfig(configPath: string, networkSource: ResolutionSource): { config: ResolvedNodeConfig; meta: ConfigResolutionMeta } {
     const base = readConfigFile(configPath);
@@ -615,7 +597,7 @@ function loadValidatedConfig(configPath: string, networkSource: ResolutionSource
 
 /**
  * Private function to get or create the singleton config instance.
- * This ensures the config is loaded exactly once; reloadConfig() replaces it.
+ * This ensures the config is loaded exactly once.
  */
 function getConfigInstance(): ResolvedNodeConfig {
     if (!configInstance) {
@@ -636,61 +618,8 @@ function getConfigInstance(): ResolvedNodeConfig {
         const loaded = loadValidatedConfig(configPath, networkSource);
         configInstance = loaded.config;
         configMeta = loaded.meta;
-        configFilePath = configPath;
     }
     return configInstance;
-}
-
-/**
- * Reread the config file the node started with and replace the cached config if it passes the startup validation.
- * Rejects the reload when a field in IMMUTABLE_FIELDS differs. Changes to the rest fields are reported in
- * restartRequired and not applied. Applies logLevel when the file sets it. On any error the current config is kept.
- */
-export function reloadConfig(): ConfigReloadResult {
-    try {
-        if (!configInstance || !configFilePath) {
-            throw new Error('config was not loaded from a file, nothing to reload');
-        }
-
-        const current = configInstance;
-        const next = loadValidatedConfig(configFilePath, configMeta?.networkSource ?? 'config').config;
-
-        const immutableChanged = IMMUTABLE_FIELDS.filter((field) => !isDeepStrictEqual(current[field], next[field]));
-        if (immutableChanged.length > 0) {
-            throw new Error(`fields that cannot change at runtime differ: ${immutableChanged.join(',')}`);
-        }
-
-        const restartRequired = [
-            ...RESTART_REQUIRED_REST_FIELDS.filter((field) => !isDeepStrictEqual(current.rest[field], next.rest[field])).map((field) => `rest.${field}`),
-            ...RESTART_REQUIRED_FIELDS.filter((field) => !isDeepStrictEqual(current[field], next[field]))
-        ];
-
-        const currentFields = current as unknown as Record<string, unknown>;
-        const nextFields = next as unknown as Record<string, unknown>;
-        const fieldNames = new Set([...Object.keys(currentFields), ...Object.keys(nextFields)]);
-        const changed = Array.from(fieldNames).filter((field) => field !== 'rest' && !isDeepStrictEqual(currentFields[field], nextFields[field]));
-
-        // The HTTP servers keep the rest values they started with, so the cached rest section stays as it is
-        configInstance = { ...next, rest: current.rest };
-
-        const previousLevel = logger.level();
-        const level = next.logLevel ?? startupLogLevel;
-        if (level) {
-            logger.setLevel(level);
-        }
-
-        // Restores the previous config and log level when applying the new config to the running services fails
-        const revert = (): void => {
-            configInstance = current;
-            logger.setLevel(previousLevel);
-        };
-
-        return { ok: true, changed, restartRequired, revert };
-    } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        logger.error(`[config] reload failed, keeping the current config: ${reason}`);
-        return { ok: false, reason };
-    }
 }
 
 // Export individual getter functions for each config value
@@ -733,7 +662,7 @@ export function Consensus(): NodeConsensusConfig {
 }
 
 /**
- * The creator's transaction set values. Read at every use so a config reload takes effect.
+ * The creator's transaction set values. The batcher, the pool and the set service read them at every use and keep no copy.
  */
 export function Sets(): SetsConfig {
     return getConfigInstance().sets;
@@ -925,7 +854,6 @@ export function initConfig(params: ConfigInitParams): void {
     const config = getConfigInstance();
 
     // The config file's logLevel takes precedence over the LOGLEVEL environment variable
-    startupLogLevel = logger.level();
     if (config.logLevel) {
         logger.setLevel(config.logLevel);
     }
@@ -939,8 +867,6 @@ export function resetConfigForTesting(): void {
     configInstance = null;
     policyFileInstance = null;
     configMeta = null;
-    configFilePath = null;
-    startupLogLevel = null;
     cliParams = {};
 }
 

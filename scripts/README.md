@@ -1,5 +1,7 @@
 # Scripted Development Mode
 
+Note: the node console, and with it the `testrunner` command described here, is not started by anything at present: `index.ts` starts the node only.
+
 Automated testing framework for multi-node blockchain operations without manual CLI interaction.
 
 ## Overview

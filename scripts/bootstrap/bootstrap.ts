@@ -43,8 +43,7 @@ import { initTransactionBatcher } from '../../node/src/mempool/TransactionBatche
 import { getCurrentNodeIdentity, getPeers } from '../../node/src/common/services/registry';
 import { getPeerMesh } from '../../node/src/api/rest/service/PeerMesh';
 import { initBlockTransport } from '../../node/src/net/http/HttpBlockTransport';
-import { EngineActiveCreator } from '../../node/src/consensus/engine/EngineActiveCreator';
-import { registerEngine } from '../../node/src/consensus/engine/EngineService';
+import { initEngineService } from '../../node/src/consensus/engine/EngineService';
 import { initializeContractServiceHandlers } from '../../node/src/core/contract/ContractEngine';
 import { startExternalServer } from '../../node/src/api/rest/index';
 import * as Synchronizer from '../../node/src/consensus/integration/Synchronizer';
@@ -160,10 +159,8 @@ async function StartBootstrapRuntime(): Promise<void> {
     getPeerMesh().initPeers(await getPeers(), identity.nodeId);
     await initBlockTransport();
 
-    // The engine registers itself as the batcher's set consumer in create()
-    const engine = new EngineActiveCreator();
-    registerEngine(engine);
-    await engine.create();
+    // The engine service creates the engines and becomes the batcher's set consumer
+    await initEngineService();
 
     Synchronizer.startPublisher();
 

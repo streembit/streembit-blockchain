@@ -57,7 +57,7 @@ The repository ships a three-node devnet in `node/config/`:
    npm run dev:validator1
    npm run dev:validator2
    ```
-   These scripts open the node console (`--cli`); type `help` for the commands. To start a node without the console, run `npx tsx ./index.ts --config <file>`.
+   Each script starts one node with its devnet config; `npx tsx ./index.ts --config <file>` starts a node with any other config.
 
 ## Operators: running the node on a server
 
@@ -84,19 +84,13 @@ The node is built from source on the server, on Debian 13 with Node 26.
    User=streembit
    WorkingDirectory=/opt/streembit-node
    ExecStart=/usr/bin/node dist/index.js --config /etc/streembit/node.json
-   ExecReload=/bin/kill -HUP $MAINPID
    Restart=on-failure
 
    [Install]
    WantedBy=multi-user.target
    ```
 
-`systemctl reload <unit>` rereads the config file without restarting the node:
-
-- **Applied live:** `logLevel`, `peers` and `sets`. Removing `logLevel` returns to the level set by `LOGLEVEL` at start.
-- **Need a restart:** `rest.host`, `rest.publicPort`, `rest.corsOrigins`, `logMaxFileSize`, `logMaxFileCount`, `lookup`. The reload logs a warning and applies the rest.
-- **Never change while running:** `identity`, `network`, `chainId`, `dataDir`, `consensus`, `policyMode`, `policyFile`. A reload that changes one of them, or an invalid file, is rejected and the node keeps its current config.
-- Environment variables are read only at start.
+The config file and the environment variables are read once, at start. A change to either takes effect when the node is restarted (`systemctl restart <unit>`); the node has no reload.
 
 ## Logging
 
@@ -110,12 +104,12 @@ The node logs with [Pino](https://getpino.io). Every line is one JSON object, fo
 - `host` is the machine hostname, so the lines of several nodes can be filtered per node in Better Stack (for example `host:validator-01`).
 - Lines go to stdout (so `journalctl -u <unit>` shows them), to the log files under `logs/` in the working directory (or `LOG_DIR`), and to Better Stack when `BETTERSTACK_INGEST_URL` and `BETTERSTACK_SOURCE_TOKEN` are set. Writing runs in a worker thread and never blocks the node.
 - Log files rotate by size with [pino-roll](https://github.com/mcollina/pino-roll): the active file is `streembit_bc_log.<n>.log`, a new file starts when it reaches `logMaxFileSize` (default 50 MB), and only the newest `logMaxFileCount` rotated files (default 20) are kept. Both fields are in the config file and need a restart.
-- The level comes from `LOGLEVEL`, or `info` when `NODE_ENV=production` and `debug` otherwise; the config file's `logLevel` overrides it and is applied again on reload.
+- The level comes from `LOGLEVEL`, or `info` when `NODE_ENV=production` and `debug` otherwise; the config file's `logLevel` overrides it.
 - Field names containing pass, secret, token, priv or seed are logged as `***` at any depth.
 
 ## Configuration
 
-The node reads one JSON file. Command line flags: `--config <file>`, `--data-dir <dir>`, `--network <devnet|testnet|mainnet>`, `--rest-host <addr>`, `--cli`. Any other flag is an error.
+The node reads one JSON file. Command line flags: `--config <file>`, `--data-dir <dir>`, `--network <devnet|testnet|mainnet>`, `--rest-host <addr>`. Any other flag is an error.
 
 | Field | Meaning |
 |---|---|
@@ -151,7 +145,6 @@ Loaded from `.env` in the working directory at start.
 | `BETTERSTACK_INGEST_URL`, `BETTERSTACK_SOURCE_TOKEN` | Better Stack source; logs are shipped when both are set. |
 | `STREEMBIT_CONFIG`, `STREEMBIT_NETWORK`, `STREEMBIT_DATA_DIR`, `STREEMBIT_REST_HOST` | Defaults for `--config`, `--network`, `--data-dir` and `--rest-host`. |
 | `WALLET_PASSWORD` | HD wallet of the test runner. |
-| `CLI` | `1` opens the node console, like `--cli`. |
 | `CONFIG_PATH` | Config file for `npm run bootstrap` and `npm run bootstrap:validator`. |
 | `SCRIPTED_DEV_MODE` | `1` enables the devnet test runner. |
 

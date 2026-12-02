@@ -10,7 +10,7 @@ import { handleSet } from './set';
 import type { SetRequestContext } from './set';
 import { handleGetStateDiffs } from './statediffs';
 import { Sets, ClusterMachines } from '../../../../common/services/config';
-import { DEFAULT_MAX_TX_SIZE } from '../../../../mempool/TransactionPool';
+import { MAX_TX_SIZE } from '../../../../mempool/TransactionPool';
 
 // Headroom over the transactions of a set or a block for the envelope: the header, the ids, the state diff
 const SET_BODY_HEADROOM = 1024 * 1024;
@@ -25,16 +25,15 @@ export function registerP2PRoutes(fastify: FastifyInstance): void {
     const peerAuth = createPeerAuthHook(['creator', 'validator', 'mirror']);
 
     // A set, and the block built from it, hold up to sets.setSize transactions of up to the pool's admission
-    // cap each; the body limit of the two routes follows the set size the node started with (a reload of the
-    // set size takes effect on these routes at the next start). A larger body is refused with HTTP 413, which
-    // the creator counts as a failed attempt.
-    const setBodyLimit = Sets().setSize * DEFAULT_MAX_TX_SIZE + SET_BODY_HEADROOM;
+    // cap each; the body limit of the two routes follows the config's set size. A larger body is refused with
+    // HTTP 413, which the creator counts as a failed attempt.
+    const setBodyLimit = Sets().setSize * MAX_TX_SIZE + SET_BODY_HEADROOM;
 
     // A machine of the Accountable Node's cluster receives the envelope with the block's batch entry. The entry
     // lists every value of the batch as hex: the block again, the code of a deployment, the indexes and the
     // state diff, so the envelope is several times the block's transactions.
     const publishBodyLimit = ClusterMachines().length > 0
-        ? Sets().setSize * DEFAULT_MAX_TX_SIZE * BATCH_ENVELOPE_FACTOR + SET_BODY_HEADROOM
+        ? Sets().setSize * MAX_TX_SIZE * BATCH_ENVELOPE_FACTOR + SET_BODY_HEADROOM
         : setBodyLimit;
 
     fastify.post('/p2p/latest', {
