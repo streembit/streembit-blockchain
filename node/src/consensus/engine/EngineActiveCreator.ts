@@ -15,7 +15,7 @@ import { checkAndApply } from './BlockPass';
 import type { PassResult } from './BlockPass';
 import { StateBuilder } from './StateBuilder';
 import type { BlockFee } from './StateBuilder';
-import { getNodeStatus, NodeStatus } from '../../common/services/cluster';
+import { requireActive, NotActiveError } from '../../common/services/cluster';
 import type { TransactionSet } from '../../mempool/TransactionBatcher';
 
 /**
@@ -77,7 +77,7 @@ export class EngineActiveCreator extends Engine {
             // A set refused because no validator is available is logged at debug: the validator manager logged
             // the transition once at error and reports a summary while it lasts; a set that failed otherwise is an error.
             const message = error instanceof Error ? error.message : String(error);
-            if (error instanceof AppError && ((error.code === ErrorCode.ERR_NO_VALIDATORS && error.context.noCandidate === true) || error.context.notActive === true)) {
+            if (error instanceof NotActiveError || (error instanceof AppError && error.code === ErrorCode.ERR_NO_VALIDATORS && error.context.noCandidate === true)) {
                 logger.debug(`[EngineActiveCreator] set ${set.setNumber} refused: ${message}`);
             } else {
                 logger.error(`[EngineActiveCreator] set ${set.setNumber} failed: ${message}`);
@@ -100,8 +100,8 @@ export class EngineActiveCreator extends Engine {
         const { setNumber, transactions, txids } = set;
         logger.debug(`[EngineActiveCreator] set ${setNumber}: ${transactions.length} transaction(s)`);
 
-        // Only the active machine works on a set
-        this.requireActive();
+        // Only the active machine works on a set; when it is not, the set is answered "not included, retry"
+        requireActive();
 
         const identity = await getCurrentNodeIdentity();
         // On an empty chain the tip is the fixed parent of the first block
@@ -143,7 +143,7 @@ export class EngineActiveCreator extends Engine {
 
         // Asked again directly before the block is built and written: the status may have changed while the set
         // was checked and attested
-        this.requireActive();
+        requireActive();
 
         try {
             const block = createApprovedBlock(pass.included, identity, parentHash, attestation);
@@ -192,13 +192,6 @@ export class EngineActiveCreator extends Engine {
         }
 
         return agreed;
-    }
-
-    /** Throws unless this machine is the active one at this moment; the set in work is then answered "not included, retry" */
-    private requireActive(): void {
-        if (getNodeStatus() !== NodeStatus.ACTIVE) {
-            throw new AppError(ErrorCode.ERR_NOT_INITIALIZED, 'The node is not accepting requests at the moment; send the request again', { notActive: true });
-        }
     }
 
     /** Answer one transaction's waiter once; the txid identifies the waiter */

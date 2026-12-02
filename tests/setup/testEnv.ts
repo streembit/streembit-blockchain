@@ -72,6 +72,8 @@ export interface TestConfigOverrides {
     role?: 'creator' | 'validator';
     /** values of the sets section of the runtime config, over the defaults */
     sets?: { setSize?: number; setWaitMs?: number; poolLimit?: number };
+    /** cluster section of the runtime config: the machines of the Accountable Node, one with self: true; none by default */
+    cluster?: Array<{ url: string; self?: boolean }>;
 }
 
 /** The genesis timestamp of the test policy files */
@@ -171,6 +173,7 @@ function createRuntimeConfigFile(keypairs: TestKeypairs, configPath: string, ove
             }
         ],
         ...policySource,
+        ...(overrides.cluster ? { cluster: overrides.cluster } : {}),
         peers: overrides.peers ?? [],
         deposits: [
             {

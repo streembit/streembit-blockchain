@@ -11,6 +11,7 @@ import type { TestConfigOverrides } from '../../../../setup/testEnv';
 import { deserializeTransaction } from '../../../../../node/src/core/transaction/Transaction';
 import * as Store from '../../../../../node/src/storage/index';
 import { buildExternalServer } from '../../../../../node/src/api/rest/external';
+import { initCluster } from '../../../../../node/src/common/services/cluster';
 import { PUBLIC_ROUTES } from '../../../../../node/src/api/rest/routes/public';
 import { FAUCET_AMOUNT } from '../../../../../node/src/api/rest/routes/public/handlers';
 import { ChainId } from '../../../../../node/src/common/services/config';
@@ -67,6 +68,8 @@ class FaucetSuite {
 
     async start(): Promise<void> {
         setupTests(this.name, this.overrides);
+        // The faucet is a write route: it asks the cluster service whether this machine is the active one
+        await initCluster();
         await initRegistry();
         Store.configureStorage(await Store.makeStorage('memory', { type: 'memory' }));
 

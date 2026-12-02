@@ -14,6 +14,7 @@ import { AssetId, NSkey, SBRIT_FEE_AMOUNT, TxType } from 'streembit-bc-types';
 import type { BlockIndex, ContractCallTransaction, ContractMetadata, Transaction } from 'streembit-bc-types';
 import { computeTxId, createUserAddress, decodeDeterministic, isContractAddress, isUserAddress, validateAddress } from 'streembit-bc-sdk';
 import { ChainId, Version, Network } from '../../../../common/services/config';
+import { getNodeStatus, NodeStatus } from '../../../../common/services/cluster';
 import { getCurrentNodeIdentity } from '../../../../common/services/registry';
 import { dec } from '../../../../common/services/decimal';
 import { AppError, ErrorCode } from '../../../../common/errors';
@@ -58,6 +59,10 @@ export interface StatusResponse {
     // The lookup client's state: worker reachability, open requests, last result and callback; present on an
     // Accountable Node whose config has a lookup section
     lookup?: LookupStatus;
+}
+
+export interface ActiveResponse {
+    active: boolean;
 }
 
 export interface AccountResponse {
@@ -134,6 +139,18 @@ export async function handleStatus(_request: FastifyRequest, _reply: FastifyRepl
         payload.lookup = lookup;
     }
     return payload;
+}
+
+/**
+ * GET /api/v1/active - 200 while this machine of the Accountable Node is the active one, 503 otherwise. Answered
+ * from the status the cluster service holds in memory: the proxy in front of the machines asks every second.
+ */
+export async function handleActive(_request: FastifyRequest, reply: FastifyReply): Promise<ActiveResponse> {
+    const active = getNodeStatus() === NodeStatus.ACTIVE;
+    if (!active) {
+        reply.status(503);
+    }
+    return { active };
 }
 
 /**
