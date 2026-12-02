@@ -17,8 +17,9 @@ import {
     Network, ChainId, DataDir, RestConfig,
     ConfigResolution, initConfig, LogMaxFileSize, LogMaxFileCount,
     type ConfigInitParams, type NetworkName,
-    IsValidatorIdentity, IsActiveCreator, IsStandby
+    IsValidatorIdentity
 } from "../common/services/config";
+import { initCluster, getNodeStatus, NodeStatus } from "../common/services/cluster";
 import { logger, initLogger } from "../common/util/logger";
 import { makeStorage } from "../storage/factory";
 import { configureStorage } from "../storage/index";
@@ -26,7 +27,7 @@ import { Engine } from "../consensus/engine/Engine";
 import { EngineActiveCreator } from '../consensus/engine/EngineActiveCreator';
 import { EngineValidator } from '../consensus/engine/EngineValidator';
 import { EngineStandbyCreator } from '../consensus/engine/EngineStandbyCreator';
-import { registerEngine } from '../consensus/engine/engine-service';
+import { registerEngine } from '../consensus/engine/EngineService';
 import { initTransactionPool } from "../mempool/TransactionPool";
 import { initTransactionBatcher } from "../mempool/TransactionBatcher";
 import { initializeContractServiceHandlers } from "../core/contract/ContractEngine";
@@ -44,7 +45,7 @@ import { startLookupClient } from "../accountable_node/LookupClient";
 
 void startMintScheduler;
 
-const ALLOWED_FLAGS = new Set(["--config", "--data-dir", "--network", "--rest-host", "--cli", "--standby"]);
+const ALLOWED_FLAGS = new Set(["--config", "--data-dir", "--network", "--rest-host", "--cli"]);
 
 // for TypeScript compiler
 
@@ -71,12 +72,6 @@ function parseCliArgs(): ConfigInitParams {
 
         // Skip --cli flag (used for CLI mode detection)
         if (flag === "--cli") {
-            continue;
-        }
-
-        // --standby takes no value: this machine of the Accountable Node starts as a standby machine
-        if (flag === "--standby") {
-            params.standby = true;
             continue;
         }
 
@@ -170,6 +165,9 @@ export async function openNodeStorage(): Promise<void> {
  * external server, the block consumer and the mint scheduler (creator).
  */
 export async function startNodeRuntime(): Promise<void> {
+        // The status this machine starts with, held by the cluster service
+        await initCluster();
+
         const isValidator: boolean = IsValidatorIdentity();
         logger.info(`[bootstrap] isValidator=${isValidator}`);
 
@@ -177,8 +175,8 @@ export async function startNodeRuntime(): Promise<void> {
         logger.info("[bootstrap] current node identity resolved", { nodeId: identity.nodeId, role: identity.role });
 
         // The machine that produces blocks: the creator role, and not a standby machine of the Accountable Node's cluster
-        const isCreator: boolean = IsActiveCreator();
-        const isStandby: boolean = IsStandby();
+        const isCreator: boolean = getNodeStatus() === NodeStatus.ACTIVE;
+        const isStandby: boolean = getNodeStatus() === NodeStatus.STANDBY;
         logger.info(`[bootstrap] isCreator=${isCreator} isStandby=${isStandby}`);
 
         // The signature checks of intake, set checks and inbound blocks run on worker threads

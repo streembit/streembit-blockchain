@@ -1,7 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { getTipHash, getBlockIndex } from '../../../../storage';
-import { engineHalt } from '../../../../consensus/engine/engine-service';
+import { engineHalt } from '../../../../consensus/engine/EngineService';
 import type { LatestResponse } from '../../messages/p2p';
 import type { BlockIndex } from 'streembit-bc-types';
 

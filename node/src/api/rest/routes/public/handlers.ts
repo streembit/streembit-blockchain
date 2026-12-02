@@ -23,7 +23,7 @@ import { txFromJSON, createTransaction, SubmitSignedTx } from '../../../../core/
 import { verifySignatures } from '../../../../common/services/verifypool';
 import { validateTransactionAddressOwnership } from '../../../../core/transaction/common/addressValidator';
 import { getValidatorAvailability } from '../../../../consensus/validators/ValidatorService';
-import { engineHalt } from '../../../../consensus/engine/engine-service';
+import { engineHalt } from '../../../../consensus/engine/EngineService';
 import type { ValidatorAvailability } from '../../../../consensus/validators/ValidatorProviders';
 import { creatorContact } from '../../../../net/http/HttpBlockTransport';
 import type { CreatorContact } from '../../../../net/http/HttpBlockTransport';

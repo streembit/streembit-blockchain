@@ -194,8 +194,6 @@ export interface ConfigInitParams {
     network?: NetworkName;
     dataDir?: string;
     restHost?: string;
-    // --standby: this machine of the Accountable Node starts as a standby machine; needs a cluster section
-    standby?: boolean;
 }
 
 // Store CLI parameters passed during initialization
@@ -359,15 +357,12 @@ function validateSets(sets: SetsConfig | undefined): void {
  * the nodes of a published network load the policy from the registry package.
  */
 /**
- * The cluster section and the --standby argument. The machines of a cluster sign with the node's own key and are
- * looked up under the node's own id, so that id must be in the peers list with the creator role.
+ * The cluster section. The machines of a cluster sign with the node's own key and are looked up under the
+ * node's own id, so that id must be in the peers list with the creator role.
  */
 function validateCluster(config: NodeConfig): void {
     const cluster = config.cluster;
     if (cluster === undefined) {
-        if (cliParams.standby) {
-            throw new Error('Invalid start: --standby needs a cluster section in the config');
-        }
         return;
     }
     if (config.identity.role !== 'creator') {
@@ -888,20 +883,6 @@ export function IsValidatorIdentity(): boolean {
 /** The other machines of the Accountable Node's cluster (this machine's own entry left out); empty without a cluster section */
 export function ClusterMachines(): ClusterMachineConfig[] {
     return (getConfigInstance().cluster ?? []).filter(machine => machine.self !== true);
-}
-
-/**
- * true on a machine of the Accountable Node started with --standby: it produces nothing and applies the batch
- * entries of the active machine. Fixed for the run of the process until the leader election decides it.
- */
-export function IsStandby(): boolean {
-    getConfigInstance();
-    return cliParams.standby === true;
-}
-
-/** true on the machine of the Accountable Node that produces blocks: the creator role and not standby */
-export function IsActiveCreator(): boolean {
-    return IsCreatorIdentity() && !IsStandby();
 }
 
 /**

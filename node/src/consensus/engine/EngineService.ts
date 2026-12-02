@@ -6,7 +6,7 @@ export function registerEngine(engine: Engine): void {
     activeEngine = engine;
 }
 
-export function getActiveEngine(): Engine {
+export function getRegisteredEngine(): Engine {
     if (!activeEngine) {
         throw new Error('Consensus engine not initialized');
     }
@@ -20,6 +20,6 @@ export function engineHalt(): EngineHalt | null {
 
 /** Apply what a peer sent: the envelope goes to this node's engine, which handles it by the node's role */
 export async function applyInboundBlock(envelope: InboundBlockEnvelope): Promise<void> {
-    const engine: Engine = getActiveEngine();
+    const engine: Engine = getRegisteredEngine();
     await engine.ApplyInboundBlock(envelope);
 }

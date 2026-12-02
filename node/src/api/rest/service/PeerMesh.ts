@@ -9,7 +9,7 @@ import { encodeDeterministicJSON, decodeDeterministicJSON } from 'streembit-bc-s
 import { createSignedRequestHeaders, verifySignedResponse } from '../auth/peer-auth';
 import { computeBlockHash } from '../../../core/block/Block';
 import { get, getBlock, getBlockIndex, getBlockIndexByCount, getBlocksCount, getTipHash } from '../../../storage';
-import { applyInboundBlock } from '../../../consensus/engine/engine-service';
+import { applyInboundBlock } from '../../../consensus/engine/EngineService';
 import type { BlockBatchEntry, InboundBlockEnvelope } from '../../../consensus/engine/Engine';
 import { blockBatchKey } from '../../../consensus/engine/StateBuilder';
 import { ClusterMachines } from '../../../common/services/config';

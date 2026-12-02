@@ -5,7 +5,8 @@ import 'dotenv/config';
 import { main } from './node/src/app/bootstrap';
 import { initCLI } from './cli/src/commands/index';
 import { logger } from './node/src/common/util/logger';
-import { reloadConfig, IsActiveCreator, Sets } from './node/src/common/services/config';
+import { reloadConfig, Sets } from './node/src/common/services/config';
+import { getNodeStatus, NodeStatus } from './node/src/common/services/cluster';
 import { getPeers, getCurrentNodeIdentity } from './node/src/common/services/registry';
 import { getPeerMesh } from './node/src/api/rest/service/PeerMesh';
 import { reloadValidatorSrvc } from './node/src/consensus/validators/ValidatorService';
@@ -69,7 +70,7 @@ async function start() {
                     const identity = await getCurrentNodeIdentity();
                     // The validator service copies each validator's baseUrl from the cached config when it is built;
                     // it is the only step that can fail and keeps the running service when it does, so it goes first
-                    if (IsActiveCreator()) {
+                    if (getNodeStatus() === NodeStatus.ACTIVE) {
                         await reloadValidatorSrvc();
                     }
                     getPeerMesh().initPeers(await getPeers(), identity.nodeId);
@@ -82,7 +83,7 @@ async function start() {
 
             // The set values are the creator's: the batcher and the pool take the new values now, the set
             // service reads the set timeout at every request
-            if (result.changed.includes('sets') && IsActiveCreator()) {
+            if (result.changed.includes('sets') && getNodeStatus() === NodeStatus.ACTIVE) {
                 const sets = Sets();
                 getTransactionBatcher().configure(sets);
                 getTransactionPool().setLimit(sets.poolLimit);

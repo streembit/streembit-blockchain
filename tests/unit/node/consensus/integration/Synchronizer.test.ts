@@ -14,6 +14,7 @@ import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import * as Store from '../../../../../node/src/storage/index';
 import { initRegistry } from '../../../../../node/src/common/services/registry';
+import { initCluster } from '../../../../../node/src/common/services/cluster';
 import { logger } from '../../../../../node/src/common/util/logger';
 import { getPeerMesh } from '../../../../../node/src/api/rest/service/PeerMesh';
 import * as Synchronizer from '../../../../../node/src/consensus/integration/Synchronizer';
@@ -267,6 +268,7 @@ describe('HttpBlockTransport - a validator reports its Accountable Node unreacha
     beforeAll(async () => {
         setupTests(SUITE);
         initTestConfig(SUITE, { peers: [{ nodeId: CREATOR, name: 'creator', roles: ['creator'], baseUrl: 'http://127.0.0.1:1', publicKey: creatorKeys.publicKey }] });
+        await initCluster();
         await initRegistry();
         Store.configureStorage(await Store.makeStorage('memory', { type: 'memory' }));
 
