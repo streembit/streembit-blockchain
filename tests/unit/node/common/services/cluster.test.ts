@@ -2,12 +2,13 @@
 // Verifies the cluster service: the status a machine starts with, and what joinCluster does. Every machine of the
 // Accountable Node starts standby; joinCluster makes the one without a cluster section active and announces it
 // through the status event; a machine with a cluster section stays standby and nothing is announced; a validator
-// has no status.
+// has no status. makeActive and makeStandby, the operator's commands, change the status of any machine of the
+// Accountable Node and announce a change once; on a validator they are refused.
 
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, initTestConfig, cleanupTestEnvironment } from '../../../../setup/testEnv';
 import { GetNodeIdentity } from '../../../../../node/src/common/services/config';
-import { initCluster, joinCluster, onNodeStatusChange, getNodeStatus, requireActive, NodeStatus, NotActiveError } from '../../../../../node/src/common/services/cluster';
+import { initCluster, joinCluster, makeActive, makeStandby, onNodeStatusChange, getNodeStatus, requireActive, NodeStatus, NotActiveError } from '../../../../../node/src/common/services/cluster';
 
 // One listener for the whole file: the service keeps every registered listener
 const announced: NodeStatus[] = [];
@@ -46,6 +47,18 @@ describe('Cluster service on a machine of the Accountable Node without a cluster
         expect(announced).toHaveLength(0);
         expect(getNodeStatus()).toBe(NodeStatus.ACTIVE);
     });
+
+    it('makeStandby and makeActive change the status and announce each change once', async () => {
+        announced.length = 0;
+        expect(await makeStandby()).toBe(NodeStatus.STANDBY);
+        expect(await makeStandby()).toBe(NodeStatus.STANDBY);
+        expect(getNodeStatus()).toBe(NodeStatus.STANDBY);
+        expect(announced).toEqual([NodeStatus.STANDBY]);
+        expect(await makeActive()).toBe(NodeStatus.ACTIVE);
+        expect(await makeActive()).toBe(NodeStatus.ACTIVE);
+        expect(getNodeStatus()).toBe(NodeStatus.ACTIVE);
+        expect(announced).toEqual([NodeStatus.STANDBY, NodeStatus.ACTIVE]);
+    });
 });
 
 describe('Cluster service on a machine of the Accountable Node with a cluster section', () => {
@@ -81,6 +94,14 @@ describe('Cluster service on a machine of the Accountable Node with a cluster se
         expect((thrown as NotActiveError).code).toBe('ERR_NOT_INITIALIZED');
         expect((thrown as NotActiveError).context).toEqual({});
     });
+
+    it('makeActive makes a machine with a cluster section active, which joinCluster does not', async () => {
+        announced.length = 0;
+        expect(await makeActive()).toBe(NodeStatus.ACTIVE);
+        expect(getNodeStatus()).toBe(NodeStatus.ACTIVE);
+        expect(announced).toEqual([NodeStatus.ACTIVE]);
+        expect(() => requireActive()).not.toThrow();
+    });
 });
 
 describe('Cluster service on a validator', () => {
@@ -95,6 +116,21 @@ describe('Cluster service on a validator', () => {
         announced.length = 0;
         expect(getNodeStatus()).toBe(null);
         await joinCluster();
+        expect(announced).toHaveLength(0);
+        expect(getNodeStatus()).toBe(null);
+    });
+
+    it('makeActive and makeStandby are refused and announce nothing', async () => {
+        announced.length = 0;
+        for (const change of [makeActive, makeStandby]) {
+            let code = '';
+            try {
+                await change();
+            } catch (error) {
+                code = (error as { code?: string }).code ?? '';
+            }
+            expect(code).toBe('ERR_FORBIDDEN');
+        }
         expect(announced).toHaveLength(0);
         expect(getNodeStatus()).toBe(null);
     });

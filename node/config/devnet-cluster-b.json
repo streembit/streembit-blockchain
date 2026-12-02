@@ -4,6 +4,7 @@
   "chainId": 1337,
   "dataDir": "./data/devnet/node1b",
   "logLevel": "info",
+  "commandSocket": "./data/devnet/node1b.sock",
   "identity": {
     "nodeId": "node1",
     "role": "creator",

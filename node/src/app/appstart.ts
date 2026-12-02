@@ -4,7 +4,8 @@
  * Starts the node in three steps, each a function the bootstrap scripts can also call:
  *  - initNodeConfig: the config and the logger
  *  - openNodeStorage: the storage and the registry
- *  - startNodeRuntime: the services, the engines, the peer mesh, the HTTP server and the block consumer
+ *  - startNodeRuntime: the services, the engines, the peer mesh, the HTTP server, the operator command channel
+ *    and the block consumer
  *
  * main() then registers the listener for the machine's status and joins the cluster: the cluster service
  * announces when this machine becomes active or standby, and the services that only the active machine runs
@@ -39,6 +40,7 @@ import * as Synchronizer from '../consensus/integration/Synchronizer';
 import { initBlockTransport } from "../net/http/HttpBlockTransport";
 import { startMintScheduler, stopMintScheduler } from "../consensus/engine/MintEpochScheduler";
 import { startLookupClient, stopLookupClient } from "../accountable_node/LookupClient";
+import { startCommandChannel } from "../api/command";
 
 const ALLOWED_FLAGS = new Set(["--config", "--data-dir", "--network", "--rest-host"]);
 
@@ -212,6 +214,9 @@ export async function startNodeRuntime(): Promise<void> {
         // Start the external P2P server (signed peer endpoints: publish, blocks, latest, attest)
         await startExternalServer();
         logger.info('[appstart] External P2P server started');
+
+        // The operator command channel: a local socket, when the config names one
+        await startCommandChannel();
 
         // Start consuming blocks from transport (catch-up sync + periodic tip polling)
         await Synchronizer.startConsumer();

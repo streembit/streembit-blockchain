@@ -12,45 +12,13 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 
 import { AppError, ErrorCode } from '../../../common/errors';
+import { registerErrorAnswer } from '../utils/error-answer';
 import { parseAndValidateCanonicalJson, emptyCanonicalBody } from '../utils/canonical-json';
 import { encodeDeterministicJSON } from 'streembit-bc-sdk';
 import { signResponsePayload } from '../auth/peer-auth';
 import { RestConfig } from '../../../common/services/config';
-import { logger } from '../../../common/util/logger';
 import { registerLatestRoute, registerPublishRoute } from '../routes/p2p';
 import { registerStatusRoute } from '../routes/public';
-
-function mapErrorCodeToStatus(code: ErrorCode): number {
-    switch (code) {
-        case ErrorCode.ERR_UNAUTHORIZED:
-            return 401;
-        case ErrorCode.ERR_FORBIDDEN:
-            return 403;
-        case ErrorCode.ERR_INVALID_JSON:
-        case ErrorCode.ERR_NONCANONICAL_JSON:
-        case ErrorCode.ERR_BLOCK_NOT_FOUND:
-        case ErrorCode.ERR_INVALID_TRANSACTION:
-        case ErrorCode.ERR_INVALID_SIGNATURE:
-        case ErrorCode.ERR_INVALID_TRANSACTION_ADDRESSOWNER:
-        case ErrorCode.ERR_INVALID_ADDRESS:
-        case ErrorCode.ERR_INVALID_AMOUNT:
-        case ErrorCode.ERR_INVALID_SEQUENCE:
-        case ErrorCode.ERR_INSUFFICIENT_BALANCE:
-            return 400;
-        case ErrorCode.ERR_PEER_UNKNOWN:
-        case ErrorCode.ERR_KEY_NOT_FOUND:
-        case ErrorCode.ERR_CONTRACT_NOT_FOUND:
-            return 404;
-        case ErrorCode.ERR_NO_VALIDATORS:
-        case ErrorCode.ERR_NOT_INITIALIZED:
-        case ErrorCode.ERR_ATTESTATION_FAILED:
-            return 503;
-        case ErrorCode.ERR_ATTESTATION_TIMEOUT:
-            return 504;
-        default:
-            return 500;
-    }
-}
 
 export abstract class NodeServer {
 
@@ -111,37 +79,7 @@ export abstract class NodeServer {
             return payload;
         });
 
-        fastify.setErrorHandler((error, request, reply) => {
-            void request;
-            if (reply.sent) {
-                return;
-            }
-
-            if (error instanceof AppError) {
-                const statusCode = mapErrorCodeToStatus(error.code);
-                reply.status(statusCode).send({
-                    error: error.code,
-                    message: error.message,
-                    details: error.context
-                });
-                return;
-            }
-
-            if (Array.isArray((error as any).validation)) {
-                reply.status(400).send({
-                    error: 'ERR_VALIDATION',
-                    message: 'Request validation failed',
-                    details: (error as any).validation
-                });
-                return;
-            }
-
-            logger.error('[ExternalServer] Internal error', { error: error instanceof Error ? error.message : error });
-            reply.status(500).send({
-                error: 'ERR_INTERNAL',
-                message: 'Internal server error'
-            });
-        });
+        registerErrorAnswer(fastify, 'ExternalServer');
 
         // Browser wallets call the public routes from another origin; the allowed origins come from rest.corsOrigins.
         // Without any configured origin the plugin is not loaded and the server sends no CORS headers.

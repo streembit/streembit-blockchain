@@ -116,6 +116,11 @@ let faucetQueue: Promise<unknown> = Promise.resolve();
  * The tip hash lets a monitor or a test see a node, or the read mirror, sitting on a different chain at the same height.
  */
 export async function handleStatus(_request: FastifyRequest, _reply: FastifyReply): Promise<StatusResponse> {
+    return nodeStatusPayload();
+}
+
+/** The status of this node as the status route answers it; the operator's status command adds the machine's own part to it */
+export async function nodeStatusPayload(): Promise<StatusResponse> {
     // One block's pair: the tip hash first, its height from the tip's own index, so a block committed between
     // two reads can never pair the height of one block with the hash of the next. An empty chain reports height 0
     // and GENESIS_PARENT_HASH

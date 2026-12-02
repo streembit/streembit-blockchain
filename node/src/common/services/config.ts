@@ -148,6 +148,8 @@ export interface NodeConfig {
     lookup?: LookupConfig,
     // Optional cluster of the Accountable Node's machines; creator only. Absent, the node is one machine, always active
     cluster?: ClusterMachineConfig[],
+    // Optional path of the operator command socket: a socket file on Linux; on Windows the pipe name is derived from it. Absent, the node takes no operator commands
+    commandSocket?: string,
     // Optional log level; takes precedence over the LOGLEVEL environment variable
     logLevel?: LogLevel,
     // Optional log file rotation: size of one file in pino-roll units (k, m, g; default 50m) and the number of rotated files kept (default 20)
@@ -376,6 +378,13 @@ function validateCluster(config: NodeConfig): void {
     }
 }
 
+/** The operator command socket: a file path, when given */
+function validateCommandSocket(commandSocket: string | undefined): void {
+    if (commandSocket !== undefined && (typeof commandSocket !== 'string' || commandSocket.trim().length === 0)) {
+        throw new Error('Invalid config: commandSocket must be the path of the operator command socket file, such as /run/streembit/node.sock');
+    }
+}
+
 function validatePolicySource(config: NodeConfig): void {
     if (config.policyMode !== 'local' && config.policyMode !== 'registry') {
         throw new Error(`Invalid config: policyMode "${String(config.policyMode)}" must be "local" or "registry"`);
@@ -551,6 +560,7 @@ function loadValidatedConfig(configPath: string, networkSource: ResolutionSource
     validateSets(base.sets);
     validatePolicySource(base);
     validateCluster(base);
+    validateCommandSocket(base.commandSocket);
 
     if (base.logLevel !== undefined && !LOG_LEVELS.includes(base.logLevel)) {
         throw new Error(`Invalid config: logLevel "${String(base.logLevel)}" is not a valid log level; use one of ${LOG_LEVELS.join(', ')}, or remove the field to keep the LOGLEVEL environment variable`);
@@ -666,6 +676,22 @@ export function Consensus(): NodeConsensusConfig {
  */
 export function Sets(): SetsConfig {
     return getConfigInstance().sets;
+}
+
+/**
+ * The commandSocket value of a config file, read without starting the config service: no identity check, so no
+ * private key is needed. For the operator's command script, a separate short process that must not hold the
+ * node's key. Returns null when the file names no command socket.
+ */
+export function readCommandSocket(configPath: string): string | null {
+    const json = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { commandSocket?: string };
+    validateCommandSocket(json.commandSocket);
+    return json.commandSocket ?? null;
+}
+
+/** The path of the operator command socket, or null when the config has none: the node then takes no operator commands */
+export function CommandSocket(): string | null {
+    return getConfigInstance().commandSocket ?? null;
 }
 
 /** The lookup worker connection, or null when the config has none */

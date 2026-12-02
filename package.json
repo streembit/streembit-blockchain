@@ -12,6 +12,7 @@
     "build:watch": "tsc --watch",
     "bootstrap": "tsx scripts/bootstrap/bootstrap.ts",
     "bootstrap:validator": "tsx scripts/bootstrap/validator-bootstrap.ts",
+    "node:cmd": "tsx scripts/command/nodecmd.ts",
     "start": "node dist/index.js",
     "dev": "tsx ./index.ts",
     "dev:creator": "tsx ./index.ts --config node/config/devnet-node1.json",

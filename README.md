@@ -123,6 +123,7 @@ The node reads one JSON file. Command line flags: `--config <file>`, `--data-dir
 | `policyFile` | The policy file of the network, identical on every node: the bootstrap policy (the Accountable Node, the genesis validators, the approval threshold and the approval sender) and the genesis timestamp. In `registry` mode the name of a published policy, for example `devnet-1`; in `local` mode the path of the file, for example `node/config/devnet-policy.json`. A node writes its content into a store that has no policy yet. |
 | `sets` | The set values: `setSize` (transactions per set), `setWaitMs` (wait for more transactions before a set is cut), `setTimeoutMs` and `setTxBudgetMs` (the set deadline: the base plus the budget per transaction), `poolLimit` (waiting transactions before new ones are refused) and `verifyWorkers` (worker threads for the signature checks). |
 | `consensus.minValidators` | Below this number of available validators an outage is logged at error; reported in the status. It never stops block production. |
+| `commandSocket` | Optional: the path of the operator command socket, such as `/run/streembit/node.sock`. Its folder must exist and belong to the node's user. Without it the node takes no operator commands. See "Operator commands". |
 | `lookup` | Optional, Accountable Node only: the lookup worker of the external payment contract (`workerUrl`, `pollMs`, `resyncEvery`). |
 | `logLevel` | Optional: `error`, `warn`, `info`, `debug` or `trace`. Overrides `LOGLEVEL`. |
 | `logMaxFileSize`, `logMaxFileCount` | Optional log rotation: file size with a `k`, `m` or `g` unit (default `50m`) and rotated files kept (default 20). |
@@ -131,6 +132,24 @@ The node reads one JSON file. Command line flags: `--config <file>`, `--data-dir
 `p2p`, `creators`, `validators`, `identity.deposit` and the other `consensus` fields appear in the devnet files but the node does not read them. The consensus engine comes from `CONSENSUS_MODE`. Deposits and the validator and Accountable Node registries are on chain.
 
 **Peer rules.** Peer requests are signed. A node accepts a request only from a node in its own `peers` list, using that entry's `publicKey` and `roles` (`creator`, `validator` or `mirror`). Otherwise it answers 401 with reason `ERR_UNKNOWN_NODE` (or 403 `ERR_FORBIDDEN_ROLE`). Responses are signed and verified the same way, so two nodes that talk must list each other. A node's own entry in its `peers` list is ignored. A validator node must list at least one other peer with the `creator` role and a `baseUrl`, or the config is rejected.
+
+## Operator commands
+
+A running node takes commands from its operator on a local socket, named by `commandSocket` in the config. No port is opened: the socket is a file on the node's machine (a Unix domain socket), its mode is set to the node's user only, and a command needs no signature. The operator runs the node's own script on that machine, as the node's user, with the node's config; the script sends the command, prints the node's answer as JSON and ends with exit code 0 when the node carried it out.
+
+```
+CONFIG_PATH=/etc/streembit/node.json npm run node:cmd -- status
+```
+
+| Command | Node | What it does |
+|---|---|---|
+| `status` | Every node | The node's own view: node id and role, `status` (`active` or `standby` on a machine of the Accountable Node, `null` on a validator), and what `GET /api/v1/status` reports. |
+| `set-active` | Accountable Node | Makes this machine the active machine: it accepts transactions, produces blocks, and starts the validator service, the mint scheduler and the lookup client. |
+| `set-standby` | Accountable Node | Makes this machine a standby machine: its write routes answer 503, it writes no block of its own and receives the active machine's blocks. |
+
+A machine of the Accountable Node whose config has a `cluster` section starts standby and becomes active by `set-active`. A machine without a `cluster` section becomes active by itself at the end of its start. `set-active` does not yet check the other machines of the cluster: the operator makes the active machine standby first, then the other one active.
+
+On Windows, used for development only, the node listens on a named pipe whose name is derived from the same config value.
 
 ## Environment variables
 

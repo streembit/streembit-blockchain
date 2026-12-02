@@ -5,6 +5,7 @@ import 'dotenv/config';
 import { main } from './node/src/app/appstart';
 import { logger } from './node/src/common/util/logger';
 import { shutdownVerifyPool } from './node/src/common/services/verifypool';
+import { stopCommandChannel } from './node/src/api/command';
 
 async function start() {
     // Start the node
@@ -15,6 +16,8 @@ async function start() {
     const shutdown = async (sig: string) => {
         try {
             logger.info(`[main start] received ${sig}, shutting down...`);
+            // Closes the operator command socket, which removes its file on Linux
+            await stopCommandChannel();
             await shutdownVerifyPool();
             logger.info("[main start] shutdown complete");
             await logger.dispose();

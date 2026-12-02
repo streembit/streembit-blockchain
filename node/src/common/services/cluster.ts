@@ -9,9 +9,12 @@
  * Every machine of the Accountable Node starts standby; joinCluster, called at the end of the node's start, is
  * where a machine becomes active.
  *
- * MOCK: joinCluster makes the machine without a cluster section active and nothing changes the status after that.
- * The operator command and the lease will change it through setStatus; getNodeStatus and the event stay as they
- * are for their callers.
+ * The operator changes the status of a running machine with the commands set-active and set-standby
+ * (makeActive, makeStandby).
+ *
+ * MOCK: joinCluster makes the machine without a cluster section active. makeActive sets the status at once: the
+ * catch-up to the cluster's height and the check that no other machine is active come before it later. The lease
+ * will change the status through setStatus as well; getNodeStatus and the event stay as they are for their callers.
  */
 
 import { EventEmitter } from 'node:events';
@@ -68,6 +71,33 @@ export async function joinCluster(): Promise<void> {
     if (getNodeStatus() === NodeStatus.STANDBY && ClusterMachines().length === 0) {
         setStatus(NodeStatus.ACTIVE);
     }
+}
+
+/**
+ * Make this machine the active machine of the Accountable Node: the operator's command set-active. Returns the
+ * status after the call; a machine that is already active stays as it is and nothing is emitted.
+ */
+export async function makeActive(): Promise<NodeStatus> {
+    return changeStatus(NodeStatus.ACTIVE);
+}
+
+/**
+ * Make this machine a standby machine: the operator's command set-standby. From this moment the write routes
+ * refuse, the engine writes no block, and the services of the active machine stop on the status event. Returns
+ * the status after the call; a machine that is already standby stays as it is and nothing is emitted.
+ */
+export async function makeStandby(): Promise<NodeStatus> {
+    return changeStatus(NodeStatus.STANDBY);
+}
+
+function changeStatus(next: NodeStatus): NodeStatus {
+    if (getNodeStatus() === null) {
+        throw new AppError(ErrorCode.ERR_FORBIDDEN, 'A validator is not a machine of an Accountable Node and has no active or standby status');
+    }
+    if (getNodeStatus() !== next) {
+        setStatus(next);
+    }
+    return next;
 }
 
 /**

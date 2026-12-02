@@ -76,6 +76,8 @@ export interface TestConfigOverrides {
     cluster?: Array<{ url: string; self?: boolean }>;
     /** lookup section of the runtime config: the connection to the lookup worker; none by default */
     lookup?: { workerUrl: string; pollMs?: number; resyncEvery?: number };
+    /** commandSocket of the runtime config: the path of the operator command socket; none by default */
+    commandSocket?: string;
 }
 
 /** The genesis timestamp of the test policy files */
@@ -177,6 +179,7 @@ function createRuntimeConfigFile(keypairs: TestKeypairs, configPath: string, ove
         ...policySource,
         ...(overrides.cluster ? { cluster: overrides.cluster } : {}),
         ...(overrides.lookup ? { lookup: overrides.lookup } : {}),
+        ...(overrides.commandSocket ? { commandSocket: overrides.commandSocket } : {}),
         peers: overrides.peers ?? [],
         deposits: [
             {
