@@ -18,7 +18,7 @@ import {
     Network,
     PeerConfig
 } from './config';
-import { NodeIdentity, DepositRegistry, PeerInfo, PeerRole, NSkey, AccountableNodeData, AccountableNodeStatus, TxType, type Transaction, type ValidatorInfo, type ValidatorData } from 'streembit-bc-types';
+import { NodeIdentity, PeerInfo, PeerRole, NSkey, AccountableNodeData, AccountableNodeStatus, TxType, type Transaction, type ValidatorInfo, type ValidatorData } from 'streembit-bc-types';
 import { validateKeyPair, publicKeyOwnsAddress } from 'streembit-bc-sdk';
 import { AppError, ErrorCode } from '../errors/index';
 import { logger } from '../util/logger';
@@ -29,9 +29,6 @@ import { validateTransactionSignatures } from '../../core/transaction/validators
 
 interface IRegistryProvider {
     getCurrentNodeIdentity(): Promise<NodeIdentity>;
-    getAccountableNodes(): Promise<NodeIdentity[]>;
-    getCreatorDeposit(nodeId: string): Promise<DepositRegistry | null>;
-    getDeposits(): Promise<DepositRegistry[] | null>;
 }
 
 const VALID_ROLES = new Set(['validator', 'creator']);
@@ -110,67 +107,7 @@ class RegistryProvider implements IRegistryProvider {
         else {
             return this.nodeIdentity;
         }
-    }
-
-    async getAccountableNodes(): Promise<NodeIdentity[]> {
-        // TODO: Implement creator registry scanning
-        // Bootstrap mode: Return current node if it's a creator
-        const identity = await this.getCurrentNodeIdentity();
-
-        if (identity.role === 'creator') {
-            logger.info('[Registry] Bootstrap mode: Using current node as sole creator');
-            return [identity];
-        }
-
-        logger.warn('[Registry] No creators on-chain and current node is not a creator');
-        return [];
-    }
-
-    async getCreatorDeposit(nodeId: string): Promise<DepositRegistry | null> {
-        // On-chain source of truth: accountable_node_v1 stores AccountableNodeData at NSkey.accountableNodeData(nodeId)
-        try {
-            const nodeData = await readAccountableNode(nodeId);
-            if (!nodeData) {
-                return null;
-            }
-
-            if (!nodeData.deposit || !nodeData.deposit.depositFrom) {
-                throw new Error(`Accountable node ${nodeId} data missing deposit.depositFrom`);
-            }
-            if (!nodeData.deposit.amount) {
-                throw new Error(`Accountable node ${nodeId} data missing deposit.amount`);
-            }
-
-            return {
-                nodeId: nodeData.nodeId,
-                SBRIT: nodeData.deposit.amount,
-                address: nodeData.deposit.depositFrom,
-                verifications: []
-            };
-        } catch (error) {
-            logger.error('[Registry] Failed to load creator deposit from chain', { nodeId, error });
-            return null;
-        }
-    }
-
-    async getDeposits(): Promise<DepositRegistry[] | null> {
-        // On-chain source of truth: list of ACTIVE accountable nodes is stored at NSkey.accountableNodeList()
-        // Each node's deposit is in AccountableNodeData.deposit (amount, depositFrom).
-        const identity = await this.getCurrentNodeIdentity();
-
-        if (identity.role !== 'creator') {
-            return [];
-        }
-
-        try {
-            const nodes = await readActiveAccountableNodes();
-            const deposits = await Promise.all(nodes.map(async (node) => this.getCreatorDeposit(node.nodeId)));
-            return deposits.filter((d): d is DepositRegistry => d !== null);
-        } catch (error) {
-            logger.error('[Registry] Failed to load deposits list from chain', { error });
-            return [];
-        }
-    }
+    }  
 }
 
 
@@ -343,29 +280,12 @@ export async function verifyANSignature(tx: Transaction): Promise<void> {
 }
 
 /**
- * Get all creators/accountable nodes in the network
- */
-export async function getAccountableNodes(): Promise<NodeIdentity[]> {
-    return getProvider().getAccountableNodes();
-}
-
-/**
  * Get the current network
  */
 export function getNetwork(): string {
     return Network() || 'devnet';
 }
 
-/**
- * Get creator deposit information by nodeId
- */
-export async function getCreatorDeposit(nodeId: string): Promise<DepositRegistry | null> {
-    return getProvider().getCreatorDeposit(nodeId);
-}
-
-export async function getDeposits(): Promise<DepositRegistry[] | null> {
-    return getProvider().getDeposits();
-}
 
 function mapPeerConfig(config: PeerConfig): PeerInfo {
     return {

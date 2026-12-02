@@ -248,7 +248,9 @@ function getService(): ValidatorService {
 
 /**
  * Initialize the validator service
- * Must be called by bootstrap before using validator functions
+ * Called by the application start (app/appstart.ts) when this machine becomes the active machine of the
+ * Accountable Node, and by the Accountable Node's bootstrap script; shutdownValidatorSrvc is its counterpart when
+ * the machine becomes standby
  *
  * This function:
  * 1. Loads the validators that may attest (network validators - no private keys)

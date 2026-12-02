@@ -3,8 +3,8 @@
  *
  * A module asks the status in one of two ways. What must be right at the moment of an act (writing a block,
  * accepting a transaction) asks getNodeStatus or requireActive at that act. What only runs while the machine is
- * active (the mint scheduler, the lookup client) is started and stopped on the status event, registered with
- * onNodeStatusChange.
+ * active (the validator service, the mint scheduler, the lookup client) is started and stopped on the status
+ * event, registered with onNodeStatusChange.
  *
  * MOCK: the status is set once at start and nothing changes it yet; joinCluster announces it. The operator command
  * and the lease will change it through setStatus; getNodeStatus and the event stay as they are for their callers.

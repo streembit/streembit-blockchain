@@ -8,7 +8,7 @@
  *
  * main() then registers the listener for the machine's status and joins the cluster: the cluster service
  * announces when this machine becomes active or standby, and the services that only the active machine runs
- * (the mint scheduler, the lookup client) are started and stopped on that event.
+ * (the validator service, the mint scheduler, the lookup client) are started and stopped on that event.
  *
  * This file coordinates only: it calls the init of each service and holds no logic of theirs. The process
  * signals (SIGINT, SIGTERM) are handled in index.ts.
@@ -20,7 +20,7 @@ import {
     type ConfigInitParams, type NetworkName,
     IsValidatorIdentity, IsCreatorIdentity
 } from "../common/services/config";
-import { initCluster, joinCluster, onNodeStatusChange, getNodeStatus, NodeStatus } from "../common/services/cluster";
+import { initCluster, joinCluster, onNodeStatusChange, NodeStatus } from "../common/services/cluster";
 import { logger, initLogger } from "../common/util/logger";
 import { makeStorage } from "../storage/factory";
 import { configureStorage } from "../storage/index";
@@ -30,9 +30,9 @@ import { initTransactionBatcher } from "../mempool/TransactionBatcher";
 import { initializeContractServiceHandlers } from "../core/contract/ContractEngine";
 import { startExternalServer } from "../api/rest/index";
 import { getPeerMesh } from "../api/rest/service/PeerMesh";
-import { initRegistry, getCurrentNodeIdentity, getAccountableNodes, getDeposits, getPeers } from "../common/services/registry";
+import { initRegistry, getCurrentNodeIdentity, getPeers } from "../common/services/registry";
 import { writeBootstrapPolicy } from "../core/utils/genesis_helper";
-import { initValidatorSrvc } from "../consensus/validators/ValidatorService";
+import { initValidatorSrvc, shutdownValidatorSrvc } from "../consensus/validators/ValidatorService";
 import { initVerifyPool } from "../common/services/verifypool";
 import { initValidatorNode } from "../consensus/validators/ValidatorNode";
 import * as Synchronizer from '../consensus/integration/Synchronizer';
@@ -150,10 +150,10 @@ export async function openNodeStorage(): Promise<void> {
 }
 
 /**
- * The node's runtime, on the config and storage initNodeConfig and openNodeStorage prepared: the validator service and mempool (creator), the peer
- * mesh and block transport, the validator node listener (validator), the engine, the contract handlers, the
- * external server and the block consumer. The mint scheduler and the lookup client are not started here: they
- * follow the machine's status (onNodeStatus).
+ * The node's runtime, on the config and storage initNodeConfig and openNodeStorage prepared: the mempool (a machine
+ * of the Accountable Node), the peer mesh and block transport, the validator node listener (validator), the
+ * engine, the contract handlers, the external server and the block consumer. The validator service, the mint
+ * scheduler and the lookup client are not started here: they follow the machine's status (onNodeStatus).
  */
 export async function startNodeRuntime(): Promise<void> {
         // The status this machine starts with, held by the cluster service
@@ -165,27 +165,8 @@ export async function startNodeRuntime(): Promise<void> {
         const identity = await getCurrentNodeIdentity();
         logger.info("[appstart] current node identity resolved", { nodeId: identity.nodeId, role: identity.role });
 
-        // The machine that produces blocks: the creator role, and not a standby machine of the Accountable Node's cluster
-        const isCreator: boolean = getNodeStatus() === NodeStatus.ACTIVE;
-        const isStandby: boolean = getNodeStatus() === NodeStatus.STANDBY;
-        logger.info(`[appstart] isCreator=${isCreator} isStandby=${isStandby}`);
-
         // The signature checks of intake, set checks and inbound blocks run on worker threads
         initVerifyPool();
-
-        if (isCreator) {
-            //Initialize these for accountable nodes - NOT for validators
-            // Load accountable nodes from registry
-            const accountableNodes = await getAccountableNodes();
-            logger.debug(`[appstart] Loaded ${accountableNodes.length} accountable nodes`);
-
-            // populate the deposits list
-            const deposits = await getDeposits();
-            logger.debug(`[appstart] Loaded ${deposits ? deposits.length : '0'} accountable node deposits`);
-
-            // initialize the validator service
-            await initValidatorSrvc();
-        }
 
         if (IsCreatorIdentity()) {
             // The mempool runs on every machine of the Accountable Node: the pool is the queue, the batcher pulls
@@ -243,20 +224,24 @@ export async function startNodeRuntime(): Promise<void> {
 
 /**
  * The machine became active or standby: start or stop the services that only the active machine of the
- * Accountable Node runs. The mint scheduler submits the mint transactions; the lookup client is the bridge between
- * the contracts' lookup request cells and the lookup worker, and is off without a lookup config. A failure is
- * logged and the node keeps running: this is called from the status event, where nothing awaits it.
+ * Accountable Node runs. The validator service asks a validator to attest each set, and without it no block is
+ * produced, so it starts first and stops last; the mint scheduler submits the mint transactions; the lookup client
+ * is the bridge between the contracts' lookup request cells and the lookup worker, and is off without a lookup
+ * config. A failure is logged and the node keeps running: this is called from the status event, where nothing
+ * awaits it. When the validator service fails to start, the two others are not started.
  */
 export async function onNodeStatus(status: NodeStatus): Promise<void> {
     try {
         if (status === NodeStatus.ACTIVE) {
-            logger.info("[appstart] This machine is active: starting the mint scheduler and the lookup client");
+            logger.info("[appstart] This machine is active: starting the validator service, the mint scheduler and the lookup client");
+            await initValidatorSrvc();
             await startMintScheduler();
             await startLookupClient();
         } else {
-            logger.info("[appstart] This machine is standby: stopping the mint scheduler and the lookup client");
-            stopMintScheduler();
+            logger.info("[appstart] This machine is standby: stopping the lookup client, the mint scheduler and the validator service");
             stopLookupClient();
+            stopMintScheduler();
+            await shutdownValidatorSrvc();
         }
     } catch (error) {
         logger.error(`[appstart] The services of the ${status} status failed to start or stop: ${error instanceof Error ? error.message : String(error)}`);
