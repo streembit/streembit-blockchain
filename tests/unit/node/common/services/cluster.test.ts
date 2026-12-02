@@ -1,7 +1,8 @@
 // tests/unit/node/common/services/cluster.test.ts
-// Verifies the cluster service: the status a machine starts with, and what joinCluster announces through the status
-// event. A machine of the Accountable Node without a cluster section is the active one and joinCluster announces
-// it; a machine with a cluster section stays standby and nothing is announced; a validator has no status.
+// Verifies the cluster service: the status a machine starts with, and what joinCluster does. Every machine of the
+// Accountable Node starts standby; joinCluster makes the one without a cluster section active and announces it
+// through the status event; a machine with a cluster section stays standby and nothing is announced; a validator
+// has no status.
 
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, initTestConfig, cleanupTestEnvironment } from '../../../../setup/testEnv';
@@ -23,25 +24,27 @@ describe('Cluster service on a machine of the Accountable Node without a cluster
 
     afterAll(() => cleanupTestEnvironment('cluster-single'));
 
-    it('starts active and announces nothing before the node joins the cluster', () => {
-        expect(getNodeStatus()).toBe(NodeStatus.ACTIVE);
+    it('starts standby, refuses what only the active machine does, and announces nothing before it joins', () => {
+        expect(getNodeStatus()).toBe(NodeStatus.STANDBY);
         expect(announced).toHaveLength(0);
+        expect(() => requireActive()).toThrow();
+    });
+
+    it('joinCluster makes it active and announces that to every registered listener, once', async () => {
+        const second: NodeStatus[] = [];
+        onNodeStatusChange(status => { second.push(status); });
+        await joinCluster();
+        expect(getNodeStatus()).toBe(NodeStatus.ACTIVE);
+        expect(announced).toEqual([NodeStatus.ACTIVE]);
+        expect(second).toEqual([NodeStatus.ACTIVE]);
         expect(() => requireActive()).not.toThrow();
     });
 
-    it('joinCluster announces active to a registered listener, once', async () => {
-        await joinCluster();
-        expect(announced).toEqual([NodeStatus.ACTIVE]);
-        expect(getNodeStatus()).toBe(NodeStatus.ACTIVE);
-    });
-
-    it('every registered listener is called', async () => {
-        const second: NodeStatus[] = [];
-        onNodeStatusChange(status => { second.push(status); });
+    it('a second joinCluster on the active machine announces nothing', async () => {
         announced.length = 0;
         await joinCluster();
-        expect(announced).toEqual([NodeStatus.ACTIVE]);
-        expect(second).toEqual([NodeStatus.ACTIVE]);
+        expect(announced).toHaveLength(0);
+        expect(getNodeStatus()).toBe(NodeStatus.ACTIVE);
     });
 });
 

@@ -11,7 +11,7 @@ import { setupTests, initTestConfig, cleanupTestEnvironment } from '../../../../
 import { CreateUnsignedMultisigTx } from '../../../../../node/src/core/transaction/Transaction';
 import * as Store from '../../../../../node/src/storage/index';
 import { buildExternalServer } from '../../../../../node/src/api/rest/external';
-import { initCluster } from '../../../../../node/src/common/services/cluster';
+import { initCluster, joinCluster } from '../../../../../node/src/common/services/cluster';
 import { listPendingAt } from '../../../../../node/src/api/rest/service/MultisigClient';
 import { MULTISIG_ROUTES } from '../../../../../node/src/api/rest/routes/multisig';
 import { createSignedRequestHeaders } from '../../../../../node/src/api/rest/auth/peer-auth';
@@ -111,6 +111,7 @@ describe('Multisig routes', () => {
         await initRegistry();
         // The multisig write routes ask the cluster service whether this machine is the active one
         await initCluster();
+        await joinCluster();
         identity = await getCurrentNodeIdentity();
         sender = { publickey: identity.publicKey, privatekey: identity.privateKey as string };
 

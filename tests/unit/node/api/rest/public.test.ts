@@ -13,7 +13,7 @@ import { setupTests, initTestConfig, cleanupTestEnvironment } from '../../../../
 import '../../../../../node/src/core/transaction/Transaction';
 import * as Store from '../../../../../node/src/storage/index';
 import { buildExternalServer } from '../../../../../node/src/api/rest/external';
-import { initCluster } from '../../../../../node/src/common/services/cluster';
+import { initCluster, joinCluster } from '../../../../../node/src/common/services/cluster';
 import { PUBLIC_ROUTES } from '../../../../../node/src/api/rest/routes/public';
 import { StateBuilder } from '../../../../../node/src/consensus/engine/StateBuilder';
 import { computeBlockHash, createBlockIndex } from '../../../../../node/src/core/block/Block';
@@ -78,8 +78,9 @@ describe('Public API routes', () => {
 
     beforeAll(async () => {
         setupTests('public-routes', { corsOrigins: [WALLET_ORIGIN] });
-        // One machine, no cluster section: the active machine
+        // One machine, no cluster section: it starts standby and becomes the active machine when it joins
         await initCluster();
+        await joinCluster();
         await initRegistry();
 
         const db = await Store.makeStorage('memory', { type: 'memory' });

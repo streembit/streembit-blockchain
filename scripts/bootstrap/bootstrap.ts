@@ -36,7 +36,7 @@ import { existsSync, readFileSync } from 'fs';
 
 import { initNodeConfig, openNodeStorage } from '../../node/src/app/appstart';
 import { initVerifyPool, shutdownVerifyPool } from '../../node/src/common/services/verifypool';
-import { initCluster } from '../../node/src/common/services/cluster';
+import { initCluster, joinCluster } from '../../node/src/common/services/cluster';
 import { logger } from '../../node/src/common/util/logger';
 import { initTransactionPool } from '../../node/src/mempool/TransactionPool';
 import { initTransactionBatcher } from '../../node/src/mempool/TransactionBatcher';
@@ -143,7 +143,7 @@ function verifyIdentityIsPolicyAccountableNode(key: AccountableNodeKey, policy: 
  * the mint scheduler and the lookup client are not started; they start with the node (npm run dev:creator).
  */
 async function StartBootstrapRuntime(): Promise<void> {
-    // The status this machine starts with, held by the cluster service
+    // The status this machine starts with, held by the cluster service: standby until joinCluster below
     await initCluster();
 
     if (process.env.CONSENSUS_MODE !== 'instant') {
@@ -167,6 +167,9 @@ async function StartBootstrapRuntime(): Promise<void> {
     initializeContractServiceHandlers();
     await startExternalServer();
     await Synchronizer.startConsumer();
+
+    // The bootstrap must be the active machine to produce its blocks; no status listener is registered here, so the mint scheduler and the lookup client stay off
+    await joinCluster();
 }
 
 /**

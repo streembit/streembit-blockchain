@@ -6,8 +6,12 @@
  * active (the validator service, the mint scheduler, the lookup client) is started and stopped on the status
  * event, registered with onNodeStatusChange.
  *
- * MOCK: the status is set once at start and nothing changes it yet; joinCluster announces it. The operator command
- * and the lease will change it through setStatus; getNodeStatus and the event stay as they are for their callers.
+ * Every machine of the Accountable Node starts standby; joinCluster, called at the end of the node's start, is
+ * where a machine becomes active.
+ *
+ * MOCK: joinCluster makes the machine without a cluster section active and nothing changes the status after that.
+ * The operator command and the lease will change it through setStatus; getNodeStatus and the event stay as they
+ * are for their callers.
  */
 
 import { EventEmitter } from 'node:events';
@@ -43,24 +47,25 @@ export function onNodeStatusChange(listener: (status: NodeStatus) => void): void
 }
 
 /**
- * Set the status the machine starts with: a machine of the Accountable Node with a cluster section starts
- * standby, one without a cluster section is active. A validator has no status.
+ * Set the status the machine starts with: every machine of the Accountable Node starts standby. A validator has
+ * no status.
  */
 export async function initCluster(): Promise<void> {
-    status = IsCreatorIdentity() ? (ClusterMachines().length > 0 ? NodeStatus.STANDBY : NodeStatus.ACTIVE) : null;
+    status = IsCreatorIdentity() ? NodeStatus.STANDBY : null;
     initialized = true;
 }
 
 /**
- * Join the cluster: called once by the application start, after everything of the node is initialised.
+ * Join the cluster: called once by the application start, after everything of the node is initialised. This is
+ * where a machine becomes active.
  *
  * MOCK: for now it emulates that this machine has become the active machine of the cluster and emits the status
- * event. That holds for a machine without a cluster section; a machine with a cluster section stays standby and
- * nothing is emitted, and a validator has no status. The lease (acquired, lost) and the operator command will call
- * setStatus from here.
+ * event. That holds for a machine of the Accountable Node without a cluster section; a machine with a cluster
+ * section stays standby and nothing is emitted, and a validator has no status. The lease (acquired, lost) and the
+ * operator command will call setStatus from here.
  */
 export async function joinCluster(): Promise<void> {
-    if (getNodeStatus() === NodeStatus.ACTIVE) {
+    if (getNodeStatus() === NodeStatus.STANDBY && ClusterMachines().length === 0) {
         setStatus(NodeStatus.ACTIVE);
     }
 }
