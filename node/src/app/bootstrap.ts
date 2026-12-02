@@ -218,10 +218,8 @@ export async function startNodeRuntime(): Promise<void> {
         await initEngineService();
         logger.info(`Consensus engine started in mode: ${mode}`);
 
-        if (isCreator) {
-            // start the publisher at the Synchroniser
-            Synchronizer.startPublisher();
-        }
+        // The publisher decides by the node's role whether it starts, and by the machine's status whether it publishes
+        Synchronizer.startPublisher();
 
         // Contract service handlers must listen before any block can be applied: crash recovery,
         // inbound publishes on the external server and catch-up sync all replay contract calls,
