@@ -74,6 +74,8 @@ export interface TestConfigOverrides {
     sets?: { setSize?: number; setWaitMs?: number; poolLimit?: number };
     /** cluster section of the runtime config: the machines of the Accountable Node, one with self: true; none by default */
     cluster?: Array<{ url: string; self?: boolean }>;
+    /** lookup section of the runtime config: the connection to the lookup worker; none by default */
+    lookup?: { workerUrl: string; pollMs?: number; resyncEvery?: number };
 }
 
 /** The genesis timestamp of the test policy files */
@@ -174,6 +176,7 @@ function createRuntimeConfigFile(keypairs: TestKeypairs, configPath: string, ove
         ],
         ...policySource,
         ...(overrides.cluster ? { cluster: overrides.cluster } : {}),
+        ...(overrides.lookup ? { lookup: overrides.lookup } : {}),
         peers: overrides.peers ?? [],
         deposits: [
             {

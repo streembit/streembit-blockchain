@@ -2,7 +2,7 @@
 // Boots the node and handles the stop signals
 
 import 'dotenv/config';
-import { main } from './node/src/app/bootstrap';
+import { main } from './node/src/app/appstart';
 import { logger } from './node/src/common/util/logger';
 import { shutdownVerifyPool } from './node/src/common/services/verifypool';
 

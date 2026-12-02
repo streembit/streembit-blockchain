@@ -26,7 +26,7 @@ import 'dotenv/config';
 
 import { existsSync } from 'fs';
 
-import { initNodeConfig, openNodeStorage, startNodeRuntime } from '../../node/src/app/bootstrap';
+import { initNodeConfig, openNodeStorage, startNodeRuntime } from '../../node/src/app/appstart';
 import { shutdownVerifyPool } from '../../node/src/common/services/verifypool';
 import { logger } from '../../node/src/common/util/logger';
 import { BootstrapCallTxCreator } from '../../node/src/core/transaction/txcreators/BootstrapCallTxCreator';

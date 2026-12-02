@@ -1,10 +1,16 @@
 /**
  * Cluster service: the status of this machine in the Accountable Node's cluster, held in memory.
  *
- * MOCK: the status is set once at start and nothing changes it yet. The operator command and the lease will
- * change it; getNodeStatus stays as it is for its callers.
+ * A module asks the status in one of two ways. What must be right at the moment of an act (writing a block,
+ * accepting a transaction) asks getNodeStatus or requireActive at that act. What only runs while the machine is
+ * active (the mint scheduler, the lookup client) is started and stopped on the status event, registered with
+ * onNodeStatusChange.
+ *
+ * MOCK: the status is set once at start and nothing changes it yet; joinCluster announces it. The operator command
+ * and the lease will change it through setStatus; getNodeStatus and the event stay as they are for their callers.
  */
 
+import { EventEmitter } from 'node:events';
 import { IsCreatorIdentity, ClusterMachines } from './config';
 import { AppError, ErrorCode } from '../errors';
 
@@ -18,6 +24,24 @@ let initialized = false;
 // null on a validator: it is not a machine of an Accountable Node's cluster and has no status
 let status: NodeStatus | null = null;
 
+// The status event is local to the node: whether a machine is active or standby is internal
+const STATUS_EVENT = 'status';
+const statusEvents = new EventEmitter();
+
+/**
+ * The one place that changes the status: it stores the new status and emits the status event. Everything that
+ * makes this machine active or standby goes through it.
+ */
+function setStatus(next: NodeStatus): void {
+    status = next;
+    statusEvents.emit(STATUS_EVENT, next);
+}
+
+/** Register a listener that is called with the new status each time this machine becomes active or standby */
+export function onNodeStatusChange(listener: (status: NodeStatus) => void): void {
+    statusEvents.on(STATUS_EVENT, listener);
+}
+
 /**
  * Set the status the machine starts with: a machine of the Accountable Node with a cluster section starts
  * standby, one without a cluster section is active. A validator has no status.
@@ -25,6 +49,20 @@ let status: NodeStatus | null = null;
 export async function initCluster(): Promise<void> {
     status = IsCreatorIdentity() ? (ClusterMachines().length > 0 ? NodeStatus.STANDBY : NodeStatus.ACTIVE) : null;
     initialized = true;
+}
+
+/**
+ * Join the cluster: called once by the application start, after everything of the node is initialised.
+ *
+ * MOCK: for now it emulates that this machine has become the active machine of the cluster and emits the status
+ * event. That holds for a machine without a cluster section; a machine with a cluster section stays standby and
+ * nothing is emitted, and a validator has no status. The lease (acquired, lost) and the operator command will call
+ * setStatus from here.
+ */
+export async function joinCluster(): Promise<void> {
+    if (getNodeStatus() === NodeStatus.ACTIVE) {
+        setStatus(NodeStatus.ACTIVE);
+    }
 }
 
 /**

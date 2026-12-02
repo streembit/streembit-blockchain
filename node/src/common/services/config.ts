@@ -11,10 +11,10 @@
  
   # From project root:
   cd /mnt/d/dev/streembit-blockchain
-  STREEMBIT_NETWORK=testnet npx ts-node node/src/app/bootstrap.ts
+  STREEMBIT_NETWORK=testnet npx ts-node node/src/app/appstart.ts
 
   Or export the environment variable first:
-  export STREEMBIT_NETWORK=testnet npx ts-node node/src/app/bootstrap.ts
+  export STREEMBIT_NETWORK=testnet npx ts-node node/src/app/appstart.ts
 
  */
 

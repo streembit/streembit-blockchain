@@ -34,7 +34,7 @@ import 'dotenv/config';
 import { rm } from 'fs/promises';
 import { existsSync, readFileSync } from 'fs';
 
-import { initNodeConfig, openNodeStorage } from '../../node/src/app/bootstrap';
+import { initNodeConfig, openNodeStorage } from '../../node/src/app/appstart';
 import { initVerifyPool, shutdownVerifyPool } from '../../node/src/common/services/verifypool';
 import { initCluster } from '../../node/src/common/services/cluster';
 import { logger } from '../../node/src/common/util/logger';

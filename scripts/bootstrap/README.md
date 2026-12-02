@@ -11,7 +11,7 @@ Two scripts take part, each on its own machine:
 | The Accountable Node | `scripts/bootstrap/bootstrap.ts` | `npm run bootstrap` | the Accountable Node's identity key only |
 | Each genesis validator | `scripts/bootstrap/validator-bootstrap.ts` | `npm run bootstrap:validator` | that validator's identity key only |
 
-Both scripts run node code in their own process, with their own config and database. The validator's script starts the normal node (`node/src/app/bootstrap.ts`) as a validator. The Accountable Node's script starts only what the bootstrap needs, block production and the HTTP server; it does not start the mint scheduler or the lookup client, so the bootstrap produces the bootstrap blocks and nothing else. On top of that, each script does its own side of the bootstrap. The scripts are the authoritative definition of the process; this document is a summary.
+Both scripts run node code in their own process, with their own config and database. The validator's script starts the normal node (`node/src/app/appstart.ts`) as a validator. The Accountable Node's script starts only what the bootstrap needs, block production and the HTTP server; it does not start the mint scheduler or the lookup client, so the bootstrap produces the bootstrap blocks and nothing else. On top of that, each script does its own side of the bootstrap. The scripts are the authoritative definition of the process; this document is a summary.
 
 ## The bootstrap policy
 
