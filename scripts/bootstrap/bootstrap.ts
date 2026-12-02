@@ -34,16 +34,16 @@ import 'dotenv/config';
 import { rm } from 'fs/promises';
 import { existsSync, readFileSync } from 'fs';
 
-import { initNodeConfig, openNodeStorage } from '../../node/src/app/bootstrap';
+import { initNodeConfig, openNodeStorage } from '../../node/src/app/appstart';
 import { initVerifyPool, shutdownVerifyPool } from '../../node/src/common/services/verifypool';
+import { initCluster, joinCluster } from '../../node/src/common/services/cluster';
 import { logger } from '../../node/src/common/util/logger';
 import { initTransactionPool } from '../../node/src/mempool/TransactionPool';
-import { initTransactionBatcher, getTransactionBatcher } from '../../node/src/mempool/TransactionBatcher';
+import { initTransactionBatcher } from '../../node/src/mempool/TransactionBatcher';
 import { getCurrentNodeIdentity, getPeers } from '../../node/src/common/services/registry';
 import { getPeerMesh } from '../../node/src/api/rest/service/PeerMesh';
 import { initBlockTransport } from '../../node/src/net/http/HttpBlockTransport';
-import { InstantEngine } from '../../node/src/consensus/engine/InstantEngine';
-import { registerEngine } from '../../node/src/consensus/engine/engine-service';
+import { initEngineService } from '../../node/src/consensus/engine/EngineService';
 import { initializeContractServiceHandlers } from '../../node/src/core/contract/ContractEngine';
 import { startExternalServer } from '../../node/src/api/rest/index';
 import * as Synchronizer from '../../node/src/consensus/integration/Synchronizer';
@@ -143,6 +143,9 @@ function verifyIdentityIsPolicyAccountableNode(key: AccountableNodeKey, policy: 
  * the mint scheduler and the lookup client are not started; they start with the node (npm run dev:creator).
  */
 async function StartBootstrapRuntime(): Promise<void> {
+    // The status this machine starts with, held by the cluster service: standby until joinCluster below
+    await initCluster();
+
     if (process.env.CONSENSUS_MODE !== 'instant') {
         throw new Error(`Unknown consensus mode: ${process.env.CONSENSUS_MODE}`);
     }
@@ -156,14 +159,17 @@ async function StartBootstrapRuntime(): Promise<void> {
     getPeerMesh().initPeers(await getPeers(), identity.nodeId);
     await initBlockTransport();
 
-    const engine = new InstantEngine();
-    registerEngine(engine);
-    await engine.create();
-    getTransactionBatcher().registerSetConsumer((set) => engine.HandleSet(set));
+    // The engine service creates the engines and becomes the batcher's set consumer
+    await initEngineService();
+
+    Synchronizer.startPublisher();
 
     initializeContractServiceHandlers();
     await startExternalServer();
     await Synchronizer.startConsumer();
+
+    // The bootstrap must be the active machine to produce its blocks; no status listener is registered here, so the mint scheduler and the lookup client stay off
+    await joinCluster();
 }
 
 /**

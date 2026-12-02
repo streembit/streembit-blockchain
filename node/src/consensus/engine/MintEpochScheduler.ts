@@ -1,7 +1,8 @@
 /**
  * Mint Epoch Scheduler
  *
- * Runs ONLY on creator nodes (IsCreatorIdentity() === true)
+ * Runs only while this machine is the active machine of the Accountable Node: the application start
+ * (app/appstart.ts) starts it when the cluster service announces active and stops it when it announces standby.
  * Creates and submits mint transactions at scheduled intervals
  *
  * Service pattern - no dependency injection
@@ -25,7 +26,7 @@ const TX_RETRY_DELAY_MS = 30000;
 
 /**
  * Start the mint scheduler
- * Called from bootstrap for creator nodes only
+ * Called by the application start when this machine becomes active
  */
 export async function startMintScheduler(): Promise<void> {
     if (schedulerActive) {
@@ -50,7 +51,7 @@ export async function startMintScheduler(): Promise<void> {
 
 /**
  * Stop the mint scheduler
- * Called during shutdown
+ * Called by the application start when this machine becomes standby, and by the scheduler itself when the issuance has ended
  */
 export function stopMintScheduler(): void {
     if (timer) {

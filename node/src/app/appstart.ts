@@ -1,16 +1,18 @@
 /**
- * Streembit — Bootstrap (Phase-1)
+ * Streembit - application start (Phase 1)
  *
- * Responsibilities:
- *  - Load config (network, chainId, ports, dataDir)
- *  - Build DI context (clock, crypto, storage, REST servers, propagation client)
- *  - Start inbound REST servers (public + internal)
- *  - Start consensus engine loop (instant mode) when ready
- *  - Handle graceful shutdown (SIGINT/SIGTERM)
+ * Starts the node in three steps, each a function the bootstrap scripts can also call:
+ *  - initNodeConfig: the config and the logger
+ *  - openNodeStorage: the storage and the registry
+ *  - startNodeRuntime: the services, the engines, the peer mesh, the HTTP server, the operator command channel
+ *    and the block consumer
  *
- * NOTE:
- *  - All imports from adapters/ should stay in di.ts. This file coordinates only.
- *  - Keep bootstrap minimal; no business logic here.
+ * main() then registers the listener for the machine's status and joins the cluster: the cluster service
+ * announces when this machine becomes active or standby, and the services that only the active machine runs
+ * (the validator service, the mint scheduler, the lookup client) are started and stopped on that event.
+ *
+ * This file coordinates only: it calls the init of each service and holds no logic of theirs. The process
+ * signals (SIGINT, SIGTERM) are handled in index.ts.
  */
 
 import {
@@ -19,30 +21,28 @@ import {
     type ConfigInitParams, type NetworkName,
     IsValidatorIdentity, IsCreatorIdentity
 } from "../common/services/config";
+import { initCluster, joinCluster, onNodeStatusChange, NodeStatus } from "../common/services/cluster";
 import { logger, initLogger } from "../common/util/logger";
 import { makeStorage } from "../storage/factory";
 import { configureStorage } from "../storage/index";
-import { Engine } from "../consensus/engine/Engine";
-import { InstantEngine } from '../consensus/engine/InstantEngine';
-import { registerEngine } from '../consensus/engine/engine-service';
+import { initEngineService } from '../consensus/engine/EngineService';
 import { initTransactionPool } from "../mempool/TransactionPool";
-import { initTransactionBatcher, getTransactionBatcher } from "../mempool/TransactionBatcher";
+import { initTransactionBatcher } from "../mempool/TransactionBatcher";
 import { initializeContractServiceHandlers } from "../core/contract/ContractEngine";
 import { startExternalServer } from "../api/rest/index";
 import { getPeerMesh } from "../api/rest/service/PeerMesh";
-import { initRegistry, getCurrentNodeIdentity, getAccountableNodes, getDeposits, getPeers } from "../common/services/registry";
+import { initRegistry, getCurrentNodeIdentity, getPeers } from "../common/services/registry";
 import { writeBootstrapPolicy } from "../core/utils/genesis_helper";
-import { initValidatorSrvc } from "../consensus/validators/ValidatorService";
+import { initValidatorSrvc, shutdownValidatorSrvc } from "../consensus/validators/ValidatorService";
 import { initVerifyPool } from "../common/services/verifypool";
 import { initValidatorNode } from "../consensus/validators/ValidatorNode";
 import * as Synchronizer from '../consensus/integration/Synchronizer';
 import { initBlockTransport } from "../net/http/HttpBlockTransport";
-import { startMintScheduler } from "../consensus/engine/MintEpochScheduler";
-import { startLookupClient } from "../accountable_node/LookupClient";
+import { startMintScheduler, stopMintScheduler } from "../consensus/engine/MintEpochScheduler";
+import { startLookupClient, stopLookupClient } from "../accountable_node/LookupClient";
+import { startCommandChannel } from "../api/command";
 
-void startMintScheduler;
-
-const ALLOWED_FLAGS = new Set(["--config", "--data-dir", "--network", "--rest-host", "--cli"]);
+const ALLOWED_FLAGS = new Set(["--config", "--data-dir", "--network", "--rest-host"]);
 
 // for TypeScript compiler
 
@@ -65,11 +65,6 @@ function parseCliArgs(): ConfigInitParams {
         // Validate flag
         if (!ALLOWED_FLAGS.has(flag)) {
             throw new Error(`Unknown CLI flag: ${flag}`);
-        }
-
-        // Skip --cli flag (used for CLI mode detection)
-        if (flag === "--cli") {
-            continue;
         }
 
         // Extract value
@@ -122,14 +117,14 @@ export async function initNodeConfig(params?: ConfigInitParams): Promise<void> {
         initLogger({ logFile: "streembit_bc_log", maxFileSize: LogMaxFileSize(), maxFileCount: LogMaxFileCount() });
 
         const resolutionMeta = ConfigResolution();
-        logger.info("[bootstrap] config sources", { ...resolutionMeta });
+        logger.info("[appstart] config sources", { ...resolutionMeta });
 
         // 1) Load configuration - using service pattern with individual getter functions
         const network = Network();
         const chainId = ChainId();
-        logger.info(`[bootstrap] network=${network} chainId=${chainId}`);
+        logger.info(`[appstart] network=${network} chainId=${chainId}`);
         const dataDir = DataDir();
-        logger.info(`[bootstrap] dataDir=${dataDir}`);
+        logger.info(`[appstart] dataDir=${dataDir}`);
 }
 
 /**
@@ -157,40 +152,29 @@ export async function openNodeStorage(): Promise<void> {
 }
 
 /**
- * The node's runtime, on the config and storage initNodeConfig and openNodeStorage prepared: the validator service and mempool (creator), the peer
- * mesh and block transport, the validator node listener (validator), the engine, the contract handlers, the
- * external server, the block consumer and the mint scheduler (creator).
+ * The node's runtime, on the config and storage initNodeConfig and openNodeStorage prepared: the mempool (a machine
+ * of the Accountable Node), the peer mesh and block transport, the validator node listener (validator), the
+ * engine, the contract handlers, the external server and the block consumer. The validator service, the mint
+ * scheduler and the lookup client are not started here: they follow the machine's status (onNodeStatus).
  */
 export async function startNodeRuntime(): Promise<void> {
+        // The status this machine starts with, held by the cluster service
+        await initCluster();
+
         const isValidator: boolean = IsValidatorIdentity();
-        logger.info(`[bootstrap] isValidator=${isValidator}`);
+        logger.info(`[appstart] isValidator=${isValidator}`);
 
         const identity = await getCurrentNodeIdentity();
-        logger.info("[bootstrap] current node identity resolved", { nodeId: identity.nodeId, role: identity.role });
-
-        const isCreator: boolean = IsCreatorIdentity();
-        logger.info(`[bootstrap] isCreator=${isCreator}`);
+        logger.info("[appstart] current node identity resolved", { nodeId: identity.nodeId, role: identity.role });
 
         // The signature checks of intake, set checks and inbound blocks run on worker threads
         initVerifyPool();
 
-        if (isCreator) {
-            //Initialize these for accountable nodes - NOT for validators
-            // Load accountable nodes from registry
-            const accountableNodes = await getAccountableNodes();
-            logger.debug(`[bootstrap] Loaded ${accountableNodes.length} accountable nodes`);
-
-            // populate the deposits list
-            const deposits = await getDeposits();
-            logger.debug(`[bootstrap] Loaded ${deposits ? deposits.length : '0'} accountable node deposits`);
-
-            // initialize the validator service
-            await initValidatorSrvc();
-
-            // The mempool runs on the creator only: the pool is the queue, the batcher pulls sets from it for
-            // the engine, which registers as the batcher's set consumer below.
+        if (IsCreatorIdentity()) {
+            // The mempool runs on every machine of the Accountable Node: the pool is the queue, the batcher pulls
+            // sets from it for the engine service, which becomes the batcher's set consumer below.
             const transactionPool = initTransactionPool();
-            logger.info(`[bootstrap] TransactionPool initialized with size limit: ${transactionPool.getStats().maxSize}`);
+            logger.info(`[appstart] TransactionPool initialized with size limit: ${transactionPool.getStats().maxSize}`);
             initTransactionBatcher();
         }
 
@@ -213,25 +197,12 @@ export async function startNodeRuntime(): Promise<void> {
 
         const mode = process.env.CONSENSUS_MODE;
 
-        let engine: Engine;
-
-        if (mode === 'instant') {
-            engine = new InstantEngine();
-        } else if (mode === 'epoch') {
-            throw new Error(`Engine ${mode} is not implemented yet`);
-        } else {
-            throw new Error(`Unknown consensus mode: ${mode}`);
-        }
-
-        registerEngine(engine);
-        await engine.create();
+        // The engine service creates the engines of this node and hands sets and inbound blocks to the right one
+        await initEngineService();
         logger.info(`Consensus engine started in mode: ${mode}`);
 
-        // The creator's engine consumes the sets the batcher cuts, one at a time in cut order
-        if (isCreator) {
-            getTransactionBatcher().registerSetConsumer((set) => engine.HandleSet(set));
-            logger.info('[bootstrap] Engine registered as the transaction set consumer');
-        }
+        // The publisher decides by the node's role whether it starts, and by the machine's status whether it publishes
+        Synchronizer.startPublisher();
 
         // Contract service handlers must listen before any block can be applied: crash recovery,
         // inbound publishes on the external server and catch-up sync all replay contract calls,
@@ -242,37 +213,60 @@ export async function startNodeRuntime(): Promise<void> {
 
         // Start the external P2P server (signed peer endpoints: publish, blocks, latest, attest)
         await startExternalServer();
-        logger.info('[bootstrap] External P2P server started');
+        logger.info('[appstart] External P2P server started');
+
+        // The operator command channel: a local socket, when the config names one
+        await startCommandChannel();
 
         // Start consuming blocks from transport (catch-up sync + periodic tip polling)
         await Synchronizer.startConsumer();
-        logger.info('[bootstrap] Block consumer started');
-
-        // Start mint scheduler for creator nodes
-        if (isCreator) {
-            logger.info("[bootstrap] Starting mint epoch scheduler (creator node)...");
-            await startMintScheduler();
-            logger.info("[bootstrap] Mint epoch scheduler started");
-
-            // The bridge between the contracts' lookup request cells and the lookup worker; off without a lookup config
-            await startLookupClient();
-        }
+        logger.info('[appstart] Block consumer started');
 
         // REST API server startup
         const restConfig = RestConfig();
-        logger.info(`[bootstrap] REST config: publicPort=${restConfig.publicPort}`);
+        logger.info(`[appstart] REST config: publicPort=${restConfig.publicPort}`);
 }
 
-/** A node: its base, then its runtime */
+/**
+ * The machine became active or standby: start or stop the services that only the active machine of the
+ * Accountable Node runs. The validator service asks a validator to attest each set, and without it no block is
+ * produced, so it starts first and stops last; the mint scheduler submits the mint transactions; the lookup client
+ * is the bridge between the contracts' lookup request cells and the lookup worker, and is off without a lookup
+ * config. A failure is logged and the node keeps running: this is called from the status event, where nothing
+ * awaits it. When the validator service fails to start, the two others are not started.
+ */
+export async function onNodeStatus(status: NodeStatus): Promise<void> {
+    try {
+        if (status === NodeStatus.ACTIVE) {
+            logger.info("[appstart] This machine is active: starting the validator service, the mint scheduler and the lookup client");
+            await initValidatorSrvc();
+            await startMintScheduler();
+            await startLookupClient();
+        } else {
+            logger.info("[appstart] This machine is standby: stopping the lookup client, the mint scheduler and the validator service");
+            stopLookupClient();
+            stopMintScheduler();
+            await shutdownValidatorSrvc();
+        }
+    } catch (error) {
+        logger.error(`[appstart] The services of the ${status} status failed to start or stop: ${error instanceof Error ? error.message : String(error)}`);
+    }
+}
+
+/** A node: its base, its runtime, then its place in the cluster */
 export async function main() {
     try {
         await initNodeConfig();
         await openNodeStorage();
         await startNodeRuntime();
+
+        // Everything is initialised: listen for the machine's status, then join the cluster, which announces it
+        onNodeStatusChange(status => { void onNodeStatus(status); });
+        await joinCluster();
     } catch (error) {
         const errorMsg = error instanceof Error ? error.message : String(error);
         const errorCode = error instanceof Error ? (error as any).code : undefined;
-        logger.error(`[bootstrap] Fatal error during initialization: ${errorMsg}`, { error, code: errorCode });
+        logger.error(`[appstart] Fatal error during initialization: ${errorMsg}`, { error, code: errorCode });
         await logger.dispose();
         process.exit(1);
     }

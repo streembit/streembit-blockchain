@@ -11,16 +11,15 @@
  
   # From project root:
   cd /mnt/d/dev/streembit-blockchain
-  STREEMBIT_NETWORK=testnet npx ts-node node/src/app/bootstrap.ts
+  STREEMBIT_NETWORK=testnet npx ts-node node/src/app/appstart.ts
 
   Or export the environment variable first:
-  export STREEMBIT_NETWORK=testnet npx ts-node node/src/app/bootstrap.ts
+  export STREEMBIT_NETWORK=testnet npx ts-node node/src/app/appstart.ts
 
  */
 
 import * as fs from "fs";
 import * as path from "path";
-import { isDeepStrictEqual } from "node:util";
 
 import { type PeerRole, type BootstrapPolicy, type BootstrapPolicyFile, BOOTSTRAP_MIN_VALIDATORS, MAX_ALLOWED_SIGNATURES } from 'streembit-bc-types';
 import { AppError, ErrorCode } from '../errors/index';
@@ -40,7 +39,7 @@ export interface NodeConsensusConfig {
 }
 
 /**
- * The transaction set values; a top-level section, applied at runtime by a config reload (SIGHUP).
+ * The transaction set values; a top-level section.
  * A set of setSize transactions becomes one block; the in-block state view applies them in order.
  * The deadline of a set is setTimeoutMs plus setTxBudgetMs per transaction (SetDeadlineMs): the creator waits
  * that long for the validator's answer, and the validator drops a set it cannot answer within it.
@@ -86,7 +85,7 @@ export interface TestScriptConfig {
 
 export interface NodeIdentityConfig {
     nodeId: string;
-    role: 'creator' | 'validator' | 'public';
+    role: 'creator' | 'validator';
     publicKey: string;
     privkeyEnv: string;  // Environment variable name for private key
     deposit: string; // Deposit amount in SBRIT
@@ -109,6 +108,17 @@ export interface LookupConfig {
     resyncEvery?: number;
 }
 
+/**
+ * One machine of the Accountable Node's cluster: the machines that run the same node identity and key, one
+ * active and the others standby. The list is the same on every machine except for the self mark.
+ */
+export interface ClusterMachineConfig {
+    // Base URL of the machine's server, for example http://100.64.0.1:8080
+    url: string;
+    // true on the entry of this machine, on exactly one entry
+    self?: boolean;
+}
+
 export interface NodeConfig {
     version: number;
     network: NetworkName;
@@ -118,7 +128,7 @@ export interface NodeConfig {
     // Current node's identity
     identity: NodeIdentityConfig;
     consensus: NodeConsensusConfig;
-    // Transaction set values of the creator; required, reloadable
+    // Transaction set values of the creator; required
     sets: SetsConfig;
     // placeholder; Phase - 1 uses REST only
     p2p?: { enabled?: boolean };
@@ -128,7 +138,7 @@ export interface NodeConfig {
     // The policy file of the network: its bootstrap policy and genesis timestamp, the same on every node.
     // registry: policyFile is the name of a published policy, loaded from the installed registry package
     // local: policyFile is the path of a policy file on disk; devnet only
-    // Both are required in a node config file (validatePolicySource); the user mode config has none
+    // Both are required in a node config file (validatePolicySource)
     policyMode?: PolicyMode,
     policyFile?: string,
     peers: PeerConfig[],
@@ -136,16 +146,16 @@ export interface NodeConfig {
     testScript?: TestScriptConfig,
     // Optional lookup worker connection; creator only
     lookup?: LookupConfig,
-    // Optional log level; takes precedence over the LOGLEVEL environment variable and is applied again on a config reload
+    // Optional cluster of the Accountable Node's machines; creator only. Absent, the node is one machine, always active
+    cluster?: ClusterMachineConfig[],
+    // Optional path of the operator command socket: a socket file on Linux; on Windows the pipe name is derived from it. Absent, the node takes no operator commands
+    commandSocket?: string,
+    // Optional log level; takes precedence over the LOGLEVEL environment variable
     logLevel?: LogLevel,
-    // Optional log file rotation: size of one file in pino-roll units (k, m, g; default 50m) and the number of rotated files kept (default 20); need a restart
+    // Optional log file rotation: size of one file in pino-roll units (k, m, g; default 50m) and the number of rotated files kept (default 20)
     logMaxFileSize?: string,
     logMaxFileCount?: number
 }
-
-export type ConfigReloadResult =
-    | { ok: true; changed: string[]; restartRequired: string[]; revert: () => void }
-    | { ok: false; reason: string };
 
 const LOG_LEVELS: LogLevel[] = ['error', 'warn', 'info', 'debug', 'trace'];
 
@@ -154,15 +164,6 @@ const DEFAULT_LOG_MAX_FILE_SIZE = '50m';
 const DEFAULT_LOG_MAX_FILE_COUNT = 20;
 // pino-roll size: a number with an optional k, m or g unit
 const LOG_MAX_FILE_SIZE_PATTERN = /^[0-9]+[kmg]?$/;
-// Top-level fields read once at start, by the logger and by the lookup client; a reload reports a change as restart required
-const RESTART_REQUIRED_FIELDS = ['logMaxFileSize', 'logMaxFileCount', 'lookup'] as const;
-
-// Fields that define who the node is and which chain it is on; a reload that changes any of them is rejected
-const IMMUTABLE_FIELDS = ['identity', 'network', 'chainId', 'dataDir', 'consensus', 'policyMode', 'policyFile'] as const;
-
-// rest fields bound when the HTTP servers start; a reload reports changes to them but does not apply them
-const RESTART_REQUIRED_REST_FIELDS = ['host', 'publicPort', 'corsOrigins'] as const;
-
 type ResolutionSource = 'cli' | 'env' | 'config' | 'default';
 
 interface ValueResolution<T> {
@@ -306,10 +307,6 @@ let configInstance: ResolvedNodeConfig | null = null;
 // The policy file the config names, loaded at its first use
 let policyFileInstance: BootstrapPolicyFile | null = null;
 let configMeta: ConfigResolutionMeta | null = null;
-// The file the node started with; a reload rereads the same file
-let configFilePath: string | null = null;
-// The log level before the config file's logLevel was applied (LOGLEVEL, NODE_ENV or initLogger); a reload without logLevel returns to it
-let startupLogLevel: LogLevel | null = null;
 
 function ensureValidNetworkName(network: string): asserts network is NetworkName {
     if (network !== 'devnet' && network !== 'testnet' && network !== 'mainnet') {
@@ -343,6 +340,51 @@ function validateSets(sets: SetsConfig | undefined): void {
  * The config names its policy file with policyMode and policyFile, both required. Local mode is for devnet only:
  * the nodes of a published network load the policy from the registry package.
  */
+/**
+ * The cluster section. The machines of a cluster sign with the node's own key and are looked up under the
+ * node's own id, so that id must be in the peers list with the creator role.
+ */
+function validateCluster(config: NodeConfig): void {
+    const cluster = config.cluster;
+    if (cluster === undefined) {
+        return;
+    }
+    if (config.identity.role !== 'creator') {
+        throw new Error(`Invalid config: the cluster section is for the creator role only; this node has role ${config.identity.role}`);
+    }
+    if (!Array.isArray(cluster) || cluster.length < 2) {
+        throw new Error('Invalid config: cluster must list at least two machines, this one included');
+    }
+    const urls = new Set<string>();
+    for (const machine of cluster) {
+        if (!machine || typeof machine.url !== 'string' || !isOrigin(machine.url)) {
+            throw new Error(`Invalid config: every cluster entry needs a url written as scheme://host[:port]; got ${JSON.stringify(machine)}`);
+        }
+        if (machine.self !== undefined && typeof machine.self !== 'boolean') {
+            throw new Error(`Invalid config: cluster entry ${machine.url} has a self value that is not true or false`);
+        }
+        if (urls.has(machine.url)) {
+            throw new Error(`Invalid config: cluster lists ${machine.url} more than once`);
+        }
+        urls.add(machine.url);
+    }
+    const selfCount = cluster.filter(machine => machine.self === true).length;
+    if (selfCount !== 1) {
+        throw new Error(`Invalid config: exactly one cluster entry must have "self": true, the entry of this machine; found ${selfCount}`);
+    }
+    const nodeId = config.identity.nodeId;
+    if (!(config.peers ?? []).some(peer => peer.nodeId === nodeId && (peer.roles ?? []).includes('creator'))) {
+        throw new Error(`Invalid config: with a cluster section the peers list must hold this node (${nodeId}) with the creator role; the machines of the cluster authenticate each other under it`);
+    }
+}
+
+/** The operator command socket: a file path, when given */
+function validateCommandSocket(commandSocket: string | undefined): void {
+    if (commandSocket !== undefined && (typeof commandSocket !== 'string' || commandSocket.trim().length === 0)) {
+        throw new Error('Invalid config: commandSocket must be the path of the operator command socket file, such as /run/streembit/node.sock');
+    }
+}
+
 function validatePolicySource(config: NodeConfig): void {
     if (config.policyMode !== 'local' && config.policyMode !== 'registry') {
         throw new Error(`Invalid config: policyMode "${String(config.policyMode)}" must be "local" or "registry"`);
@@ -396,7 +438,7 @@ function validateBootstrap(policy: BootstrapPolicy | undefined): void {
 }
 
 /**
- * Read and validate a config file. Startup and reload use this same function, so both apply the same rules.
+ * Read and validate a config file. A changed file takes effect at the next start of the process.
  */
 function loadValidatedConfig(configPath: string, networkSource: ResolutionSource): { config: ResolvedNodeConfig; meta: ConfigResolutionMeta } {
     const base = readConfigFile(configPath);
@@ -502,11 +544,11 @@ function loadValidatedConfig(configPath: string, networkSource: ResolutionSource
     }
 
     // Validate role
-    if (!['creator', 'validator', 'public'].includes(role)) {
+    if (!['creator', 'validator'].includes(role)) {
         throw new AppError(
             ErrorCode.ERR_ENV_VAR_INVALID,
-            'identity.role must be: creator, validator, or public',
-            { role, validRoles: ['creator', 'validator', 'public'] }
+            'identity.role must be: creator or validator',
+            { role, validRoles: ['creator', 'validator'] }
         );
     }
 
@@ -517,6 +559,8 @@ function loadValidatedConfig(configPath: string, networkSource: ResolutionSource
 
     validateSets(base.sets);
     validatePolicySource(base);
+    validateCluster(base);
+    validateCommandSocket(base.commandSocket);
 
     if (base.logLevel !== undefined && !LOG_LEVELS.includes(base.logLevel)) {
         throw new Error(`Invalid config: logLevel "${String(base.logLevel)}" is not a valid log level; use one of ${LOG_LEVELS.join(', ')}, or remove the field to keep the LOGLEVEL environment variable`);
@@ -563,7 +607,7 @@ function loadValidatedConfig(configPath: string, networkSource: ResolutionSource
 
 /**
  * Private function to get or create the singleton config instance.
- * This ensures the config is loaded exactly once; reloadConfig() replaces it.
+ * This ensures the config is loaded exactly once.
  */
 function getConfigInstance(): ResolvedNodeConfig {
     if (!configInstance) {
@@ -584,61 +628,8 @@ function getConfigInstance(): ResolvedNodeConfig {
         const loaded = loadValidatedConfig(configPath, networkSource);
         configInstance = loaded.config;
         configMeta = loaded.meta;
-        configFilePath = configPath;
     }
     return configInstance;
-}
-
-/**
- * Reread the config file the node started with and replace the cached config if it passes the startup validation.
- * Rejects the reload when a field in IMMUTABLE_FIELDS differs. Changes to the rest fields are reported in
- * restartRequired and not applied. Applies logLevel when the file sets it. On any error the current config is kept.
- */
-export function reloadConfig(): ConfigReloadResult {
-    try {
-        if (!configInstance || !configFilePath) {
-            throw new Error('config was not loaded from a file, nothing to reload');
-        }
-
-        const current = configInstance;
-        const next = loadValidatedConfig(configFilePath, configMeta?.networkSource ?? 'config').config;
-
-        const immutableChanged = IMMUTABLE_FIELDS.filter((field) => !isDeepStrictEqual(current[field], next[field]));
-        if (immutableChanged.length > 0) {
-            throw new Error(`fields that cannot change at runtime differ: ${immutableChanged.join(',')}`);
-        }
-
-        const restartRequired = [
-            ...RESTART_REQUIRED_REST_FIELDS.filter((field) => !isDeepStrictEqual(current.rest[field], next.rest[field])).map((field) => `rest.${field}`),
-            ...RESTART_REQUIRED_FIELDS.filter((field) => !isDeepStrictEqual(current[field], next[field]))
-        ];
-
-        const currentFields = current as unknown as Record<string, unknown>;
-        const nextFields = next as unknown as Record<string, unknown>;
-        const fieldNames = new Set([...Object.keys(currentFields), ...Object.keys(nextFields)]);
-        const changed = Array.from(fieldNames).filter((field) => field !== 'rest' && !isDeepStrictEqual(currentFields[field], nextFields[field]));
-
-        // The HTTP servers keep the rest values they started with, so the cached rest section stays as it is
-        configInstance = { ...next, rest: current.rest };
-
-        const previousLevel = logger.level();
-        const level = next.logLevel ?? startupLogLevel;
-        if (level) {
-            logger.setLevel(level);
-        }
-
-        // Restores the previous config and log level when applying the new config to the running services fails
-        const revert = (): void => {
-            configInstance = current;
-            logger.setLevel(previousLevel);
-        };
-
-        return { ok: true, changed, restartRequired, revert };
-    } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        logger.error(`[config] reload failed, keeping the current config: ${reason}`);
-        return { ok: false, reason };
-    }
 }
 
 // Export individual getter functions for each config value
@@ -681,10 +672,26 @@ export function Consensus(): NodeConsensusConfig {
 }
 
 /**
- * The creator's transaction set values. Read at every use so a config reload takes effect.
+ * The creator's transaction set values. The batcher, the pool and the set service read them at every use and keep no copy.
  */
 export function Sets(): SetsConfig {
     return getConfigInstance().sets;
+}
+
+/**
+ * The commandSocket value of a config file, read without starting the config service: no identity check, so no
+ * private key is needed. For the operator's command script, a separate short process that must not hold the
+ * node's key. Returns null when the file names no command socket.
+ */
+export function readCommandSocket(configPath: string): string | null {
+    const json = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { commandSocket?: string };
+    validateCommandSocket(json.commandSocket);
+    return json.commandSocket ?? null;
+}
+
+/** The path of the operator command socket, or null when the config has none: the node then takes no operator commands */
+export function CommandSocket(): string | null {
+    return getConfigInstance().commandSocket ?? null;
 }
 
 /** The lookup worker connection, or null when the config has none */
@@ -828,6 +835,11 @@ export function IsValidatorIdentity(): boolean {
     return identity.role === 'validator';
 }
 
+/** The other machines of the Accountable Node's cluster (this machine's own entry left out); empty without a cluster section */
+export function ClusterMachines(): ClusterMachineConfig[] {
+    return (getConfigInstance().cluster ?? []).filter(machine => machine.self !== true);
+}
+
 /**
  * Get the test script configuration (if available)
  * @returns The test script configuration or null if not defined
@@ -868,7 +880,6 @@ export function initConfig(params: ConfigInitParams): void {
     const config = getConfigInstance();
 
     // The config file's logLevel takes precedence over the LOGLEVEL environment variable
-    startupLogLevel = logger.level();
     if (config.logLevel) {
         logger.setLevel(config.logLevel);
     }
@@ -882,8 +893,6 @@ export function resetConfigForTesting(): void {
     configInstance = null;
     policyFileInstance = null;
     configMeta = null;
-    configFilePath = null;
-    startupLogLevel = null;
     cliParams = {};
 }
 
@@ -896,64 +905,4 @@ export function ConfigResolution(): ConfigResolutionMeta {
         );
     }
     return { ...configMeta };
-}
-
-/**
- * Initialize config in user mode (for standalone wallet CLI)
- * This creates a minimal config without requiring a full node config file.
- * Only sets up dataDir and network - no identity, validators, or other node-specific config.
- *
- * @param dataDir The data directory path (defaults to ./data/devnet/user)
- * @param network The network name (defaults to devnet)
- */
-export function initUserMode(dataDir?: string, network: NetworkName = 'devnet'): void {
-    if (configInstance) {
-        // Already initialized - skip
-        return;
-    }
-
-    const resolvedDataDir = path.resolve(process.cwd(), dataDir || './data/devnet/user');
-
-    // Create minimal config instance for user mode
-    configInstance = {
-        version: 1,
-        network,
-        chainId: network === 'mainnet' ? 1 : network === 'testnet' ? 1337 : 1337,
-        dataDir: resolvedDataDir,
-        identity: {
-            nodeId: 'user',
-            role: 'public',
-            publicKey: '',
-            privkeyEnv: '',
-            deposit: '0'
-        },
-        consensus: {
-            mode: 'instant',
-            minValidators: 0,
-            blockTime: 0,
-            depositMultiplier: 0
-        },
-        sets: {
-            setSize: 1,
-            setWaitMs: 50,
-            setTimeoutMs: 500,
-            setTxBudgetMs: 3,
-            poolLimit: 10000,
-            verifyWorkers: 0
-        },
-        rest: {
-            publicPort: 0,
-            host: '127.0.0.1',
-            corsOrigins: []
-        },
-        validators: [],
-        creators: [],
-        peers: []
-    } as ResolvedNodeConfig;
-
-    configMeta = {
-        networkSource: 'default',
-        dataDirSource: dataDir ? 'cli' : 'default',
-        restHostSource: 'default'
-    };
 }

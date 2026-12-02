@@ -57,9 +57,7 @@ The repository ships a three-node devnet in `node/config/`:
    npm run dev:validator1
    npm run dev:validator2
    ```
-   These scripts open the node console (`--cli`); type `help` for the commands. To start a node without the console, run `npx tsx ./index.ts --config <file>`.
-
-A standalone user wallet console runs against a node's public API: `npx tsx wallet.ts`. It uses `NODE_URL` (default `http://127.0.0.1:8080`) and `WALLET_DATA_DIR` (default `./data/devnet/user`).
+   Each script starts one node with its devnet config; `npx tsx ./index.ts --config <file>` starts a node with any other config.
 
 ## Operators: running the node on a server
 
@@ -86,19 +84,13 @@ The node is built from source on the server, on Debian 13 with Node 26.
    User=streembit
    WorkingDirectory=/opt/streembit-node
    ExecStart=/usr/bin/node dist/index.js --config /etc/streembit/node.json
-   ExecReload=/bin/kill -HUP $MAINPID
    Restart=on-failure
 
    [Install]
    WantedBy=multi-user.target
    ```
 
-`systemctl reload <unit>` rereads the config file without restarting the node:
-
-- **Applied live:** `logLevel`, `peers` and `sets`. Removing `logLevel` returns to the level set by `LOGLEVEL` at start.
-- **Need a restart:** `rest.host`, `rest.publicPort`, `rest.corsOrigins`, `logMaxFileSize`, `logMaxFileCount`, `lookup`. The reload logs a warning and applies the rest.
-- **Never change while running:** `identity`, `network`, `chainId`, `dataDir`, `consensus`, `policyMode`, `policyFile`. A reload that changes one of them, or an invalid file, is rejected and the node keeps its current config.
-- Environment variables are read only at start.
+The config file and the environment variables are read once, at start. A change to either takes effect when the node is restarted (`systemctl restart <unit>`); the node has no reload.
 
 ## Logging
 
@@ -112,12 +104,12 @@ The node logs with [Pino](https://getpino.io). Every line is one JSON object, fo
 - `host` is the machine hostname, so the lines of several nodes can be filtered per node in Better Stack (for example `host:validator-01`).
 - Lines go to stdout (so `journalctl -u <unit>` shows them), to the log files under `logs/` in the working directory (or `LOG_DIR`), and to Better Stack when `BETTERSTACK_INGEST_URL` and `BETTERSTACK_SOURCE_TOKEN` are set. Writing runs in a worker thread and never blocks the node.
 - Log files rotate by size with [pino-roll](https://github.com/mcollina/pino-roll): the active file is `streembit_bc_log.<n>.log`, a new file starts when it reaches `logMaxFileSize` (default 50 MB), and only the newest `logMaxFileCount` rotated files (default 20) are kept. Both fields are in the config file and need a restart.
-- The level comes from `LOGLEVEL`, or `info` when `NODE_ENV=production` and `debug` otherwise; the config file's `logLevel` overrides it and is applied again on reload.
+- The level comes from `LOGLEVEL`, or `info` when `NODE_ENV=production` and `debug` otherwise; the config file's `logLevel` overrides it.
 - Field names containing pass, secret, token, priv or seed are logged as `***` at any depth.
 
 ## Configuration
 
-The node reads one JSON file. Command line flags: `--config <file>`, `--data-dir <dir>`, `--network <devnet|testnet|mainnet>`, `--rest-host <addr>`, `--cli`. Any other flag is an error.
+The node reads one JSON file. Command line flags: `--config <file>`, `--data-dir <dir>`, `--network <devnet|testnet|mainnet>`, `--rest-host <addr>`. Any other flag is an error.
 
 | Field | Meaning |
 |---|---|
@@ -131,6 +123,7 @@ The node reads one JSON file. Command line flags: `--config <file>`, `--data-dir
 | `policyFile` | The policy file of the network, identical on every node: the bootstrap policy (the Accountable Node, the genesis validators, the approval threshold and the approval sender) and the genesis timestamp. In `registry` mode the name of a published policy, for example `devnet-1`; in `local` mode the path of the file, for example `node/config/devnet-policy.json`. A node writes its content into a store that has no policy yet. |
 | `sets` | The set values: `setSize` (transactions per set), `setWaitMs` (wait for more transactions before a set is cut), `setTimeoutMs` and `setTxBudgetMs` (the set deadline: the base plus the budget per transaction), `poolLimit` (waiting transactions before new ones are refused) and `verifyWorkers` (worker threads for the signature checks). |
 | `consensus.minValidators` | Below this number of available validators an outage is logged at error; reported in the status. It never stops block production. |
+| `commandSocket` | Optional: the path of the operator command socket, such as `/run/streembit/node.sock`. Its folder must exist and belong to the node's user. Without it the node takes no operator commands. See "Operator commands". |
 | `lookup` | Optional, Accountable Node only: the lookup worker of the external payment contract (`workerUrl`, `pollMs`, `resyncEvery`). |
 | `logLevel` | Optional: `error`, `warn`, `info`, `debug` or `trace`. Overrides `LOGLEVEL`. |
 | `logMaxFileSize`, `logMaxFileCount` | Optional log rotation: file size with a `k`, `m` or `g` unit (default `50m`) and rotated files kept (default 20). |
@@ -139,6 +132,24 @@ The node reads one JSON file. Command line flags: `--config <file>`, `--data-dir
 `p2p`, `creators`, `validators`, `identity.deposit` and the other `consensus` fields appear in the devnet files but the node does not read them. The consensus engine comes from `CONSENSUS_MODE`. Deposits and the validator and Accountable Node registries are on chain.
 
 **Peer rules.** Peer requests are signed. A node accepts a request only from a node in its own `peers` list, using that entry's `publicKey` and `roles` (`creator`, `validator` or `mirror`). Otherwise it answers 401 with reason `ERR_UNKNOWN_NODE` (or 403 `ERR_FORBIDDEN_ROLE`). Responses are signed and verified the same way, so two nodes that talk must list each other. A node's own entry in its `peers` list is ignored. A validator node must list at least one other peer with the `creator` role and a `baseUrl`, or the config is rejected.
+
+## Operator commands
+
+A running node takes commands from its operator on a local socket, named by `commandSocket` in the config. No port is opened: the socket is a file on the node's machine (a Unix domain socket), its mode is set to the node's user only, and a command needs no signature. The operator runs the node's own script on that machine, as the node's user, with the node's config; the script sends the command, prints the node's answer as JSON and ends with exit code 0 when the node carried it out.
+
+```
+CONFIG_PATH=/etc/streembit/node.json npm run node:cmd -- status
+```
+
+| Command | Node | What it does |
+|---|---|---|
+| `status` | Every node | The node's own view: node id and role, `status` (`active` or `standby` on a machine of the Accountable Node, `null` on a validator), and what `GET /api/v1/status` reports. |
+| `set-active` | Accountable Node | Makes this machine the active machine: it accepts transactions, produces blocks, and starts the validator service, the mint scheduler and the lookup client. |
+| `set-standby` | Accountable Node | Makes this machine a standby machine: its write routes answer 503, it writes no block of its own and receives the active machine's blocks. |
+
+A machine of the Accountable Node whose config has a `cluster` section starts standby and becomes active by `set-active`. A machine without a `cluster` section becomes active by itself at the end of its start. `set-active` does not yet check the other machines of the cluster: the operator makes the active machine standby first, then the other one active.
+
+On Windows, used for development only, the node listens on a named pipe whose name is derived from the same config value.
 
 ## Environment variables
 
@@ -153,22 +164,25 @@ Loaded from `.env` in the working directory at start.
 | `BETTERSTACK_INGEST_URL`, `BETTERSTACK_SOURCE_TOKEN` | Better Stack source; logs are shipped when both are set. |
 | `STREEMBIT_CONFIG`, `STREEMBIT_NETWORK`, `STREEMBIT_DATA_DIR`, `STREEMBIT_REST_HOST` | Defaults for `--config`, `--network`, `--data-dir` and `--rest-host`. |
 | `WALLET_PASSWORD` | HD wallet of the test runner. |
-| `CLI` | `1` opens the node console, like `--cli`. |
 | `CONFIG_PATH` | Config file for `npm run bootstrap` and `npm run bootstrap:validator`. |
 | `SCRIPTED_DEV_MODE` | `1` enables the devnet test runner. |
 
 ## APIs
 
-All on `rest.publicPort` unless noted.
+All on `rest.publicPort`. A node serves the routes of its role only; a route of the other role does not exist on it (404). When the Accountable Node runs on several machines, only the active machine accepts a transaction, a faucet request or a multisig record: on the others these routes answer 503 with "The node is not accepting requests at the moment; send the request again".
 
-| Routes | Access |
-|---|---|
-| `GET /api/v1/status`, `/api/v1/accounts/:address`, `/api/v1/transactions/:txid`, `/api/v1/contracts/:cid`; `POST /api/v1/transactions` | Public. The submit route takes a signed TRANSFER, CONTRACT_CALL or BOOTSTRAP_CALL, authorised by its own signature. The status carries the chain id, version, network, height and tip hash. On the Accountable Node it also carries `validators`: the number of network validators, the configured minimum, the ids of the unavailable, excluded and halted ones, and every validator's state. A validator that cannot be reached for a set is unavailable at once; an available one is probed on `/p2p/latest` after 5 seconds of silence, one that is out every 2 seconds. An uptime monitor can alert on the keyword `"unavailable":[]` going missing. On a validator the status carries `creator`, the Accountable Node's reachability; a halted node reports `halted`; an Accountable Node with a `lookup` section reports `lookup`. |
-| `POST /api/v1/faucet` | Public, test networks only. Body `{ "address": "<user address>" }`. The Accountable Node of `devnet` or `testnet` sends 0.5 test SBRIT from its own address to an address that holds less than 0.5, so that a new participant can pay the fee of its first transactions; the answer carries `txid`, `status` and `amount`. On `mainnet` every call is rejected with 403, and a validator rejects it with 403 as well. The request is not signed. It is refused with 400 when the address already holds 0.5 SBRIT or more, or when the node's address holds less than 0.5 SBRIT plus the fee. |
-| `POST /p2p/latest`, `/p2p/blocks`, `/p2p/statediffs` | Signed; peers with role `creator`, `validator` or `mirror`. |
-| `POST /p2p/stream/publish`, `/p2p/set` | Signed; peers with role `creator`. |
-| `POST /api/v1/multisig`; `GET /api/v1/multisig?signer=<publicKey>`, `/api/v1/multisig/:id`; `POST /api/v1/multisig/:id/signatures`, `/api/v1/multisig/:id/submit` | Public. Collects the signatures of a multisig contract call, such as a key change of the Accountable Node, for `streembit-cli` and the wallets. A request is parked only with its sender's own signature; every uploaded signature is checked against the record's signers; the last one submits the transaction. A transaction carries at most 3 signatures in Phase 1. |
-| `POST /multisig/list`, `/multisig/signature` | Signed; peers with role `creator` or `validator`. Collects the validators' signatures for the Accountable Node's approval during the bootstrap; refused once the bootstrap is complete. |
+| Routes | Served by | Access |
+|---|---|---|
+| `GET /api/v1/status` | Every node | Public. Chain id, version, network, height and tip; on the Accountable Node also the validators' availability, on a validator its halt and its contact with the Accountable Node. |
+| `GET /api/v1/active` | Accountable Node | Public. 200 with `{ "active": true }` on the active machine of the Accountable Node, 503 with `{ "active": false }` on a machine that is not active. For the proxy in front of the machines, which sends client requests to the machine that answers 200. |
+| `GET /api/v1/accounts/:address`, `/api/v1/transactions/:txid`, `/api/v1/contracts/:cid`; `POST /api/v1/transactions` | Accountable Node | Public. The submit route takes a signed TRANSFER, CONTRACT_CALL or BOOTSTRAP_CALL, authorised by its own signature. The status carries the chain id, version, network, height and tip hash. On the active machine of the Accountable Node it also carries `validators`: the number of network validators, the configured minimum, the ids of the unavailable, excluded and halted ones, and every validator's state. A validator that cannot be reached for a set is unavailable at once; an available one is probed on `/p2p/latest` after 5 seconds of silence, one that is out every 2 seconds. An uptime monitor can alert on the keyword `"unavailable":[]` going missing. On a validator the status carries `creator`, the Accountable Node's reachability; a halted node reports `halted`; an Accountable Node with a `lookup` section reports `lookup`. |
+| `POST /api/v1/faucet` | Accountable Node | Public, test networks only. Body `{ "address": "<user address>" }`. The Accountable Node of `devnet` or `testnet` sends 0.5 test SBRIT from its own address to an address that holds less than 0.5, so that a new participant can pay the fee of its first transactions; the answer carries `txid`, `status` and `amount`. On `mainnet` every call is rejected with 403, and a validator rejects it with 403 as well. The request is not signed. It is refused with 400 when the address already holds 0.5 SBRIT or more, or when the node's address holds less than 0.5 SBRIT plus the fee. |
+| `POST /p2p/latest` | Every node | Signed; peers with role `creator`, `validator` or `mirror`. |
+| `POST /p2p/blocks`, `/p2p/statediffs` | Accountable Node | Signed; peers with role `creator`, `validator` or `mirror`. |
+| `POST /p2p/stream/publish` | Every node | Signed; peers with role `creator`. |
+| `POST /p2p/set` | Validator | Signed; peers with role `creator`. |
+| `POST /api/v1/multisig`; `GET /api/v1/multisig?signer=<publicKey>`, `/api/v1/multisig/:id`; `POST /api/v1/multisig/:id/signatures`, `/api/v1/multisig/:id/submit` | Accountable Node | Public. Collects the signatures of a multisig contract call, such as a key change of the Accountable Node, for `streembit-cli` and the wallets. A request is parked only with its sender's own signature; every uploaded signature is checked against the record's signers; the last one submits the transaction. A transaction carries at most 3 signatures in Phase 1. |
+| `POST /multisig/list`, `/multisig/signature` | Accountable Node | Signed; peers with role `creator` or `validator`. Collects the validators' signatures for the Accountable Node's approval during the bootstrap; refused once the bootstrap is complete. |
 
 **Key change of the Accountable Node.** Send a key change (`addKey`, `removeKey`) from a registered key that the node does not use, not from the node's identity key. The node sends transactions from the identity key's address on its own, and each one moves the sequence, which makes an open request stale. The first `addKey`, when the identity key is the only registered key, is the one exception.
 
@@ -188,7 +202,7 @@ npm run type-check    # tsc --noEmit
 | `node/smart-contracts/` | Governance, Accountable Node, validator and external payment contracts |
 | `node/config/` | Devnet configs |
 | `cli/src/` | Node console commands |
-| `wallet/`, `wallet.ts` | HD wallet and the standalone wallet console |
+| `wallet/` | HD wallet |
 | `scripts/bootstrap/` | Chain bootstrap (contract deployments and registrations) |
 | `contract_inputs/` | Governance rules, mint rules and the Accountable Node application template used by the bootstrap |
 | `tests/unit/` | Unit tests |

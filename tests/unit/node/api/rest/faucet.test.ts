@@ -11,6 +11,7 @@ import type { TestConfigOverrides } from '../../../../setup/testEnv';
 import { deserializeTransaction } from '../../../../../node/src/core/transaction/Transaction';
 import * as Store from '../../../../../node/src/storage/index';
 import { buildExternalServer } from '../../../../../node/src/api/rest/external';
+import { initCluster, joinCluster } from '../../../../../node/src/common/services/cluster';
 import { PUBLIC_ROUTES } from '../../../../../node/src/api/rest/routes/public';
 import { FAUCET_AMOUNT } from '../../../../../node/src/api/rest/routes/public/handlers';
 import { ChainId } from '../../../../../node/src/common/services/config';
@@ -67,6 +68,9 @@ class FaucetSuite {
 
     async start(): Promise<void> {
         setupTests(this.name, this.overrides);
+        // The faucet is a write route: it asks the cluster service whether this machine is the active one
+        await initCluster();
+        await joinCluster();
         await initRegistry();
         Store.configureStorage(await Store.makeStorage('memory', { type: 'memory' }));
 
@@ -194,10 +198,9 @@ describe('Faucet route on a validator', () => {
     beforeAll(() => suite.start());
     afterAll(() => suite.stop());
 
-    it('rejects a valid request with 403: only the Accountable Node pays', async () => {
+    it('has no faucet route: only the Accountable Node serves it', async () => {
         const result = await requestFor(newAddress());
-        expect(result.status).toBe(403);
-        expect(result.body.error).toBe('ERR_FORBIDDEN');
+        expect(result.status).toBe(404);
         expect(suite.submitted).toHaveLength(0);
     });
 });

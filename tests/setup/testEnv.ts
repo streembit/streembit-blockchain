@@ -70,6 +70,14 @@ export interface TestConfigOverrides {
     network?: 'devnet' | 'testnet' | 'mainnet';
     /** identity.role of the runtime config; creator by default */
     role?: 'creator' | 'validator';
+    /** values of the sets section of the runtime config, over the defaults */
+    sets?: { setSize?: number; setWaitMs?: number; poolLimit?: number };
+    /** cluster section of the runtime config: the machines of the Accountable Node, one with self: true; none by default */
+    cluster?: Array<{ url: string; self?: boolean }>;
+    /** lookup section of the runtime config: the connection to the lookup worker; none by default */
+    lookup?: { workerUrl: string; pollMs?: number; resyncEvery?: number };
+    /** commandSocket of the runtime config: the path of the operator command socket; none by default */
+    commandSocket?: string;
 }
 
 /** The genesis timestamp of the test policy files */
@@ -138,7 +146,8 @@ function createRuntimeConfigFile(keypairs: TestKeypairs, configPath: string, ove
             setTimeoutMs: 500,
             setTxBudgetMs: 3,
             poolLimit: 10000,
-            verifyWorkers: 2
+            verifyWorkers: 2,
+            ...overrides.sets
         },
         p2p: {
             enabled: false
@@ -168,6 +177,9 @@ function createRuntimeConfigFile(keypairs: TestKeypairs, configPath: string, ove
             }
         ],
         ...policySource,
+        ...(overrides.cluster ? { cluster: overrides.cluster } : {}),
+        ...(overrides.lookup ? { lookup: overrides.lookup } : {}),
+        ...(overrides.commandSocket ? { commandSocket: overrides.commandSocket } : {}),
         peers: overrides.peers ?? [],
         deposits: [
             {

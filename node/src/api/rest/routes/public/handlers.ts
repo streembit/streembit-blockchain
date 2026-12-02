@@ -13,7 +13,8 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { AssetId, NSkey, SBRIT_FEE_AMOUNT, TxType } from 'streembit-bc-types';
 import type { BlockIndex, ContractCallTransaction, ContractMetadata, Transaction } from 'streembit-bc-types';
 import { computeTxId, createUserAddress, decodeDeterministic, isContractAddress, isUserAddress, validateAddress } from 'streembit-bc-sdk';
-import { ChainId, Version, Network, IsCreatorIdentity } from '../../../../common/services/config';
+import { ChainId, Version, Network } from '../../../../common/services/config';
+import { getNodeStatus, NodeStatus } from '../../../../common/services/cluster';
 import { getCurrentNodeIdentity } from '../../../../common/services/registry';
 import { dec } from '../../../../common/services/decimal';
 import { AppError, ErrorCode } from '../../../../common/errors';
@@ -23,7 +24,7 @@ import { txFromJSON, createTransaction, SubmitSignedTx } from '../../../../core/
 import { verifySignatures } from '../../../../common/services/verifypool';
 import { validateTransactionAddressOwnership } from '../../../../core/transaction/common/addressValidator';
 import { getValidatorAvailability } from '../../../../consensus/validators/ValidatorService';
-import { engineHalt } from '../../../../consensus/engine/engine-service';
+import { engineHalt } from '../../../../consensus/engine/EngineService';
 import type { ValidatorAvailability } from '../../../../consensus/validators/ValidatorProviders';
 import { creatorContact } from '../../../../net/http/HttpBlockTransport';
 import type { CreatorContact } from '../../../../net/http/HttpBlockTransport';
@@ -58,6 +59,10 @@ export interface StatusResponse {
     // The lookup client's state: worker reachability, open requests, last result and callback; present on an
     // Accountable Node whose config has a lookup section
     lookup?: LookupStatus;
+}
+
+export interface ActiveResponse {
+    active: boolean;
 }
 
 export interface AccountResponse {
@@ -111,6 +116,11 @@ let faucetQueue: Promise<unknown> = Promise.resolve();
  * The tip hash lets a monitor or a test see a node, or the read mirror, sitting on a different chain at the same height.
  */
 export async function handleStatus(_request: FastifyRequest, _reply: FastifyReply): Promise<StatusResponse> {
+    return nodeStatusPayload();
+}
+
+/** The status of this node as the status route answers it; the operator's status command adds the machine's own part to it */
+export async function nodeStatusPayload(): Promise<StatusResponse> {
     // One block's pair: the tip hash first, its height from the tip's own index, so a block committed between
     // two reads can never pair the height of one block with the hash of the next. An empty chain reports height 0
     // and GENESIS_PARENT_HASH
@@ -134,6 +144,18 @@ export async function handleStatus(_request: FastifyRequest, _reply: FastifyRepl
         payload.lookup = lookup;
     }
     return payload;
+}
+
+/**
+ * GET /api/v1/active - 200 while this machine of the Accountable Node is the active one, 503 otherwise. Answered
+ * from the status the cluster service holds in memory: the proxy in front of the machines asks every second.
+ */
+export async function handleActive(_request: FastifyRequest, reply: FastifyReply): Promise<ActiveResponse> {
+    const active = getNodeStatus() === NodeStatus.ACTIVE;
+    if (!active) {
+        reply.status(503);
+    }
+    return { active };
 }
 
 /**
@@ -244,10 +266,6 @@ export async function handleFaucet(request: FastifyRequest<FaucetContext>, reply
     if (!FAUCET_NETWORKS.includes(Network())) {
         throw new AppError(ErrorCode.ERR_FORBIDDEN, `The faucet is not available on ${Network()}`, { network: Network() });
     }
-    if (!IsCreatorIdentity()) {
-        throw new AppError(ErrorCode.ERR_FORBIDDEN, 'The faucet is served by the Accountable Node only', { field: 'node' });
-    }
-
     const body = request.body;
     const address = String(body && typeof body === 'object' && !Array.isArray(body) ? (body as { address?: unknown }).address ?? '' : '');
     if (!validateAddress(address) || !isUserAddress(address)) {

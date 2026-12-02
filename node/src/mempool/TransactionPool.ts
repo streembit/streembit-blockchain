@@ -4,8 +4,8 @@
  * Transaction Pool Manager
  *
  * The one queue of waiting transactions on the creator: holds every admitted transaction in arrival order until
- * the batcher takes it into a set. Runs on the creator only. Service pattern with no DI - uses singletons for
- * storage/crypto.
+ * the batcher takes it into a set. Runs on every machine of the Accountable Node. Service pattern with no DI -
+ * uses singletons for storage/crypto.
  *
  * Per white paper:
  * - Transaction uniqueness via timestamp + sequence + salt
@@ -14,7 +14,8 @@
  * Responsibilities:
  * - Deserialize JSON from the submit path
  * - Store transactions in memory and announce each admitted one, so the batcher can pull
- * - Refuse new transactions at the pool limit; a transaction in the pool is never evicted or expired
+ * - Refuse new transactions at the pool limit (config sets.poolLimit, read at every admission); a transaction in
+ *   the pool is never evicted or expired
  */
 
 import { Transaction, TxType } from 'streembit-bc-types';
@@ -23,11 +24,10 @@ import { logger } from '../common/util/logger';
 import eventBus, { EVENTS, type SubmitTransactionPayload } from 'streembit-bc-events';
 import { computeTxId } from 'streembit-bc-sdk';
 import { deserializeTransaction } from '../core/transaction/Transaction';
-import { Network, ChainId, Sets } from '../common/services/config';
+import { Sets } from '../common/services/config';
 
-// Default configuration values
-const DEFAULT_MAX_SIZE = 10000;        // Maximum transactions in pool, when the config cannot be read
-export const DEFAULT_MAX_TX_SIZE = 100000;    // 100KB per transaction, the admission cap; a set is at most setSize times this
+// 100KB per transaction, the admission cap; a set is at most setSize times this
+export const MAX_TX_SIZE = 100000;
 
 // Admission window on the transaction timestamp, judged once here on the creator's clock: a wallet signs with
 // "now", so a transaction older than this, or this far in the future, is refused and the wallet re-signs.
@@ -41,11 +41,6 @@ const MULTISIG_TX_TYPES: TxType[] = [TxType.CONTRACT_CALL, TxType.CONTRACT_UPGRA
 /** The admission window of a transaction type on its timestamp */
 export function timestampWindowMs(type: TxType): number {
     return MULTISIG_TX_TYPES.includes(type) ? MULTISIG_TIMESTAMP_WINDOW_MS : TX_TIMESTAMP_WINDOW_MS;
-}
-
-interface MempoolConfig {
-    maxSize: number;
-    maxTxSize: number;
 }
 
 /** A transaction in the pool with its id, computed once at admission and carried with it from then on */
@@ -66,62 +61,22 @@ export class TransactionPool {
     // Canonical ordering by timestamp for deterministic iteration
     private readonly byTimestamp: Map<number, Set<string>> = new Map();
 
-    // Config
-    private config!: MempoolConfig;
-    private chainId!: number;
-    private network: string;
-
     // Track initialization time for debugging
     private readonly initTime: number = Date.now();
 
     constructor() {
-        // Get network from environment or default to devnet
-        this.network = Network();
-        this.loadConfig();
-        this.setupEventListeners();
-    }
-
-    /**
-     * Load configuration from config file (like registry.ts does); the pool limit is sets.poolLimit
-     */
-    private loadConfig(): void {
-        this.config = {
-            maxSize: DEFAULT_MAX_SIZE,
-            maxTxSize: DEFAULT_MAX_TX_SIZE
-        };
-        try {
-            this.chainId = ChainId();
-            this.config.maxSize = Sets().poolLimit;
-
-            logger.info('TransactionPool initialized', {
-                network: this.network,
-                chainId: this.chainId,
-                maxSize: this.config.maxSize,
-                maxTxSize: this.config.maxTxSize
-            });
-        } catch (error) {
-            // Use defaults if config fails
-            logger.error('Failed to load config, using defaults', { error: String(error) });
-        }
-    }
-
-    /**
-     * Setup event listeners
-     */
-    private setupEventListeners(): void {
         eventBus.on(EVENTS.TRANSACTION_SUBMIT, this.onSubmit);
     }
 
     // Submissions from the CLI and the public API
     private readonly onSubmit = (request: SubmitTransactionPayload): void => {
-        void this.handleCLISubmission(request.requestId, request.txJson);
+        void this.handleSubmission(request.requestId, request.txJson);
     };
 
     /**
-     * Handle transaction submission from CLI
-     * Deserializes JSON and adds to pool
+     * Handle a submitted transaction (the CLI and the public API): deserializes the JSON and adds it to the pool
      */
-    async handleCLISubmission(requestId: string, txJson: string): Promise<void> {
+    private async handleSubmission(requestId: string, txJson: string): Promise<void> {
         let tx: Transaction | null = null;
         let txId: string | null = null;
 
@@ -143,7 +98,7 @@ export class TransactionPool {
 
         } catch (error) {
             // Log with full transaction context for debugging
-            logger.error('Failed to add transaction from CLI', {
+            logger.error('Failed to add submitted transaction', {
                 requestId,
                 txId: txId ?? 'unknown',
                 type: tx?.type ?? 'unknown',
@@ -154,7 +109,7 @@ export class TransactionPool {
                 stack: error instanceof Error ? error.stack : undefined
             });
 
-            // Emit failure response to CLI
+            // Answer the submitter with the failure
             eventBus.emit(EVENTS.TRANSACTION_RESPONSE, {
                 requestId,
                 success: false,
@@ -185,7 +140,7 @@ export class TransactionPool {
 
         // Check size limit
         const txBytes = encodeDeterministicJSON(tx);
-        if (txBytes.length > this.config.maxTxSize) {
+        if (txBytes.length > MAX_TX_SIZE) {
             // Log detailed breakdown BEFORE throwing
             const contractPath = (tx as any).contractCodePath;
             logger.error('Transaction size limit exceeded', {
@@ -193,16 +148,16 @@ export class TransactionPool {
                 type: tx.type,
                 from: tx.from,
                 actualSize: txBytes.length,
-                maxSize: this.config.maxTxSize,
-                exceedsBy: txBytes.length - this.config.maxTxSize,
+                maxSize: MAX_TX_SIZE,
+                exceedsBy: txBytes.length - MAX_TX_SIZE,
                 contractCodePath: contractPath ?? undefined,
                 timestamp: tx.timestamp
             });
-            throw new Error(`Transaction too large: ${txBytes.length} > ${this.config.maxTxSize}`);
+            throw new Error(`Transaction too large: ${txBytes.length} > ${MAX_TX_SIZE}`);
         }
 
         // Pool limit: refuse, never evict. Every transaction in the pool is in a set or in the queue.
-        if (this.pool.size >= this.config.maxSize) {
+        if (this.pool.size >= Sets().poolLimit) {
             throw new Error('Transaction pool is full');
         }
 
@@ -252,32 +207,6 @@ export class TransactionPool {
 
 
     /**
-     * Get transactions for processing (canonical order by timestamp)
-     */
-    peek(limit: number): Transaction[] {
-        // Get all transactions sorted by timestamp (deterministic order)
-        const transactions: Transaction[] = [];
-        const sortedTimestamps = Array.from(this.byTimestamp.keys()).sort((a, b) => a - b);
-
-        for (const timestamp of sortedTimestamps) {
-            const txIds = this.byTimestamp.get(timestamp);
-            if (txIds) {
-                for (const txId of txIds) {
-                    const tx = this.pool.get(txId);
-                    if (tx) {
-                        transactions.push(tx);
-                        if (transactions.length >= limit) {
-                            return transactions;
-                        }
-                    }
-                }
-            }
-        }
-
-        return transactions;
-    }
-
-    /**
      * Remove specific transactions (after block inclusion)
      */
     remove(txIds: string[]): void {
@@ -307,20 +236,6 @@ export class TransactionPool {
      */
     size(): number {
         return this.pool.size;
-    }
-
-    /**
-     * Apply a new pool limit from a config reload. Transactions already in the pool stay; above the new limit
-     * new ones are refused until the batcher takes enough.
-     */
-    setLimit(maxSize: number): void {
-        if (!Number.isInteger(maxSize) || maxSize < 1) {
-            throw new Error(`TransactionPool: pool limit must be a positive integer, got ${maxSize}`);
-        }
-        if (maxSize !== this.config.maxSize) {
-            logger.info(`[TransactionPool] pool limit changed from ${this.config.maxSize} to ${maxSize}`);
-            this.config.maxSize = maxSize;
-        }
     }
 
     /**
@@ -378,7 +293,7 @@ export class TransactionPool {
 
         return {
             size: this.pool.size,
-            maxSize: this.config.maxSize,
+            maxSize: Sets().poolLimit,
             oldestTxAge: ages.length > 0 ? Math.max(...ages) : 0,
             newestTxAge: ages.length > 0 ? Math.min(...ages) : 0
         };

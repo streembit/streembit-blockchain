@@ -1,5 +1,7 @@
 # Test Runner Documentation
 
+Note: the node console, and with it the `testrunner` command described here, is not started by anything at present: `index.ts` starts the node only.
+
 ## Overview
 
 The Test Runner is an automated testing system for multi-node blockchain operations. It executes scripted CLI commands to test transaction creation, block propagation, and network synchronization between multiple nodes.
@@ -25,7 +27,7 @@ This system tests the core blockchain functionality:
    - `node/config/devnet-node1.json` - the creator (Accountable Node), port 8080, `testScript.methodName = "produce"`
    - `node/config/devnet-validator1.json` - validator1, port 8084, `testScript.methodName = "observe"`
    - `node/config/devnet-validator2.json` - validator2, port 8081, `testScript.methodName = "observe"`
-   - `.env` - Environment variables (SCRIPTED_DEV_MODE=1 enables testrunner command, CLI=1, CONSENSUS_MODE=instant, the private keys named by the configs)
+   - `.env` - Environment variables (SCRIPTED_DEV_MODE=1 enables testrunner command, CONSENSUS_MODE=instant, the private keys named by the configs)
 
 3. **Integration Points**:
    - `cli/src/commands/testrunner.ts` - CLI command handler (requires manual invocation)

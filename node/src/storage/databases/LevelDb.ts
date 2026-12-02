@@ -101,16 +101,13 @@ export class LevelDB implements KVDatabase {
 
         this.metrics.reads++;
 
-        try {
-            const value = await this.db.get(key);
-            this.metrics.bytesRead += value.length;
-            return new Uint8Array(value);
-        } catch (error: any) {
-            if (error.code === 'LEVEL_NOT_FOUND') {
-                return undefined;
-            }
-            throw error;
+        // A key that does not exist gives undefined (level 9 and later; earlier versions threw LEVEL_NOT_FOUND)
+        const value = await this.db.get(key);
+        if (value === undefined) {
+            return undefined;
         }
+        this.metrics.bytesRead += value.length;
+        return new Uint8Array(value);
     }
 
     async has(key: string): Promise<boolean> {

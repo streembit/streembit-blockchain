@@ -9,8 +9,8 @@
  *
  * The candidate list is the ACTIVE validators of the chain state, and while the bootstrap is open the bootstrap
  * policy's validators (which attest the bootstrap before they are ACTIVE), that have a peer entry with a baseUrl. It is
- * loaded at Init, rebuilt on a config reload that changes the peers (reloadValidatorSrvc), and refreshed when a
- * finalized block carries a contract call, which is how a validator registers or changes status.
+ * loaded at Init and refreshed when a finalized block carries a contract call, which is how a validator registers
+ * or changes status. A validator's peer entry is read from the config, so a new or changed one needs a restart.
  *
  * Service pattern implementation - no dependency injection
  */
@@ -124,11 +124,9 @@ class ValidatorService implements IValidatorService {
     private refreshRequested: boolean = false;
 
     /**
-     * Load the candidates and start the manager. A rebuilt service (config reload) passes the validators the
-     * running one knows: a validator unchanged in id, endpoint and key keeps its state, so its availability,
-     * exclusion, halt and their timing survive the rebuild and nothing is logged twice.
+     * Load the candidates and start the manager.
      */
-    async Init(inherit: NetworkValidatorProvider[] = []): Promise<void> {
+    async Init(): Promise<void> {
         // The validators that may attest: ACTIVE ones, and the bootstrap policy's while the bootstrap is open
         const chainValidators = await loadCandidateValidators();
         if (chainValidators.length === 0) {
@@ -139,9 +137,7 @@ class ValidatorService implements IValidatorService {
         const identity = await getCurrentNodeIdentity();
         this.creatorId = identity.nodeId;
 
-        const networkProviders = buildNetworkProviders(chainValidators).map(built =>
-            inherit.find(known => known.validatorId === built.validatorId && known.sameEndpointAndKeys(built)) ?? built
-        );
+        const networkProviders = buildNetworkProviders(chainValidators);
 
         // Create validator manager
         this.manager = new ValidatorManager(networkProviders);
@@ -219,11 +215,6 @@ class ValidatorService implements IValidatorService {
         return this.manager ? this.manager.availability() : { total: 0, minimum: Consensus().minValidators, unavailable: [], disagreed: [], halted: [], states: [], sets: { attested: 0, failed: 0 } };
     }
 
-    /** The network validators the manager knows, with their state, for a rebuilt service to carry over */
-    knownProviders(): NetworkValidatorProvider[] {
-        return this.manager ? this.manager.providers() : [];
-    }
-
     /** Stop the manager's availability probing and the candidate refresh; attestations already in progress complete. */
     async destroy(): Promise<void> {
         eventBus.off(EVENTS.BLOCK_FINALIZED, this.onBlockFinalized);
@@ -257,7 +248,9 @@ function getService(): ValidatorService {
 
 /**
  * Initialize the validator service
- * Must be called by bootstrap before using validator functions
+ * Called by the application start (app/appstart.ts) when this machine becomes the active machine of the
+ * Accountable Node, and by the Accountable Node's bootstrap script; shutdownValidatorSrvc is its counterpart when
+ * the machine becomes standby
  *
  * This function:
  * 1. Loads the validators that may attest (network validators - no private keys)
@@ -273,23 +266,6 @@ export async function initValidatorSrvc(): Promise<void> {
     } catch (error) {
         logger.error('[Validator Srvc] Failed to initialize validator service', { error });
         throw error;
-    }
-}
-
-/**
- * Rebuild the validator service from the current config and chain state, for a config reload.
- * The running service keeps attesting until the new one has initialized; then its probing is stopped.
- * If initialization fails the running service is kept and the error is thrown.
- */
-export async function reloadValidatorSrvc(): Promise<void> {
-    const next = new ValidatorService();
-    await next.Init(service ? service.knownProviders() : []);
-
-    const previous = service;
-    service = next;
-
-    if (previous) {
-        await previous.destroy();
     }
 }
 

@@ -1,18 +1,21 @@
 import { Engine } from './Engine';
-import type { Transaction, Block, SetAttestation } from "streembit-bc-types";
+import type { InboundBlockEnvelope } from './Engine';
+import type { Block, SetAttestation } from "streembit-bc-types";
 
-import { computeTxId } from 'streembit-bc-sdk';
-
-import { createApprovedBlock } from "../../core/block/Block";
+import { computeBlockHash, createApprovedBlock } from "../../core/block/Block";
 
 import eventBus, { EVENTS } from 'streembit-bc-events';
 import { AppError, ErrorCode } from '../../common/errors';
 import { logger } from '../../common/util/logger';
 import { getCurrentNodeIdentity } from '../../common/services/registry';
-import { getTipHash, getBlocksCount, newBlockView } from '../../storage';
-import { attestSet, recordDisagreement } from '../validators/ValidatorService';
+import { getTipHash, getBlocksCount, newBlockView, runPass } from '../../storage';
+import type { StateView, StateLogEntry } from '../../storage';
+import { attestSet, recordDisagreement, attesterFeeAddress } from '../validators/ValidatorService';
 import { checkAndApply } from './BlockPass';
 import type { PassResult } from './BlockPass';
+import { StateBuilder } from './StateBuilder';
+import type { BlockFee } from './StateBuilder';
+import { requireActive, NotActiveError } from '../../common/services/cluster';
 import type { TransactionSet } from '../../mempool/TransactionBatcher';
 
 /**
@@ -20,33 +23,52 @@ import type { TransactionSet } from '../../mempool/TransactionBatcher';
  * selected validator on the same parent block, compared verdict by verdict, and committed as one block of
  * the transactions both found valid, from the creator's own view.
  */
-export class InstantEngine extends Engine {
+export class EngineActiveCreator extends Engine {
 
     constructor() {
-        super('instant');
+        super();
     }
 
     /**
-     * Complete async initialization
+     * The engine receives the sets the batcher cuts from the engine service, one at a time in cut order: the
+     * batcher waits for each set's "released" signal, so block creation is serialized.
      */
     public async create(): Promise<void> {
-        // Call base initialization (loads nodeIdentity and accountableNodes)
-        await this.initialize();
+        logger.info('[EngineActiveCreator] Creator engine: builds the blocks from the sets while this machine is active');
+    }
+
+    /** The active machine of the Accountable Node builds the blocks; it accepts none from a peer */
+    public async ApplyInboundBlock(envelope: InboundBlockEnvelope): Promise<void> {
+        throw new AppError(ErrorCode.ERR_CONSENSUS_INVALID_BLOCK, 'The active Accountable Node accepts no inbound block', { height: envelope?.cursor?.height });
     }
 
     /**
-     * Transactions reach the engine as sets from the batcher (HandleSet); there is no single-transaction path
+     * Commit a block built from a pass that already ran on the view (the set's included transactions, in
+     * order): the per-block records go into the same view, then its batch is written with the block's batch entry.
      */
-    public async HandleTransaction(transaction: Transaction): Promise<void> {
-        throw new AppError(ErrorCode.ERR_NOT_IMPLEMENTED, 'InstantEngine handles transactions as sets, see HandleSet', { txId: computeTxId(transaction) });
+    private async CommitBlock(block: Block, view: StateView, txIds: string[], txLogs: StateLogEntry[][], fees: BlockFee[]): Promise<void> {
+        const blockHash = computeBlockHash(block);
+        const newBlockCount = await runPass(view, async () => {
+            const newCount = (await getBlocksCount()) + 1;
+            const feeTo = await attesterFeeAddress(block.header.attestation);
+            await this.finishBlock(view, block, blockHash, txIds, txLogs, fees, newCount, feeTo);
+            return newCount;
+        });
+
+        // The batch entry of the block, for the standby machines of the Accountable Node: built from the complete
+        // batch and stored under batch/<height> in the same write, so the block and its entry exist together
+        const ops = view.toBatchOps();
+        const entry = StateBuilder.blockBatchEntry(newBlockCount, blockHash, block.header.parentHash, ops);
+        await this.persist([...ops, StateBuilder.addBlockBatch(entry)], block, blockHash, txIds, newBlockCount);
     }
 
     /**
      * Consume one set from the batcher. The set's transactions are answered one by one on TRANSACTION_RESPONSE
      * by txid: included, rejected with the reason, or "not included, retry". The set is released at the end,
-     * whatever happened; the batcher then cuts the next one.
+     * whatever happened; the batcher then cuts the next one. A set that arrives, or is still in work, when this
+     * machine is not the active one is not written: its transactions are answered "not included, retry".
      */
-    public override async HandleSet(set: TransactionSet): Promise<void> {
+    public async HandleSet(set: TransactionSet): Promise<void> {
         const answered = new Set<string>();
         try {
             await this.processSet(set, answered);
@@ -55,10 +77,10 @@ export class InstantEngine extends Engine {
             // A set refused because no validator is available is logged at debug: the validator manager logged
             // the transition once at error and reports a summary while it lasts; a set that failed otherwise is an error.
             const message = error instanceof Error ? error.message : String(error);
-            if (error instanceof AppError && error.code === ErrorCode.ERR_NO_VALIDATORS && error.context.noCandidate === true) {
-                logger.debug(`[InstantEngine] set ${set.setNumber} refused: ${message}`);
+            if (error instanceof NotActiveError || (error instanceof AppError && error.code === ErrorCode.ERR_NO_VALIDATORS && error.context.noCandidate === true)) {
+                logger.debug(`[EngineActiveCreator] set ${set.setNumber} refused: ${message}`);
             } else {
-                logger.error(`[InstantEngine] set ${set.setNumber} failed: ${message}`);
+                logger.error(`[EngineActiveCreator] set ${set.setNumber} failed: ${message}`);
             }
             for (const txid of set.txids) {
                 this.respond(answered, txid, false, [`not included, retry: ${message}`]);
@@ -76,7 +98,10 @@ export class InstantEngine extends Engine {
      */
     private async processSet(set: TransactionSet, answered: Set<string>): Promise<void> {
         const { setNumber, transactions, txids } = set;
-        logger.debug(`[InstantEngine] set ${setNumber}: ${transactions.length} transaction(s)`);
+        logger.debug(`[EngineActiveCreator] set ${setNumber}: ${transactions.length} transaction(s)`);
+
+        // Only the active machine works on a set; when it is not, the set is answered "not included, retry"
+        requireActive();
 
         const identity = await getCurrentNodeIdentity();
         // On an empty chain the tip is the fixed parent of the first block
@@ -92,7 +117,7 @@ export class InstantEngine extends Engine {
 
         const agreedIds = this.compareVerdicts(setNumber, parentHeight, own, attestation, reasons, answered);
         if (agreedIds.size === 0) {
-            logger.debug(`[InstantEngine] set ${setNumber}: no transaction included, no block`);
+            logger.debug(`[EngineActiveCreator] set ${setNumber}: no transaction included, no block`);
             return;
         }
 
@@ -101,20 +126,24 @@ export class InstantEngine extends Engine {
         if (!sameSet) {
             const agreed = transactions.filter((_, i) => agreedIds.has(txids[i]));
             const ids = txids.filter(txid => agreedIds.has(txid));
-            logger.warn(`[InstantEngine] set ${setNumber}: pass runs again on ${agreed.length} agreed transaction(s)`);
+            logger.warn(`[EngineActiveCreator] set ${setNumber}: pass runs again on ${agreed.length} agreed transaction(s)`);
             view = newBlockView();
             pass = await checkAndApply(view, agreed, ids, identity.nodeId, { signaturesVerified: true, label: `set ${setNumber} again` });
             for (const verdict of pass.verdicts) {
                 if (!verdict.valid) {
-                    logger.warn(`[InstantEngine] set ${setNumber}: txid ${verdict.txid} no longer applies without the excluded transactions: ${verdict.reason}`);
+                    logger.warn(`[EngineActiveCreator] set ${setNumber}: txid ${verdict.txid} no longer applies without the excluded transactions: ${verdict.reason}`);
                     this.respond(answered, verdict.txid, false, ['not included, retry']);
                 }
             }
             if (pass.included.length === 0) {
-                logger.debug(`[InstantEngine] set ${setNumber}: no transaction included, no block`);
+                logger.debug(`[EngineActiveCreator] set ${setNumber}: no transaction included, no block`);
                 return;
             }
         }
+
+        // Asked again directly before the block is built and written: the status may have changed while the set
+        // was checked and attested
+        requireActive();
 
         try {
             const block = createApprovedBlock(pass.included, identity, parentHash, attestation);
@@ -124,7 +153,7 @@ export class InstantEngine extends Engine {
             }
         } catch (error) {
             const message = error instanceof AppError ? `Error ${error.code}: ${error.message}` : (error instanceof Error ? error.message : 'Transaction processing failed');
-            logger.error(`[InstantEngine] set ${setNumber}: block failed: ${message}`);
+            logger.error(`[EngineActiveCreator] set ${setNumber}: block failed: ${message}`);
             for (const txid of pass.includedIds) {
                 this.respond(answered, txid, false, [message]);
             }
@@ -176,32 +205,12 @@ export class InstantEngine extends Engine {
             : { requestId: '', success: false, txId: txid, errors });
     }
 
-    /**
-     * Build block - blocks are built inside the set flow with the parent hash and the set attestation
-     */
-    public async BuildBlock(transactions?: Transaction[]): Promise<Block> {
-        throw new AppError(ErrorCode.ERR_NOT_IMPLEMENTED, 'InstantEngine builds blocks inside HandleSet', { count: transactions?.length ?? 0 });
-    }
-
-    // ============= EVENT HANDLING =============
-
-    public OnExtendedEvents(): void {
-    }
-
-    /**
-     * Nothing to clear: the set flow keeps no per-transaction state between blocks
-     */
-    protected ClearProcessedTransactions(): void {
-    }
-
-    // ============= CLEANUP =============
-
     public async Shutdown(): Promise<void> {
-        logger.info('[InstantEngine] Shutting down...');
+        logger.info('[EngineActiveCreator] Shutting down...');
 
         // Clear all event listeners
         this.removeAllListeners();
 
-        logger.info('[InstantEngine] Shutdown complete');
+        logger.info('[EngineActiveCreator] Shutdown complete');
     }
 }

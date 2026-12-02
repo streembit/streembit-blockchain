@@ -473,11 +473,6 @@ export class ValidatorManager {
         this.afterStateChange();
     }
 
-    /** The network validators as known, with their state, for a rebuilt service (config reload) to carry over */
-    providers(): NetworkValidatorProvider[] {
-        return [...this.networkProviders];
-    }
-
     /**
      * Start availability probing: a tick every PROBE_TICK_MS probes the validators that are due, an available
      * one when nothing was heard from it (a probe answer or an attested set) for PROBE_INTERVAL_MS, one that

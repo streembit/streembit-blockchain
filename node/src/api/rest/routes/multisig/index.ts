@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 
 import { createPeerAuthHook } from '../../auth/peer-auth';
+import { activeOnly } from '../active-only';
 import {
     refuseAfterBootstrap,
     handleMultisigList,
@@ -46,12 +47,14 @@ export const PUBLIC_MULTISIG_ROUTES = {
 export function registerMultisigRoutes(fastify: FastifyInstance): void {
     const peerOnly = [createPeerAuthHook(['creator', 'validator']), refuseAfterBootstrap];
 
+    // The routes that write a record or submit a transaction are accepted by the active machine only (activeOnly);
+    // the list and get routes are reads
     fastify.post<MultisigListContext>(MULTISIG_ROUTES.list, { preHandler: peerOnly }, handleMultisigList);
-    fastify.post<MultisigSignatureContext>(MULTISIG_ROUTES.signature, { preHandler: peerOnly }, handleMultisigSignature);
+    fastify.post<MultisigSignatureContext>(MULTISIG_ROUTES.signature, { preHandler: [...peerOnly, activeOnly] }, handleMultisigSignature);
 
-    fastify.post<PublicMultisigCreateContext>(PUBLIC_MULTISIG_ROUTES.create, handlePublicMultisigCreate);
+    fastify.post<PublicMultisigCreateContext>(PUBLIC_MULTISIG_ROUTES.create, { preHandler: activeOnly }, handlePublicMultisigCreate);
     fastify.get<PublicMultisigListContext>(PUBLIC_MULTISIG_ROUTES.list, handlePublicMultisigList);
     fastify.get<PublicMultisigGetContext>(PUBLIC_MULTISIG_ROUTES.get, handlePublicMultisigGet);
-    fastify.post<PublicMultisigSignatureContext>(PUBLIC_MULTISIG_ROUTES.signature, handlePublicMultisigSignature);
-    fastify.post<PublicMultisigSubmitContext>(PUBLIC_MULTISIG_ROUTES.submit, handlePublicMultisigSubmit);
+    fastify.post<PublicMultisigSignatureContext>(PUBLIC_MULTISIG_ROUTES.signature, { preHandler: activeOnly }, handlePublicMultisigSignature);
+    fastify.post<PublicMultisigSubmitContext>(PUBLIC_MULTISIG_ROUTES.submit, { preHandler: activeOnly }, handlePublicMultisigSubmit);
 }

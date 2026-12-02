@@ -67,19 +67,6 @@ import { getValidatorCommand, listValidatorsCommand } from './validator';
 import { getBlockCountCmd, getTipHashCmd, getChainInfoCmd } from './chain';
 import { testRunnerCmd, queueProducerCmd } from './testrunner';
 import { getGovernanceRulesCommand, getMintRulesCommand, getCurrentMintVersionCommand, govCommand } from './governance';
-import {
-    userWalletCreateCmd,
-    userWalletRestoreCmd,
-    userWalletShowCmd,
-    userWalletBalanceCmd,
-    userWalletAddressesCmd,
-    userWalletNewAddressCmd,
-    userSendToAddressCmd,
-    userListTransactionsCmd,
-    userGetChainInfoCmd,
-    userAddressBalanceCmd,
-    userGetBlockCountCmd
-} from './user-wallet';
 
 // ---- Public entry point for full node CLI ----
 export async function initCLI() {
@@ -230,48 +217,3 @@ export function splitArgs(s: string): string[] {
     return args;
 }
 
-// ---- User Wallet CLI entry point ----
-
-function printUserWalletBanner(dataDir: string, nodeUrl: string) {
-    output.write(`
-Streembit User Wallet
-======================================================================
-Data directory: ${dataDir}
-Node URL:       ${nodeUrl}
-======================================================================
-Type 'help' for available commands. Press Ctrl+C or type 'exit' to quit.
-======================================================================
-
-wallet> `);
-}
-
-/**
- * Initialize CLI for standalone user wallet
- * Only registers the wallet commands that work through the node's public API - no node commands
- * @param dataDir Resolved data directory path for display
- * @param nodeUrl Node public API URL for display
- */
-export async function initUserWalletCLI(dataDir: string, nodeUrl: string) {
-    // Clear any existing commands (in case of re-init)
-    registry.clear();
-
-    // Register help and exit
-    registerCommand(helpCommand);
-    registerCommand(exitCommand);
-
-    // Register user wallet commands (local wallet file, chain data through the node API)
-    registerCommand(userWalletCreateCmd);
-    registerCommand(userWalletRestoreCmd);
-    registerCommand(userWalletShowCmd);
-    registerCommand(userWalletBalanceCmd);
-    registerCommand(userWalletAddressesCmd);
-    registerCommand(userWalletNewAddressCmd);
-    registerCommand(userSendToAddressCmd);
-    registerCommand(userListTransactionsCmd);
-    registerCommand(userGetChainInfoCmd);
-    registerCommand(userAddressBalanceCmd);
-    registerCommand(userGetBlockCountCmd);
-
-    printUserWalletBanner(dataDir, nodeUrl);
-    await startRepl('wallet> ');
-}

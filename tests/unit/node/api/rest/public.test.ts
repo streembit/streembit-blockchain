@@ -4,18 +4,21 @@
 // submission route's rejections before the mempool (bad signature, wrong signer, wrong sequence,
 // insufficient balance, wrong chain, wrong type, non-canonical body). No mempool or engine runs, so a
 // transaction that passes every check waits for its response until the timeout and is answered 202 pending.
+// The active route answers 200 on the active machine; on a machine of a cluster that is not active it answers 503,
+// the write routes refuse with 503 before any work, and the reads still answer.
 
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
-import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
+import { setupTests, initTestConfig, cleanupTestEnvironment } from '../../../../setup/testEnv';
 // Load the transaction module first, as the application does, so the creator module cycle resolves in the same order
 import '../../../../../node/src/core/transaction/Transaction';
 import * as Store from '../../../../../node/src/storage/index';
 import { buildExternalServer } from '../../../../../node/src/api/rest/external';
+import { initCluster, joinCluster } from '../../../../../node/src/common/services/cluster';
 import { PUBLIC_ROUTES } from '../../../../../node/src/api/rest/routes/public';
 import { StateBuilder } from '../../../../../node/src/consensus/engine/StateBuilder';
 import { computeBlockHash, createBlockIndex } from '../../../../../node/src/core/block/Block';
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
-import { initRegistry } from '../../../../../node/src/common/services/registry';
+import { initRegistry, getCurrentNodeIdentity } from '../../../../../node/src/common/services/registry';
 import { generateKeyPair, createUserAddress, createContractAddress, buildTransferTx, signTransaction, getTxSignatures, SoftwareSigner, computeTxId, txToString, encodeDeterministic } from 'streembit-bc-sdk';
 import { NSkey, AssetId, ContractLocation, SBRIT_FEE_AMOUNT, GENESIS_PARENT_HASH } from 'streembit-bc-types';
 import type { Block, TransferTransaction } from 'streembit-bc-types';
@@ -75,6 +78,9 @@ describe('Public API routes', () => {
 
     beforeAll(async () => {
         setupTests('public-routes', { corsOrigins: [WALLET_ORIGIN] });
+        // One machine, no cluster section: it starts standby and becomes the active machine when it joins
+        await initCluster();
+        await joinCluster();
         await initRegistry();
 
         const db = await Store.makeStorage('memory', { type: 'memory' });
@@ -110,6 +116,12 @@ describe('Public API routes', () => {
         }
         await Store.closeStorage();
         cleanupTestEnvironment('public-routes');
+    });
+
+    it('GET /api/v1/active answers 200 on the active machine', async () => {
+        const { status, body } = await getJson(PUBLIC_ROUTES.active);
+        expect(status).toBe(200);
+        expect(body).toEqual({ active: true });
     });
 
     it('answers the chain status with the height and the tip hash, unsigned', async () => {
@@ -231,5 +243,65 @@ describe('Public API routes', () => {
         expect(result.status).toBe(202);
         expect(result.body.status).toBe('pending');
         expect(result.body.txid).toHaveLength(64);
+    });
+});
+
+describe('Public API routes on a machine of the Accountable Node that is not active', () => {
+    const PORT_STANDBY = 19973;
+    const standbyUrl = `http://127.0.0.1:${PORT_STANDBY}`;
+    const REFUSAL = 'The node is not accepting requests at the moment; send the request again';
+    let server: FastifyInstance | null = null;
+
+    async function post(path: string): Promise<{ status: number; body: any }> {
+        const response = await fetch(`${standbyUrl}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(5000) });
+        return { status: response.status, body: await response.json() };
+    }
+
+    beforeAll(async () => {
+        // A machine whose config has a cluster section starts standby; the cluster's machines authenticate under the
+        // node's own id, so the node is in its own peers list with the creator role
+        setupTests('public-routes-standby');
+        await initRegistry();
+        const identity = await getCurrentNodeIdentity();
+        initTestConfig('public-routes-standby', {
+            peers: [{ nodeId: identity.nodeId, name: 'this Accountable Node', roles: ['creator'], baseUrl: standbyUrl, publicKey: identity.publicKey }],
+            cluster: [{ url: standbyUrl, self: true }, { url: 'http://127.0.0.1:1' }]
+        });
+        await initCluster();
+        await initRegistry();
+        Store.configureStorage(await Store.makeStorage('memory', { type: 'memory' }));
+
+        server = buildExternalServer();
+        await server.listen({ port: PORT_STANDBY, host: '127.0.0.1' });
+    });
+
+    afterAll(async () => {
+        if (server) {
+            await server.close();
+            server = null;
+        }
+        cleanupTestEnvironment('public-routes-standby');
+    });
+
+    it('GET /api/v1/active answers 503', async () => {
+        const response = await fetch(`${standbyUrl}${PUBLIC_ROUTES.active}`, { signal: AbortSignal.timeout(5000) });
+        expect(response.status).toBe(503);
+        expect(await response.json()).toEqual({ active: false });
+    });
+
+    it('the write routes refuse with 503 before any work, and tell the client to send the request again', async () => {
+        for (const path of [PUBLIC_ROUTES.submit, PUBLIC_ROUTES.faucet, '/api/v1/multisig']) {
+            const { status, body } = await post(path);
+            expect(status).toBe(503);
+            expect(body.error).toBe('ERR_NOT_INITIALIZED');
+            expect(body.message).toBe(REFUSAL);
+        }
+    });
+
+    it('the reads still answer', async () => {
+        const status = await fetch(`${standbyUrl}${PUBLIC_ROUTES.status}`, { signal: AbortSignal.timeout(5000) });
+        expect(status.status).toBe(200);
+        const account = await fetch(`${standbyUrl}/api/v1/accounts/${NOBODY}`, { signal: AbortSignal.timeout(5000) });
+        expect(account.status).toBe(200);
     });
 });

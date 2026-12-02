@@ -1,5 +1,7 @@
 # Scripted Development Mode
 
+Note: the node console, and with it the `testrunner` command described here, is not started by anything at present: `index.ts` starts the node only.
+
 Automated testing framework for multi-node blockchain operations without manual CLI interaction.
 
 ## Overview
@@ -31,7 +33,7 @@ The scripted development mode allows you to:
    - `devnet-node1.json` (the creator) has `"methodName": "produce"`
    - `devnet-validator1.json` and `devnet-validator2.json` have `"methodName": "observe"`
 
-4. **Bootstrap Integration** (`node/src/app/bootstrap.ts`)
+4. **Bootstrap Integration** (`node/src/app/appstart.ts`)
    - Detects `SCRIPTED_DEV_MODE` environment variable
    - Reads test method from config file
    - Executes appropriate test method on startup

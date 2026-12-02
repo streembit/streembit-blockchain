@@ -11,7 +11,7 @@ Two scripts take part, each on its own machine:
 | The Accountable Node | `scripts/bootstrap/bootstrap.ts` | `npm run bootstrap` | the Accountable Node's identity key only |
 | Each genesis validator | `scripts/bootstrap/validator-bootstrap.ts` | `npm run bootstrap:validator` | that validator's identity key only |
 
-Both scripts run node code in their own process, with their own config and database. The validator's script starts the normal node (`node/src/app/bootstrap.ts`) as a validator. The Accountable Node's script starts only what the bootstrap needs, block production and the HTTP server; it does not start the mint scheduler or the lookup client, so the bootstrap produces the bootstrap blocks and nothing else. On top of that, each script does its own side of the bootstrap. The scripts are the authoritative definition of the process; this document is a summary.
+Both scripts run node code in their own process, with their own config and database. The validator's script starts the normal node (`node/src/app/appstart.ts`) as a validator. The Accountable Node's script starts only what the bootstrap needs, block production and the HTTP server; it does not start the mint scheduler or the lookup client, so the bootstrap produces the bootstrap blocks and nothing else. On top of that, each script does its own side of the bootstrap. The scripts are the authoritative definition of the process; this document is a summary.
 
 ## The bootstrap policy
 
@@ -76,11 +76,9 @@ Until the first mint, the Accountable Node has no spendable SBRIT, so it cannot 
 
 ## Verifying the result
 
-Each node has a built-in console, enabled with `--cli` (or `CLI=1`). After the bootstrap, at the console of the Accountable Node and of each validator:
+After the bootstrap, start the nodes and read the status route of the Accountable Node and of each validator, for example `curl http://127.0.0.1:8080/api/v1/status`:
 
-- `getblockcount` - the number of blocks the node holds
-- `gettiphash` - the hash of its latest block
-- `getchaininfo` - both, with details of the latest and the first block
-- `display-genesis` - the recorded bootstrap policy, its hash and the genesis timestamp
+- `height` - the number of blocks the node holds
+- `tip` - the hash of its latest block
 
-The nodes agree when every node reports the same block count and the same tip hash.
+The nodes agree when every node reports the same height and the same tip.

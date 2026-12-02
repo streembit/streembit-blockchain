@@ -1,8 +1,12 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { AppError, ErrorCode } from '../../../../common/errors';
-import { getBlocksCount, getBlockIndexByCount, getBlock } from '../../../../storage';
+import { get, getBlocksCount, getBlockIndexByCount, getBlock } from '../../../../storage';
 import type { BlockRangeRequest, BlockRangeResponse, BlockEnvelope } from '../../messages/p2p';
+import type { BlockBatchEntry, InboundBlockEnvelope } from '../../../../consensus/engine/Engine';
+import { blockBatchKey } from '../../../../consensus/engine/StateBuilder';
+import { GetNodeIdentity } from '../../../../common/services/config';
+import { decodeDeterministicJSON } from 'streembit-bc-sdk';
 
 export interface BlockRangeRequestContext {
     Body: BlockRangeRequest;
@@ -32,7 +36,11 @@ export async function handleGetBlocks(
     }
 
     const upperBound = Math.min(end, latestCount);
-    const envelopes: BlockEnvelope[] = [];
+    const envelopes: InboundBlockEnvelope[] = [];
+
+    // A caller that signs with this node's own id is another machine of this Accountable Node's cluster: it
+    // gets each block with its batch entry, which is what a standby machine applies
+    const forClusterMachine = request.authContext?.peer.nodeId === GetNodeIdentity().nodeId;
 
     for (let height = start; height <= upperBound; height++) {
         const index = await getBlockIndexByCount(height);
@@ -51,11 +59,20 @@ export async function handleGetBlocks(
 
         const previousIndex = height > 1 ? await getBlockIndexByCount(height - 1) : null;
 
-        envelopes.push({
+        const envelope: InboundBlockEnvelope = {
             cursor: index.stateHash ? { height, hash: blockHash, stateHash: index.stateHash } : { height, hash: blockHash },
             parentHash: previousIndex?.hash ?? '',
             block
-        });
+        };
+
+        if (forClusterMachine) {
+            const raw = await get(blockBatchKey(height));
+            if (raw) {
+                envelope.batch = decodeDeterministicJSON<BlockBatchEntry>(raw);
+            }
+        }
+
+        envelopes.push(envelope);
     }
 
     const response: BlockRangeResponse = { blocks: envelopes };

@@ -3,17 +3,17 @@
 /**
  * Transaction Batcher
  *
- * Pulls sets out of the pool for the creator. Runs on the creator only.
+ * Pulls sets out of the pool for the creator. Runs on every machine of the Accountable Node.
  *
  * The pool is the one queue: it holds every admitted transaction in arrival order, up to its limit. The batcher
  * holds at most one set at a time. It cuts the next set only when the creator has released the previous one:
  * it takes up to the set size (config sets.setSize) transactions from the pool; with fewer in the pool it waits
- * up to the set wait (sets.setWaitMs) from the first one for more, then cuts what is there. Both values come from
- * the config and a reload applies new ones (configure). A transaction leaves the pool at the cut. A set is fixed
- * once cut: its membership and order never change. Every set carries a set number, increased by one per set,
- * for the logs.
+ * up to the set wait (sets.setWaitMs) from the first one for more, then cuts what is there. Both values are read
+ * from the config at the moment they are used; the batcher keeps no copy. A transaction leaves the pool at the
+ * cut. A set is fixed once cut: its membership and order never change. Every set carries a set number, increased
+ * by one per set, for the logs.
  *
- * The set goes to the registered consumer (the engine). The consumer releases the set when it is done with it;
+ * The set goes to the registered consumer (the engine service). The consumer releases the set when it is done with it;
  * a consumer that throws is logged and its set is released by the batcher. After the release the batcher cuts
  * the next set if the pool has transactions.
  */
@@ -24,12 +24,6 @@ import eventBus, { EVENTS } from 'streembit-bc-events';
 import { logger } from '../common/util/logger';
 import { getTransactionPool, type PooledTransaction } from './TransactionPool';
 import { Sets } from '../common/services/config';
-
-/** The batcher's values from the config's sets section: set size and set wait; a config reload applies new ones */
-export interface BatcherValues {
-    setSize: number;
-    setWaitMs: number;
-}
 
 /**
  * A cut set: its number, its transactions in arrival order, and the "released" signal. The creator releases the
@@ -76,15 +70,9 @@ export interface BatcherStats {
     setsCut: number;
     timerPending: boolean;
     paused: boolean;
-    // The values in force, for the status route
-    setSize: number;
-    setWaitMs: number;
 }
 
 export class TransactionBatcher {
-    private maxTx: number;
-    private maxWaitMs: number;
-
     private consumer: SetConsumer | null = null;
     private inFlight: TransactionSet | null = null;
     private cutTimer: NodeJS.Timeout | null = null;
@@ -93,43 +81,12 @@ export class TransactionBatcher {
     // Sets cut so far; the next set gets setsCut + 1
     private setsCut: number = 0;
 
-    /** Without arguments the values come from the config's sets section; tests pass them explicitly */
-    constructor(maxTx: number = Sets().setSize, maxWaitMs: number = Sets().setWaitMs) {
-        this.maxTx = TransactionBatcher.checkedMaxTx(maxTx);
-        this.maxWaitMs = TransactionBatcher.checkedMaxWaitMs(maxWaitMs);
+    constructor() {
         eventBus.on(EVENTS.MEMPOOL_TRANSACTION, this.onTransactionAdmitted);
     }
 
-    private static checkedMaxTx(maxTx: number): number {
-        if (!Number.isInteger(maxTx) || maxTx < 1) {
-            throw new Error(`TransactionBatcher: maxTx must be a positive integer, got ${maxTx}`);
-        }
-        return maxTx;
-    }
-
-    private static checkedMaxWaitMs(maxWaitMs: number): number {
-        if (!Number.isInteger(maxWaitMs) || maxWaitMs < 1) {
-            throw new Error(`TransactionBatcher: maxWaitMs must be a positive integer, got ${maxWaitMs}`);
-        }
-        return maxWaitMs;
-    }
-
     /**
-     * Apply new values from a config reload. They take effect at the next cut; a wait timer already running
-     * keeps its old duration.
-     */
-    configure(values: BatcherValues): void {
-        const maxTx = TransactionBatcher.checkedMaxTx(values.setSize);
-        const maxWaitMs = TransactionBatcher.checkedMaxWaitMs(values.setWaitMs);
-        if (maxTx !== this.maxTx || maxWaitMs !== this.maxWaitMs) {
-            logger.info(`[TransactionBatcher] values changed: set size ${this.maxTx} -> ${maxTx}, set wait ${this.maxWaitMs} -> ${maxWaitMs} ms`);
-            this.maxTx = maxTx;
-            this.maxWaitMs = maxWaitMs;
-        }
-    }
-
-    /**
-     * Register the one consumer that receives every set. The engine registers itself at startup.
+     * Register the one consumer that receives every set. The engine service registers itself at startup.
      */
     registerSetConsumer(consumer: SetConsumer): void {
         if (this.consumer) {
@@ -145,8 +102,8 @@ export class TransactionBatcher {
     };
 
     /**
-     * Cut the next set if the creator is free and the pool has transactions. With fewer than maxTx in the pool
-     * the wait timer runs from the first transaction; at maxTx, or when the timer fires, the set is cut.
+     * Cut the next set if the creator is free and the pool has transactions. With fewer than the set size in the
+     * pool the wait timer runs from the first transaction; at the set size, or when the timer fires, the set is cut.
      */
     private tryCut(): void {
         if (this.paused || this.inFlight || !this.consumer) {
@@ -156,7 +113,8 @@ export class TransactionBatcher {
         if (waiting === 0) {
             return;
         }
-        if (waiting >= this.maxTx) {
+        const sets = Sets();
+        if (waiting >= sets.setSize) {
             this.cut();
             return;
         }
@@ -164,7 +122,7 @@ export class TransactionBatcher {
             this.cutTimer = setTimeout(() => {
                 this.cutTimer = null;
                 this.onWaitElapsed();
-            }, this.maxWaitMs);
+            }, sets.setWaitMs);
         }
     }
 
@@ -179,15 +137,15 @@ export class TransactionBatcher {
     }
 
     /**
-     * Take up to maxTx transactions from the pool, in arrival order, and hand them to the consumer as one set.
-     * Never cuts an empty set.
+     * Take up to the set size of transactions from the pool, in arrival order, and hand them to the consumer as
+     * one set. Never cuts an empty set.
      */
     private cut(): void {
         if (this.cutTimer) {
             clearTimeout(this.cutTimer);
             this.cutTimer = null;
         }
-        const entries = getTransactionPool().take(this.maxTx);
+        const entries = getTransactionPool().take(Sets().setSize);
         if (entries.length === 0) {
             return;
         }
@@ -240,9 +198,7 @@ export class TransactionBatcher {
             inFlight: this.inFlight ? this.inFlight.setNumber : 0,
             setsCut: this.setsCut,
             timerPending: this.cutTimer !== null,
-            paused: this.paused,
-            setSize: this.maxTx,
-            setWaitMs: this.maxWaitMs
+            paused: this.paused
         };
     }
 

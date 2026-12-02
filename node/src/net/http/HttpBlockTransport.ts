@@ -16,8 +16,9 @@
 import type { Block, BlockTransport } from 'streembit-bc-types';
 import { logger } from '../../common/util/logger';
 import { getCurrentNodeIdentity } from '../../common/services/registry';
-import { getPeerMesh } from '../../api/rest/service/PeerMesh';
-import { engineHalt } from '../../consensus/engine/engine-service';
+import { getPeerMesh, CLUSTER_ROLE } from '../../api/rest/service/PeerMesh';
+import { getNodeStatus, NodeStatus } from '../../common/services/cluster';
+import { engineHalt } from '../../consensus/engine/EngineService';
 import { getBlocksCount } from '../../storage';
 
 // How often the Accountable Node peers' tips are polled: the safety net for missed pushes, and this node's
@@ -79,10 +80,7 @@ export class HttpBlockTransport implements BlockTransport {
      * Live inbound blocks arrive via the external REST server route
      * (/p2p/stream/publish) independently of this loop.
      */
-    async startConsuming(
-        localBlockCount: number,
-        _handler: (block: Block, blockCount: number, producerId: string) => Promise<void>
-    ): Promise<void> {
+    async startConsuming(localBlockCount: number): Promise<void> {
         this.started = true;
 
         logger.info(`[HttpBlockTransport] Starting consumer at local block count ${localBlockCount}`);
@@ -130,9 +128,10 @@ export class HttpBlockTransport implements BlockTransport {
         this.syncing = true;
 
         try {
-            // Only Accountable Nodes define the tip; validators are mirrors and are never a sync source
+            // Only Accountable Nodes define the tip; validators are mirrors and are never a sync source. A standby
+            // machine of the Accountable Node catches up from the other machines of its cluster
             const mesh = getPeerMesh();
-            const peerIds = mesh.listPeersByRole('creator');
+            const peerIds = mesh.listPeersByRole(getNodeStatus() === NodeStatus.STANDBY ? CLUSTER_ROLE : 'creator');
             if (peerIds.length === 0) {
                 return;
             }
@@ -261,11 +260,8 @@ export async function publishBlock(block: Block, blockCount: number): Promise<vo
 /**
  * Start consuming blocks from the transport layer
  */
-export async function startBlockConsumer(
-    localBlockCount: number,
-    handler: (block: Block, blockCount: number, producerId: string) => Promise<void>
-): Promise<void> {
-    return getBlockTransport().startConsuming(localBlockCount, handler);
+export async function startBlockConsumer(localBlockCount: number): Promise<void> {
+    return getBlockTransport().startConsuming(localBlockCount);
 }
 
 /**

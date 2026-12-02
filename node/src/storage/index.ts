@@ -72,7 +72,7 @@ function refuseInPass(operation: string): void {
     }
 }
 
-/** Configure once at bootstrap (app/bootstrap.ts) */
+/** Configure once at bootstrap (app/appstart.ts) */
 export function configureStorage(database: KVDatabase) {
     activeDB = database;
 }

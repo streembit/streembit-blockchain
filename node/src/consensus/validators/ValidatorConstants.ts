@@ -10,7 +10,7 @@
  *   PROBE_INTERVAL_MS, so a validator that attests sets is never probed on top of them
  * - A validator that is out (unavailable, excluded or halted) is probed every PROBE_RETRY_MS, so it returns, or
  *   is readmitted, within that time of answering again
- * The set deadline comes from the config's sets section (SetDeadlineMs: setTimeoutMs plus setTxBudgetMs per transaction), so a reload can change it.
+ * The set deadline comes from the config's sets section (SetDeadlineMs: setTimeoutMs plus setTxBudgetMs per transaction).
  */
 
 // The manager's tick: every tick, the validators that are due are probed

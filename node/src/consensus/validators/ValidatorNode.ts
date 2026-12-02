@@ -22,7 +22,7 @@ import { getTipHash } from '../../storage';
 import { Sets, SetDeadlineMs } from '../../common/services/config';
 import { getPeerMesh } from '../../api/rest/service/PeerMesh';
 import { verifySignatures } from '../../common/services/verifypool';
-import { engineHalt } from '../engine/engine-service';
+import { engineHalt } from '../engine/EngineService';
 import eventBus, { EVENTS, RequestPayloads, ReplyPayloads, REQUESTS, REQUEST_ERROR_REASON } from 'streembit-bc-events';
 
 

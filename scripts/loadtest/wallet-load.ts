@@ -17,14 +17,14 @@
 //      stopping at the first step whose 95th-percentile latency exceeds 1 s or that loses a transfer
 //
 // The three nodes are started here as child processes (node --import tsx index.ts --config ...) with
-// CLI=0 and LOG_DIR per node, so each child PID is the node itself and phase 2 can kill validator2.
+// LOG_DIR per node, so each child PID is the node itself and phase 2 can kill validator2.
 // --no-nodes uses nodes that are already running.
 //
 // Differences from the brief, agreed before writing:
-//   - agreement is height and tip hash from every node's status route, plus the last included transaction
-//     found in the same block on every node (GET /api/v1/transactions/:txid)
+//   - agreement is height and tip hash from every node's status route; the last included transaction is also
+//     looked up in its block on the Accountable Node (GET /api/v1/transactions/:txid, a route only it serves)
 //   - the pool size is not observable; the evidence is that every transfer resolved and the creator log
-//     has no "[InstantEngine] set" line after the last response (a debug line; absent at info level)
+//     has no "[EngineActiveCreator] set" line after the last response (a debug line; absent at info level)
 //   - sampled_height per transfer is the creator height sampled once per second for the whole phase, approximate;
 //     block is the transaction's own block, resolved after the phase through GET /api/v1/transactions/:txid
 //     (twenty requests at a time); the sampler is the only extra request the script puts on the creator during the load
@@ -118,8 +118,7 @@ const children = new Map<string, ChildProcess>();
 
 function startNode(def: NodeDef): ChildProcess {
     mkdirSync(def.logDir, { recursive: true });
-    // CLI=0 explicitly: .env carries CLI=1 and dotenv would fill it in; the console would then exit on the closed stdin
-    const env: NodeJS.ProcessEnv = { ...process.env, LOG_DIR: def.logDir, CLI: '0' };
+    const env: NodeJS.ProcessEnv = { ...process.env, LOG_DIR: def.logDir };
     const child = spawn(process.execPath, ['--import', 'tsx', 'index.ts', '--config', def.config], { env, stdio: 'ignore', windowsHide: true });
     children.set(def.name, child);
     child.on('exit', (code, signal) => log(`node ${def.name} exited code=${code} signal=${signal}`));
@@ -216,8 +215,8 @@ function readLog(dir: string, fromMs: number, toMs: number): LogLine[] {
 }
 
 /**
- * The block height a node holds a transaction at, through its public route GET /api/v1/transactions/:txid;
- * 0 when the node does not have it. Every node serves the route, so the same txid is asked of each node.
+ * The block height the Accountable Node holds a transaction at, through its public route
+ * GET /api/v1/transactions/:txid; 0 when it does not have it. A validator does not serve the route.
  */
 async function blockOfTransaction(api: string, txid: string): Promise<number> {
     const r = await fetch(`${api}/api/v1/transactions/${txid}`, { signal: AbortSignal.timeout(2000) });
@@ -440,7 +439,7 @@ interface PhaseResult {
     heights: number[];
     // Tip hash of every node from its status route
     tips: string[];
-    // The block the last included transaction is in, as every node reports it (0 when the nodes disagree)
+    // The block the last included transaction is in, as the Accountable Node reports it (0 when it does not have it)
     lastIncludedBlock: number;
     highestRateNote?: string;
 }
@@ -490,16 +489,16 @@ async function runChecks(label: string, rows: Row[], wallets: Wallet[], pool: st
 
     // Drain: the nodes agree. Height and tip hash from the status route of every node, read in one pass once
     // the heights match: equal tips at the same height prove the same chain. The last included transaction
-    // of this run must also be in the same block on every node, through the public transaction route.
+    // of this run must also be in a block on the Accountable Node, through its public transaction route.
     const apis = NODES.map(n => n.api);
     const heights = await waitForAgreement(apis, 30_000);
     const statuses = await Promise.all(apis.map(api => statusOf(api).catch(() => ({ height: -1, tip: '' }))));
     const tips = statuses.map(s => s.tip);
     const lastIncluded = rows.filter(r => r.result === 'included').reduce<Row | null>((m, r) => (!m || r.submitTime + r.latencyMs > m.submitTime + m.latencyMs ? r : m), null);
-    const blocks = lastIncluded ? await Promise.all(apis.map(api => blockOfTransaction(api, lastIncluded.txid).catch(() => 0))) : NODES.map(() => 0);
+    const lastBlock = lastIncluded ? await blockOfTransaction(NODES[0].api, lastIncluded.txid).catch(() => 0) : 0;
     const sameChain = statuses.every(s => s.height === statuses[0].height && s.height > 0 && s.tip !== '' && s.tip === statuses[0].tip);
-    const agree = heights.every(h => h === heights[0] && h > 0) && sameChain && blocks.every(b => b > 0 && b === blocks[0]);
-    checks.push({ name: 'nodes agree', pass: agree, evidence: `${NODES.map((n, i) => `${n.name} height ${statuses[i].height} tip ${tips[i].slice(0, 16) || 'none'}`).join('; ')}; last included ${lastIncluded ? lastIncluded.txid.slice(0, 16) : 'none'} in block ${blocks.map((b, i) => `${NODES[i].name} ${b || 'missing'}`).join(', ')}` });
+    const agree = heights.every(h => h === heights[0] && h > 0) && sameChain && lastBlock > 0;
+    checks.push({ name: 'nodes agree', pass: agree, evidence: `${NODES.map((n, i) => `${n.name} height ${statuses[i].height} tip ${tips[i].slice(0, 16) || 'none'}`).join('; ')}; last included ${lastIncluded ? lastIncluded.txid.slice(0, 16) : 'none'} in block ${lastBlock || 'missing'} on ${NODES[0].name}` });
 
     // Sequences and sender balances
     const seqFail: string[] = [];
@@ -552,7 +551,7 @@ async function runChecks(label: string, rows: Row[], wallets: Wallet[], pool: st
     const setFailed = lines.filter(l => l.msg.includes('[TransactionBatcher] Set') && l.msg.includes('failed'));
     checks.push({ name: 'no batcher failure', pass: setFailed.length === 0, evidence: setFailed.length ? setFailed.slice(0, 3).map(l => l.msg).join('; ') : 'no [TransactionBatcher] Set ... failed line' });
     const lastResponse = rows.reduce((m, r) => Math.max(m, r.submitTime + r.latencyMs), 0);
-    const setLines = lines.filter(l => l.msg.startsWith('[InstantEngine] set '));
+    const setLines = lines.filter(l => l.msg.startsWith('[EngineActiveCreator] set '));
     const setsAfter = setLines.filter(l => l.time > lastResponse + 3000);
     checks.push({ name: 'pool drained', pass: setsAfter.length === 0 && lost === 0, evidence: setsAfter.length ? `${setsAfter.length} sets pulled after the last response` : setLines.length ? 'every transfer resolved; no set pulled after the last response' : 'every transfer resolved; set lines are not logged at this log level' });
 
@@ -571,7 +570,7 @@ async function runChecks(label: string, rows: Row[], wallets: Wallet[], pool: st
         checks.push({ name: 'validator2 caught up within 30 s of restart', pass: fault.restartHeights.within30s, evidence: fault.restartHeights.detail });
     }
 
-    return { label, rows, checks, latency, heights, tips, lastIncludedBlock: blocks[0] ?? 0 };
+    return { label, rows, checks, latency, heights, tips, lastIncludedBlock: lastBlock };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -612,7 +611,7 @@ function summaryTable(res: PhaseResult): string {
     lines.push(`| latency median / p95 / p99 / max | ${res.latency.median} / ${res.latency.p95} / ${res.latency.p99} / ${res.latency.max} ms |`);
     lines.push(`| final heights | ${NODES.map((n, i) => `${n.name} ${res.heights[i]}`).join(', ')} |`);
     lines.push(`| tip hashes | ${NODES.map((n, i) => `${n.name} ${res.tips[i].slice(0, 16) || 'none'}`).join(', ')} |`);
-    lines.push(`| last included transaction | in block ${res.lastIncludedBlock || 'disagreed or missing'} on every node |`);
+    lines.push(`| last included transaction | in block ${res.lastIncludedBlock || 'missing'} on the Accountable Node |`);
     if (res.highestRateNote) lines.push(`| ceiling | ${res.highestRateNote} |`);
     lines.push('');
     lines.push('| Check | Result | Evidence |');
@@ -657,7 +656,7 @@ function blockTimes(windowFrom: number, windowTo: number): { median: number; p95
     const durations: number[] = [];
     let pulledAt: number | null = null;
     for (const l of lines) {
-        if (typeof l.msg === 'string' && l.msg.startsWith('[InstantEngine] set ')) pulledAt = l.time;
+        if (typeof l.msg === 'string' && l.msg.startsWith('[EngineActiveCreator] set ')) pulledAt = l.time;
         else if (l.msg === '[Synchronizer] Block marked as published' && pulledAt !== null) { durations.push(l.time - pulledAt); pulledAt = null; }
     }
     durations.sort((a, b) => a - b);

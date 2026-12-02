@@ -4,6 +4,7 @@
   "chainId": 1337,
   "dataDir": "./data/devnet/validator1",
   "logLevel": "info",
+  "commandSocket": "./data/devnet/validator1.sock",
   "identity": {
     "nodeId": "validator1",
     "role": "validator",
