@@ -21,8 +21,8 @@
 // --no-nodes uses nodes that are already running.
 //
 // Differences from the brief, agreed before writing:
-//   - agreement is height and tip hash from every node's status route, plus the last included transaction
-//     found in the same block on every node (GET /api/v1/transactions/:txid)
+//   - agreement is height and tip hash from every node's status route; the last included transaction is also
+//     looked up in its block on the Accountable Node (GET /api/v1/transactions/:txid, a route only it serves)
 //   - the pool size is not observable; the evidence is that every transfer resolved and the creator log
 //     has no "[EngineActiveCreator] set" line after the last response (a debug line; absent at info level)
 //   - sampled_height per transfer is the creator height sampled once per second for the whole phase, approximate;
@@ -215,8 +215,8 @@ function readLog(dir: string, fromMs: number, toMs: number): LogLine[] {
 }
 
 /**
- * The block height a node holds a transaction at, through its public route GET /api/v1/transactions/:txid;
- * 0 when the node does not have it. Every node serves the route, so the same txid is asked of each node.
+ * The block height the Accountable Node holds a transaction at, through its public route
+ * GET /api/v1/transactions/:txid; 0 when it does not have it. A validator does not serve the route.
  */
 async function blockOfTransaction(api: string, txid: string): Promise<number> {
     const r = await fetch(`${api}/api/v1/transactions/${txid}`, { signal: AbortSignal.timeout(2000) });
@@ -439,7 +439,7 @@ interface PhaseResult {
     heights: number[];
     // Tip hash of every node from its status route
     tips: string[];
-    // The block the last included transaction is in, as every node reports it (0 when the nodes disagree)
+    // The block the last included transaction is in, as the Accountable Node reports it (0 when it does not have it)
     lastIncludedBlock: number;
     highestRateNote?: string;
 }
@@ -489,16 +489,16 @@ async function runChecks(label: string, rows: Row[], wallets: Wallet[], pool: st
 
     // Drain: the nodes agree. Height and tip hash from the status route of every node, read in one pass once
     // the heights match: equal tips at the same height prove the same chain. The last included transaction
-    // of this run must also be in the same block on every node, through the public transaction route.
+    // of this run must also be in a block on the Accountable Node, through its public transaction route.
     const apis = NODES.map(n => n.api);
     const heights = await waitForAgreement(apis, 30_000);
     const statuses = await Promise.all(apis.map(api => statusOf(api).catch(() => ({ height: -1, tip: '' }))));
     const tips = statuses.map(s => s.tip);
     const lastIncluded = rows.filter(r => r.result === 'included').reduce<Row | null>((m, r) => (!m || r.submitTime + r.latencyMs > m.submitTime + m.latencyMs ? r : m), null);
-    const blocks = lastIncluded ? await Promise.all(apis.map(api => blockOfTransaction(api, lastIncluded.txid).catch(() => 0))) : NODES.map(() => 0);
+    const lastBlock = lastIncluded ? await blockOfTransaction(NODES[0].api, lastIncluded.txid).catch(() => 0) : 0;
     const sameChain = statuses.every(s => s.height === statuses[0].height && s.height > 0 && s.tip !== '' && s.tip === statuses[0].tip);
-    const agree = heights.every(h => h === heights[0] && h > 0) && sameChain && blocks.every(b => b > 0 && b === blocks[0]);
-    checks.push({ name: 'nodes agree', pass: agree, evidence: `${NODES.map((n, i) => `${n.name} height ${statuses[i].height} tip ${tips[i].slice(0, 16) || 'none'}`).join('; ')}; last included ${lastIncluded ? lastIncluded.txid.slice(0, 16) : 'none'} in block ${blocks.map((b, i) => `${NODES[i].name} ${b || 'missing'}`).join(', ')}` });
+    const agree = heights.every(h => h === heights[0] && h > 0) && sameChain && lastBlock > 0;
+    checks.push({ name: 'nodes agree', pass: agree, evidence: `${NODES.map((n, i) => `${n.name} height ${statuses[i].height} tip ${tips[i].slice(0, 16) || 'none'}`).join('; ')}; last included ${lastIncluded ? lastIncluded.txid.slice(0, 16) : 'none'} in block ${lastBlock || 'missing'} on ${NODES[0].name}` });
 
     // Sequences and sender balances
     const seqFail: string[] = [];
@@ -570,7 +570,7 @@ async function runChecks(label: string, rows: Row[], wallets: Wallet[], pool: st
         checks.push({ name: 'validator2 caught up within 30 s of restart', pass: fault.restartHeights.within30s, evidence: fault.restartHeights.detail });
     }
 
-    return { label, rows, checks, latency, heights, tips, lastIncludedBlock: blocks[0] ?? 0 };
+    return { label, rows, checks, latency, heights, tips, lastIncludedBlock: lastBlock };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -611,7 +611,7 @@ function summaryTable(res: PhaseResult): string {
     lines.push(`| latency median / p95 / p99 / max | ${res.latency.median} / ${res.latency.p95} / ${res.latency.p99} / ${res.latency.max} ms |`);
     lines.push(`| final heights | ${NODES.map((n, i) => `${n.name} ${res.heights[i]}`).join(', ')} |`);
     lines.push(`| tip hashes | ${NODES.map((n, i) => `${n.name} ${res.tips[i].slice(0, 16) || 'none'}`).join(', ')} |`);
-    lines.push(`| last included transaction | in block ${res.lastIncludedBlock || 'disagreed or missing'} on every node |`);
+    lines.push(`| last included transaction | in block ${res.lastIncludedBlock || 'missing'} on the Accountable Node |`);
     if (res.highestRateNote) lines.push(`| ceiling | ${res.highestRateNote} |`);
     lines.push('');
     lines.push('| Check | Result | Evidence |');

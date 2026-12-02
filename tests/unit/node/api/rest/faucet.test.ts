@@ -194,10 +194,9 @@ describe('Faucet route on a validator', () => {
     beforeAll(() => suite.start());
     afterAll(() => suite.stop());
 
-    it('rejects a valid request with 403: only the Accountable Node pays', async () => {
+    it('has no faucet route: only the Accountable Node serves it', async () => {
         const result = await requestFor(newAddress());
-        expect(result.status).toBe(403);
-        expect(result.body.error).toBe('ERR_FORBIDDEN');
+        expect(result.status).toBe(404);
         expect(suite.submitted).toHaveLength(0);
     });
 });

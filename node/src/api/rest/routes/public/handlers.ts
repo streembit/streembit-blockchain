@@ -13,7 +13,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { AssetId, NSkey, SBRIT_FEE_AMOUNT, TxType } from 'streembit-bc-types';
 import type { BlockIndex, ContractCallTransaction, ContractMetadata, Transaction } from 'streembit-bc-types';
 import { computeTxId, createUserAddress, decodeDeterministic, isContractAddress, isUserAddress, validateAddress } from 'streembit-bc-sdk';
-import { ChainId, Version, Network, IsCreatorIdentity } from '../../../../common/services/config';
+import { ChainId, Version, Network } from '../../../../common/services/config';
 import { getCurrentNodeIdentity } from '../../../../common/services/registry';
 import { dec } from '../../../../common/services/decimal';
 import { AppError, ErrorCode } from '../../../../common/errors';
@@ -244,10 +244,6 @@ export async function handleFaucet(request: FastifyRequest<FaucetContext>, reply
     if (!FAUCET_NETWORKS.includes(Network())) {
         throw new AppError(ErrorCode.ERR_FORBIDDEN, `The faucet is not available on ${Network()}`, { network: Network() });
     }
-    if (!IsCreatorIdentity()) {
-        throw new AppError(ErrorCode.ERR_FORBIDDEN, 'The faucet is served by the Accountable Node only', { field: 'node' });
-    }
-
     const body = request.body;
     const address = String(body && typeof body === 'object' && !Array.isArray(body) ? (body as { address?: unknown }).address ?? '' : '');
     if (!validateAddress(address) || !isUserAddress(address)) {

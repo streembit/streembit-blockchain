@@ -82,11 +82,9 @@ describe('P2P routes sign the transmitted response body', () => {
         expect(json.error).toBe('ERR_INVALID_JSON');
     });
 
-    it('/p2p/set reply verifies and reports missing fields in the payload', async () => {
-        const { status, json } = await signedPost('/p2p/set', {});
-        expect(status).toBe(200);
-        expect(json.success).toBe(false);
-        expect(json.error).toContain('Missing set request fields');
+    it('the Accountable Node has no /p2p/set route: only a validator checks sets', async () => {
+        const response = await fetch(`${baseUrl}/p2p/set`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(5000) });
+        expect(response.status).toBe(404);
     });
 
     it('/p2p/stream/publish nak reply verifies for an invalid envelope', async () => {
@@ -97,8 +95,91 @@ describe('P2P routes sign the transmitted response body', () => {
     });
 });
 
+// The server follows the node's role: a validator serves the tip query, the inbound block, the set check and
+// the status route, and none of the routes only the Accountable Node serves.
+describe('The routes of a validator', () => {
+    const PORT3 = 19974;
+    const baseUrl3 = `http://127.0.0.1:${PORT3}`;
+    const CREATOR = 'creator-1';
+    const creator = generateKeyPair();
+    const CREATOR_PEER = { nodeId: CREATOR, name: 'the Accountable Node', roles: ['creator'], baseUrl: 'http://127.0.0.1:1', publicKey: creator.publicKey };
+    let server: FastifyInstance | null = null;
+
+    /** A request signed by the Accountable Node, the validator's creator peer; the signing string is the one peer-auth builds */
+    async function signedPostTo(path: string, body: unknown): Promise<{ status: number; text: string; headers: Headers }> {
+        const canonical = encodeDeterministicJSON(body, { asString: true });
+        const bodyHashHex = bytesToHex(sha256(utf8ToBytes(canonical)));
+        const timestamp = Date.now().toString();
+        const nonce = randomBytes(16).toString('base64');
+        const signingHex = Buffer.from(`POST\n${path}\n${bodyHashHex}\n${CREATOR}\n${timestamp}\n${nonce}`, 'utf8').toString('hex');
+        const signature = Buffer.from(sign(signingHex, creator.privateKey), 'hex').toString('base64');
+        const headers = { 'content-type': 'application/json', 'X-SB-NodeId': CREATOR, 'X-SB-Timestamp': timestamp, 'X-SB-Nonce': nonce, 'X-SB-Signature': signature };
+        const response = await fetch(`${baseUrl3}${path}`, { method: 'POST', headers, body: canonical, signal: AbortSignal.timeout(5000) });
+        return { status: response.status, text: await response.text(), headers: response.headers };
+    }
+
+    beforeAll(async () => {
+        // A validator's config names another node as its Accountable Node; the validator's own entry lets the test
+        // verify the signature of its replies
+        setupTests('p2p-validator', { role: 'validator', peers: [CREATOR_PEER] });
+        await initRegistry();
+        const identity = await getCurrentNodeIdentity();
+        initTestConfig('p2p-validator', {
+            role: 'validator',
+            peers: [CREATOR_PEER, { nodeId: SELF, name: 'this validator', roles: ['validator'], baseUrl: baseUrl3, publicKey: identity.publicKey }]
+        });
+        await initRegistry();
+
+        Store.configureStorage(await Store.makeStorage('memory', { type: 'memory' }));
+
+        server = buildExternalServer();
+        await server.listen({ port: PORT3, host: '127.0.0.1' });
+    });
+
+    afterAll(async () => {
+        if (server) {
+            await server.close();
+            server = null;
+        }
+        cleanupTestEnvironment('p2p-validator');
+    });
+
+    it('/p2p/set reply verifies and reports missing fields in the payload', async () => {
+        const { status, text, headers } = await signedPostTo('/p2p/set', {});
+        expect(status).toBe(200);
+        // Throws when the signature headers do not match the received body
+        await verifySignedResponse('POST', '/p2p/set', text, headers, SELF);
+        const json = JSON.parse(text);
+        expect(json.success).toBe(false);
+        expect(json.error).toContain('Missing set request fields');
+    });
+
+    it('serves the tip query and the status route', async () => {
+        const latest = await signedPostTo('/p2p/latest', {});
+        expect(latest.status).toBe(200);
+        expect(JSON.parse(latest.text)).toEqual({ height: 0, hash: GENESIS_PARENT_HASH });
+
+        const status = await fetch(`${baseUrl3}/api/v1/status`, { signal: AbortSignal.timeout(5000) });
+        expect(status.status).toBe(200);
+    });
+
+    it('has none of the routes only the Accountable Node serves', async () => {
+        expect((await signedPostTo('/p2p/blocks', { start: 1, end: 5 })).status).toBe(404);
+        expect((await signedPostTo('/p2p/statediffs', { start: 1, end: 5 })).status).toBe(404);
+
+        const address = createUserAddress(generateKeyPair().publicKey);
+        const account = await fetch(`${baseUrl3}/api/v1/accounts/${address}`, { signal: AbortSignal.timeout(5000) });
+        expect(account.status).toBe(404);
+
+        const post = { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(5000) };
+        expect((await fetch(`${baseUrl3}/api/v1/transactions`, post)).status).toBe(404);
+        expect((await fetch(`${baseUrl3}/api/v1/faucet`, { ...post, signal: AbortSignal.timeout(5000) })).status).toBe(404);
+        expect((await fetch(`${baseUrl3}/api/v1/multisig`, { ...post, signal: AbortSignal.timeout(5000) })).status).toBe(404);
+    });
+});
+
 describe('P2P state diffs and the mirror role', () => {
-    // 19977 and 19978 belong to multisig.test.ts, 19979 to public.test.ts; the suites run in parallel
+    // 19974 is the validator suite's above, 19977 and 19978 belong to multisig.test.ts, 19979 to public.test.ts; the suites run in parallel
     const PORT2 = 19975;
     const baseUrl2 = `http://127.0.0.1:${PORT2}`;
     const MIRROR = 'mirror-1';
@@ -209,11 +290,7 @@ describe('P2P state diffs and the mirror role', () => {
         expect(diffs.json.diffs.length).toBe(2);
     });
 
-    it('a mirror peer is refused on set and publish', async () => {
-        const set = await signedAs(MIRROR, mirror.privateKey, '/p2p/set', {});
-        expect(set.status).toBe(403);
-        expect(set.json.error).toBe('ERR_FORBIDDEN');
-
+    it('a mirror peer is refused on publish', async () => {
         const publish = await signedAs(MIRROR, mirror.privateKey, '/p2p/stream/publish', { cursor: { height: 4, hash: 'ff' } });
         expect(publish.status).toBe(403);
         expect(publish.json.error).toBe('ERR_FORBIDDEN');
