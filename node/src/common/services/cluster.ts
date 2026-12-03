@@ -12,9 +12,14 @@
  * The operator changes the status of a running machine with the commands set-active and set-standby
  * (makeActive, makeStandby).
  *
- * MOCK: joinCluster makes the machine without a cluster section active. makeActive sets the status at once: the
- * catch-up to the cluster's height and the check that no other machine is active come before it later. The lease
- * will change the status through setStatus as well; getNodeStatus and the event stay as they are for their callers.
+ * A machine becomes active only after it has caught up with the other machines of its cluster. The cluster
+ * service does not know how that is done or by which module: it emits the catch-up event with a callback, the
+ * module that performs the catch-up (subscribed with onCatchUpRequest) calls the callback with the result, and
+ * only a successful result sets the status. A failed catch-up leaves the machine standby.
+ *
+ * MOCK: joinCluster makes the machine without a cluster section active. makeActive does not check that no other
+ * machine is active: that is what the lease will decide. The lease will become active through the same order,
+ * catch-up then status; getNodeStatus and the events stay as they are for their callers.
  */
 
 import { EventEmitter } from 'node:events';
@@ -31,9 +36,13 @@ let initialized = false;
 // null on a validator: it is not a machine of an Accountable Node's cluster and has no status
 let status: NodeStatus | null = null;
 
-// The status event is local to the node: whether a machine is active or standby is internal
+// The events are local to the node: whether a machine is active or standby is internal
 const STATUS_EVENT = 'status';
+const CATCHUP_EVENT = 'catchup';
 const statusEvents = new EventEmitter();
+
+/** The answer to a catch-up request: an error when the machine could not catch up, otherwise the height it is at */
+export type CatchUpDone = (error: Error | null, height?: number) => void;
 
 /**
  * The one place that changes the status: it stores the new status and emits the status event. Everything that
@@ -47,6 +56,33 @@ function setStatus(next: NodeStatus): void {
 /** Register a listener that is called with the new status each time this machine becomes active or standby */
 export function onNodeStatusChange(listener: (status: NodeStatus) => void): void {
     statusEvents.on(STATUS_EVENT, listener);
+}
+
+/**
+ * The module that performs the catch-up subscribes here. Its listener is called when this machine is about to
+ * become active, with the callback it must call exactly once, on success and on failure.
+ */
+export function onCatchUpRequest(listener: (done: CatchUpDone) => void): void {
+    statusEvents.on(CATCHUP_EVENT, listener);
+}
+
+/**
+ * Ask for the catch-up and wait for its answer: the height this machine is at. Rejects when the catch-up
+ * failed, and at once when no module is subscribed to the request.
+ */
+function requestCatchUp(): Promise<number> {
+    return new Promise<number>((resolve, reject) => {
+        const done: CatchUpDone = (error, height) => {
+            if (error) {
+                reject(new AppError(ErrorCode.ERR_SYNC_FAILED, `This machine could not catch up with the other machines of its cluster and stays standby: ${error.message}`));
+                return;
+            }
+            resolve(height ?? 0);
+        };
+        if (!statusEvents.emit(CATCHUP_EVENT, done)) {
+            reject(new AppError(ErrorCode.ERR_NOT_INITIALIZED, 'No module answers the catch-up request: the block transport of this node is not initialised; this machine stays standby'));
+        }
+    });
 }
 
 /**
@@ -74,10 +110,15 @@ export async function joinCluster(): Promise<void> {
 }
 
 /**
- * Make this machine the active machine of the Accountable Node: the operator's command set-active. Returns the
- * status after the call; a machine that is already active stays as it is and nothing is emitted.
+ * Make this machine the active machine of the Accountable Node: the operator's command set-active. The machine
+ * first catches up with the other machines of its cluster; only then is the status set. When the catch-up fails
+ * the machine stays standby and the error says why. Returns the status after the call; a machine that is already
+ * active stays as it is, asks for no catch-up, and nothing is emitted.
  */
 export async function makeActive(): Promise<NodeStatus> {
+    if (getNodeStatus() === NodeStatus.STANDBY) {
+        await requestCatchUp();
+    }
     return changeStatus(NodeStatus.ACTIVE);
 }
 

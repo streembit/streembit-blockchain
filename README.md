@@ -144,10 +144,10 @@ CONFIG_PATH=/etc/streembit/node.json npm run node:cmd -- status
 | Command | Node | What it does |
 |---|---|---|
 | `status` | Every node | The node's own view: node id and role, `status` (`active` or `standby` on a machine of the Accountable Node, `null` on a validator), and what `GET /api/v1/status` reports. |
-| `set-active` | Accountable Node | Makes this machine the active machine: it accepts transactions, produces blocks, and starts the validator service, the mint scheduler and the lookup client. |
+| `set-active` | Accountable Node | Makes this machine the active machine. It first catches up with the other machines of its cluster: it asks each for its height and pulls the blocks it lacks. Then it accepts transactions, produces blocks, and starts the validator service, the mint scheduler and the lookup client. When it cannot reach the height another machine reported, the command is refused with the reason and the machine stays standby. A machine that does not answer is left out. |
 | `set-standby` | Accountable Node | Makes this machine a standby machine: its write routes answer 503, it writes no block of its own and receives the active machine's blocks. |
 
-A machine of the Accountable Node whose config has a `cluster` section starts standby and becomes active by `set-active`. A machine without a `cluster` section becomes active by itself at the end of its start. `set-active` does not yet check the other machines of the cluster: the operator makes the active machine standby first, then the other one active.
+A machine of the Accountable Node whose config has a `cluster` section starts standby and becomes active by `set-active`. A machine without a `cluster` section becomes active by itself at the end of its start. `set-active` does not check whether another machine of the cluster is active: the operator makes the active machine standby first, then the other one active.
 
 On Windows, used for development only, the node listens on a named pipe whose name is derived from the same config value.
 

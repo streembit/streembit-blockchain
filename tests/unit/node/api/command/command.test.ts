@@ -2,7 +2,8 @@
 // Verifies the operator command channel: a node listens on the local socket named by commandSocket (a Unix domain
 // socket on Linux, a named pipe on Windows) and answers POST /command/<name>. A machine of the Accountable Node
 // answers status, set-active and set-standby; the two set commands change the machine's status and announce it
-// once each. A validator answers status only. An unknown command is answered 404 with the list of commands. A
+// once each; set-active waits for the catch-up, which a listener of the test answers in place of the block
+// transport. A validator answers status only. An unknown command is answered 404 with the list of commands. A
 // node without commandSocket takes no commands. The client side takes the socket path as a value, as the operator's
 // script does: it reads it from the config file without the config service. The test runs the channel of the
 // system it runs on.
@@ -16,7 +17,7 @@ import '../../../../../node/src/core/transaction/Transaction';
 import * as Store from '../../../../../node/src/storage/index';
 import { initRegistry } from '../../../../../node/src/common/services/registry';
 import { readCommandSocket } from '../../../../../node/src/common/services/config';
-import { initCluster, onNodeStatusChange, getNodeStatus, NodeStatus } from '../../../../../node/src/common/services/cluster';
+import { initCluster, onNodeStatusChange, onCatchUpRequest, getNodeStatus, NodeStatus } from '../../../../../node/src/common/services/cluster';
 import { startCommandChannel, stopCommandChannel, sendCommand, createCommandChannel } from '../../../../../node/src/api/command';
 import { windowsPipeAddress } from '../../../../../node/src/api/command/WindowsCommandChannel';
 import { unixSocketAddress } from '../../../../../node/src/api/command/UnixCommandChannel';
@@ -25,6 +26,16 @@ import { GENESIS_PARENT_HASH } from 'streembit-bc-types';
 // One listener for the whole file: the cluster service keeps every registered listener
 const announced: NodeStatus[] = [];
 onNodeStatusChange(status => { announced.push(status); });
+
+// The stand-in for the block transport, which answers the catch-up request before a machine becomes active
+let catchUpFailure: string | null = null;
+onCatchUpRequest((done) => {
+    if (catchUpFailure) {
+        done(new Error(catchUpFailure));
+    } else {
+        done(null, 0);
+    }
+});
 
 // A socket file must be on a file system that supports it: the system's temporary folder
 function socketPath(suite: string): string {
@@ -94,6 +105,19 @@ describe('Operator command channel on a machine of the Accountable Node', () => 
 
         await sendCommand(socketPath('command-an'), 'set-standby');
         expect(announced).toEqual([NodeStatus.STANDBY]);
+    });
+
+    it('set-active is refused when the machine cannot catch up: the answer says why and the machine stays standby', async () => {
+        announced.length = 0;
+        catchUpFailure = 'at height 3, below height 5 reported by http://127.0.0.1:1';
+        const answer = await sendCommand(socketPath('command-an'), 'set-active');
+        catchUpFailure = null;
+        expect(answer.status).not.toBe(200);
+        const body = answer.body as Record<string, unknown>;
+        expect(body.error).toBe('ERR_SYNC_FAILED');
+        expect(String(body.message)).toContain('stays standby: at height 3, below height 5');
+        expect(getNodeStatus()).toBe(NodeStatus.STANDBY);
+        expect(announced).toHaveLength(0);
     });
 
     it('an unknown command is answered 404 with the commands of the node', async () => {
