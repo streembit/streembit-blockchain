@@ -33,9 +33,10 @@ import eventBus, { EVENTS } from 'streembit-bc-events';
 import {
     NetworkValidatorProvider,
     ValidatorManager,
-    type ValidatorAvailability,
     type SetResult
 } from './ValidatorProviders';
+import type { ValidatorAvailability } from '../../common/types/nodeTypes';
+import type { ValidatorAvailabilityDone } from '../../common/services/nodeevents';
 
 
 const ACTIVE_STATUS = 'ACTIVE';
@@ -148,6 +149,9 @@ class ValidatorService implements IValidatorService {
         // A peer that refused one of this creator's blocks is announced by the peer mesh
         nodeEvents.on(NODE_EVENTS.BLOCK_REFUSED_BY_PEER, this.onBlockRefused);
 
+        // The status route asks for the validators' availability
+        nodeEvents.on(NODE_EVENTS.VALIDATOR_AVAILABILITY_REQUEST, this.onAvailabilityRequest);
+
         logger.info(`[Validator Srvc] Initialized with ${networkProviders.length} network validator(s)`);
     }
 
@@ -162,6 +166,10 @@ class ValidatorService implements IValidatorService {
             return;
         }
         this.recordDisagreement(peerId, `block ${height} rejected (${code}): ${reason}`, height - 1);
+    };
+
+    private readonly onAvailabilityRequest = (done: ValidatorAvailabilityDone): void => {
+        done(this.availability());
     };
 
     private readonly onBlockFinalized = (block: Block): void => {
@@ -217,13 +225,14 @@ class ValidatorService implements IValidatorService {
 
     /** Number of network validators, the configured minimum, the unavailable and excluded ids, every validator's state and the set counters; empty before Init */
     availability(): ValidatorAvailability {
-        return this.manager ? this.manager.availability() : { total: 0, minimum: Consensus().minValidators, unavailable: [], disagreed: [], halted: [], states: [], sets: { attested: 0, failed: 0 } };
+        return this.manager ? this.manager.availability() : { total: 0, minimum: Consensus().minValidators, unavailable: [], disagreed: [], notApplied: [], states: [], sets: { attested: 0, failed: 0 } };
     }
 
     /** Stop the manager's availability probing and the candidate refresh; attestations already in progress complete. */
     async destroy(): Promise<void> {
         eventBus.off(EVENTS.BLOCK_FINALIZED, this.onBlockFinalized);
         nodeEvents.off(NODE_EVENTS.BLOCK_REFUSED_BY_PEER, this.onBlockRefused);
+        nodeEvents.off(NODE_EVENTS.VALIDATOR_AVAILABILITY_REQUEST, this.onAvailabilityRequest);
         if (this.manager) {
             await this.manager.destroy();
         }

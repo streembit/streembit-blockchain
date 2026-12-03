@@ -16,6 +16,7 @@
 import { EventEmitter } from 'node:events';
 import type { NodeStatus } from './cluster';
 import type { InboundBlockEnvelope } from '../../consensus/engine/Engine';
+import type { BlockNotApplied, SetRequestPayload, SetReplyPayload, ValidatorAvailability } from '../types/nodeTypes';
 
 export const NODE_EVENTS = {
     /**
@@ -42,9 +43,36 @@ export const NODE_EVENTS = {
 
     /**
      * A block arrived that is more than one ahead of this node's chain, so blocks are missing in between.
-     * Emitted by the engine service. The block transport listens and starts a catch-up round at once.
+     * Emitted by the engine that received the block. The block transport listens and starts a catch-up round at once.
      */
     BLOCK_GAP: 'node:block-gap',
+
+    /**
+     * A validator has the next block of the Accountable Node and could not apply it, for whatever reason: the
+     * replay, the state hash, a signature, the parent or the format. Emitted by the validator engine at every
+     * failed try. The validator node listens: it attests no set until that block is written, and reports the
+     * failure in its tip reply and on its status route.
+     */
+    BLOCK_NOT_APPLIED: 'node:block-not-applied',
+
+    /**
+     * A set arrived from the Accountable Node on the set route of a validator. Emitted by the route, which does
+     * nothing with the set but hand it over. The validator node checks the set and answers through the callback
+     * with the reply the route sends back: the attestation, or the reason there is none.
+     */
+    SET_RECEIVED: 'node:set-received',
+
+    /**
+     * A route asks which block of the Accountable Node this validator could not apply, for the tip reply and
+     * the status route. The validator node answers through the callback: the block, or null while it applies blocks.
+     */
+    NOT_APPLIED_REQUEST: 'node:not-applied-request',
+
+    /**
+     * The status route asks for the availability of the validators. The validator service, which runs on the
+     * active machine of the Accountable Node, answers through the callback.
+     */
+    VALIDATOR_AVAILABILITY_REQUEST: 'node:validator-availability-request',
 
     /**
      * A peer refused a block this node sent it. Emitted by the peer mesh, for a peer that is not a machine of
@@ -60,12 +88,25 @@ export type CatchUpDone = (error: Error | null, height?: number) => void;
 /** The answer to a received block: null when the block is written (or was already there), otherwise the error */
 export type BlockReceivedDone = (error: Error | null) => void;
 
+/** The answer to a received set: the reply the set route sends back */
+export type SetReceivedDone = (reply: SetReplyPayload) => void;
+
+/** The answer to the question which block could not be applied: the block, or null while the validator applies blocks */
+export type NotAppliedDone = (failure: BlockNotApplied | null) => void;
+
+/** The answer to the question how available the validators are */
+export type ValidatorAvailabilityDone = (availability: ValidatorAvailability) => void;
+
 /** The listener of each node event */
 export interface NodeEvents {
     [NODE_EVENTS.STATUS_CHANGED]: (status: NodeStatus) => void;
     [NODE_EVENTS.CATCHUP_REQUEST]: (done: CatchUpDone) => void;
     [NODE_EVENTS.BLOCK_RECEIVED]: (envelope: InboundBlockEnvelope, done: BlockReceivedDone) => void;
     [NODE_EVENTS.BLOCK_GAP]: () => void;
+    [NODE_EVENTS.BLOCK_NOT_APPLIED]: (failure: BlockNotApplied) => void;
+    [NODE_EVENTS.SET_RECEIVED]: (request: SetRequestPayload, done: SetReceivedDone) => void;
+    [NODE_EVENTS.NOT_APPLIED_REQUEST]: (done: NotAppliedDone) => void;
+    [NODE_EVENTS.VALIDATOR_AVAILABILITY_REQUEST]: (done: ValidatorAvailabilityDone) => void;
     [NODE_EVENTS.BLOCK_REFUSED_BY_PEER]: (peerId: string, height: number, reason: string, code: string | undefined) => void;
 }
 

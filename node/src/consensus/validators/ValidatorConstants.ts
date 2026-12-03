@@ -8,7 +8,7 @@
  *   attempt (an HTTP error, a refused reply, a bad attestation) starts one immediate probe, and the probe decides
  * - An available validator is probed via its /p2p/latest endpoint only when nothing was heard from it for
  *   PROBE_INTERVAL_MS, so a validator that attests sets is never probed on top of them
- * - A validator that is out (unavailable, excluded or halted) is probed every PROBE_RETRY_MS, so it returns, or
+ * - A validator that is out (unavailable, excluded or unable to apply a block) is probed every PROBE_RETRY_MS, so it returns, or
  *   is readmitted, within that time of answering again
  * The set deadline comes from the config's sets section (SetDeadlineMs: setTimeoutMs plus setTxBudgetMs per transaction).
  */

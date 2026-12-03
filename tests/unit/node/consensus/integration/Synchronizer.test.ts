@@ -8,7 +8,7 @@
 // request: every machine is asked at the same time, a machine that does not answer is left out, a request made
 // while a round runs gets a round of its own, and the request fails when the consumer is not started, when the
 // machine cannot reach the highest height another machine reported, or when a machine holds a different block at
-// a height this machine has. A gap the engine service announces starts a round at once.
+// a height this machine has. A gap the engine announces starts a round at once.
 
 import { describe, it, expect, beforeAll, afterAll, mock } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment, initTestConfig } from '../../../../setup/testEnv';
@@ -517,7 +517,7 @@ describe('HttpBlockTransport - the catch-up before a machine of the Accountable 
         expect(getNodeStatus()).toBe(NodeStatus.STANDBY);
     });
 
-    it('a gap announced by the engine service starts a round at once, without waiting for the timer', async () => {
+    it('a gap announced by the engine starts a round at once, without waiting for the timer', async () => {
         setMachines([{ up: true }, { up: true }]);
         const before = machines[0].tipQuestions;
         nodeEvents.emit(NODE_EVENTS.BLOCK_GAP);
@@ -554,5 +554,22 @@ describe('HttpBlockTransport - the catch-up before a machine of the Accountable 
         expect(await makeActive()).toBe(NodeStatus.ACTIVE);
         expect(getNodeStatus()).toBe(NodeStatus.ACTIVE);
         await makeStandby();
+    });
+
+    // Last in the suite: the pause it starts lasts longer than the suite
+    it('after a round that failed no round is started during the pause, neither by a gap nor by the timer', async () => {
+        // A machine reports blocks this machine lacks and refuses the block request: the round fails
+        setMachines([{ up: true, height: 5, blocks: 'refuse' }, { up: true }]);
+        const before = machines[0].tipQuestions;
+        nodeEvents.emit(NODE_EVENTS.BLOCK_GAP);
+        await waitFor(() => errorMock.mock.calls.some(call => String(call.arguments[0]).includes('Catch-up sync failed, next round in 30 s')), 2000);
+        const afterFailure = machines[0].tipQuestions;
+        expect(afterFailure).toBeGreaterThan(before);
+
+        // A gap announced during the pause starts nothing
+        nodeEvents.emit(NODE_EVENTS.BLOCK_GAP);
+        nodeEvents.emit(NODE_EVENTS.BLOCK_GAP);
+        await sleep(300);
+        expect(machines[0].tipQuestions).toBe(afterFailure);
     });
 });

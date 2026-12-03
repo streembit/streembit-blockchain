@@ -21,18 +21,49 @@ import { getCurrentNodeIdentity } from "../../common/services/registry";
 import { getTipHash } from '../../storage';
 import { Sets, SetDeadlineMs } from '../../common/services/config';
 import { verifySignatures } from '../../common/services/verifypool';
-import { engineHalt, exclusive } from '../engine/EngineService';
-import eventBus, { EVENTS, RequestPayloads, ReplyPayloads, REQUESTS, REQUEST_ERROR_REASON } from 'streembit-bc-events';
+import { exclusive } from '../engine/EngineService';
+import nodeEvents, { NODE_EVENTS } from '../../common/services/nodeevents';
+import type { NotAppliedDone, SetReceivedDone } from '../../common/services/nodeevents';
+import type { BlockNotApplied, SetRequestPayload, SetReplyPayload } from '../../common/types/nodeTypes';
+import eventBus, { EVENTS, REQUEST_ERROR_REASON } from 'streembit-bc-events';
 
-
-/**
- * Type aliases for set request/reply payloads
- */
-export type SetRequestPayload = RequestPayloads[typeof REQUESTS.VALIDATE_SET];
-export type SetReplyPayload = ReplyPayloads[typeof REQUESTS.VALIDATE_SET];
 
 let validatorInstance: Validator | null = null;
 let validatorId: string | null = null;
+
+// The next block of the Accountable Node that this validator could not apply; null while it applies blocks.
+// While it is set the validator attests no set. Set by the node event BLOCK_NOT_APPLIED at every failed try,
+// cleared when a block is written: the next block a stuck validator can write is the one that failed.
+let notApplied: BlockNotApplied | null = null;
+
+const onBlockNotApplied = (failure: BlockNotApplied): void => {
+    if (!notApplied || notApplied.hash !== failure.hash) {
+        logger.error(`[ValidatorNode] Unable to apply block ${failure.height} ${failure.hash}: ${failure.reason}; attestation is suspended until that block is applied`);
+    }
+    notApplied = failure;
+};
+
+const onBlockWritten = (): void => {
+    if (notApplied) {
+        logger.info(`[ValidatorNode] Block ${notApplied.height} is applied; attestation resumes`);
+        notApplied = null;
+    }
+};
+
+/** A route asks for the next block of the Accountable Node this validator could not apply, for the tip reply and the status route; null while it applies blocks */
+const onNotAppliedRequest = (done: NotAppliedDone): void => {
+    done(notApplied);
+};
+
+/** A set arrived on the set route: it is checked here and the route gets the reply; handleSetRequest always resolves */
+const onSetReceived = (request: SetRequestPayload, done: SetReceivedDone): void => {
+    void handleSetRequest(request).then(done);
+};
+
+/** The refusal of a set while a block could not be applied */
+function suspended(setNumber: number, failure: BlockNotApplied): string {
+    return `set ${setNumber} refused: this node is unable to apply block ${failure.height} ${failure.hash}: ${failure.reason}`;
+}
 
 /**
  * Initialize validator node mode
@@ -59,6 +90,18 @@ export async function initValidatorNode(): Promise<void> {
         identity.publicKey,
         identity.privateKey
     );
+
+    // The engine announces a block it could not apply; a written block ends that state
+    nodeEvents.off(NODE_EVENTS.BLOCK_NOT_APPLIED, onBlockNotApplied);
+    nodeEvents.on(NODE_EVENTS.BLOCK_NOT_APPLIED, onBlockNotApplied);
+    eventBus.off(EVENTS.BLOCK_FINALIZED, onBlockWritten);
+    eventBus.on(EVENTS.BLOCK_FINALIZED, onBlockWritten);
+
+    // The routes hand over a set, and ask for the block that could not be applied, through the node events
+    nodeEvents.off(NODE_EVENTS.SET_RECEIVED, onSetReceived);
+    nodeEvents.on(NODE_EVENTS.SET_RECEIVED, onSetReceived);
+    nodeEvents.off(NODE_EVENTS.NOT_APPLIED_REQUEST, onNotAppliedRequest);
+    nodeEvents.on(NODE_EVENTS.NOT_APPLIED_REQUEST, onNotAppliedRequest);
 
     logger.info(`[ValidatorNode] Started validator node: ${validatorId} publicKey: ${validatorInstance.publicKey}`);
     logger.info(`[ValidatorNode] Serving set requests on POST /p2p/set`);
@@ -116,7 +159,7 @@ async function waitForParent(parentHash: string, maxWaitMs: number): Promise<str
 
 /**
  * Handle a set request from an accountable node
- * Transport-agnostic handler invoked by the /p2p/set HTTP route.
+ * Transport-agnostic handler; the /p2p/set HTTP route hands the set over with the node event SET_RECEIVED.
  * Always resolves with a reply payload; failures are carried in the payload
  * (success: false) rather than thrown, matching the request/reply contract.
  * The validator waits at most half the set timeout for the parent block, so a "parent missing" reply reaches
@@ -125,7 +168,7 @@ async function waitForParent(parentHash: string, maxWaitMs: number): Promise<str
  * the creator has moved on. The check runs exclusively with block application (the engine service's apply chain),
  * so the tip cannot move under a pass.
  */
-export async function handleSetRequest(request: SetRequestPayload): Promise<SetReplyPayload> {
+async function handleSetRequest(request: SetRequestPayload): Promise<SetReplyPayload> {
     try {
         const validator = validatorInstance;
         if (!validator || !validatorId) {
@@ -136,9 +179,8 @@ export async function handleSetRequest(request: SetRequestPayload): Promise<SetR
             return { success: false, reason: REQUEST_ERROR_REASON.SYSTEM, error: `set ${request.setNumber} is addressed to ${request.validatorId}, this node is ${validatorId}` };
         }
 
-        const halt = engineHalt();
-        if (halt) {
-            return { success: false, reason: REQUEST_ERROR_REASON.SYSTEM, error: `set ${request.setNumber} refused: this node is halted at block ${halt.height}: ${halt.reason}` };
+        if (notApplied) {
+            return { success: false, reason: REQUEST_ERROR_REASON.SYSTEM, error: suspended(request.setNumber, notApplied) };
         }
 
         const received = Date.now();
@@ -158,6 +200,10 @@ export async function handleSetRequest(request: SetRequestPayload): Promise<SetR
         }
 
         const { attestation, reasons } = await exclusive(async () => {
+            // A block that arrived while this set waited may have failed: the set is not attested
+            if (notApplied) {
+                throw new Error(suspended(request.setNumber, notApplied));
+            }
             const current = await getTipHash();
             if (current !== request.parentHash) {
                 throw new Error(`parent missing: have ${current} need ${request.parentHash}`);
@@ -192,6 +238,11 @@ export async function handleSetRequest(request: SetRequestPayload): Promise<SetR
 export async function shutdownValidatorNode(): Promise<void> {
     logger.info('[ValidatorNode] Shutting down validator node');
 
+    nodeEvents.off(NODE_EVENTS.BLOCK_NOT_APPLIED, onBlockNotApplied);
+    eventBus.off(EVENTS.BLOCK_FINALIZED, onBlockWritten);
+    nodeEvents.off(NODE_EVENTS.SET_RECEIVED, onSetReceived);
+    nodeEvents.off(NODE_EVENTS.NOT_APPLIED_REQUEST, onNotAppliedRequest);
+    notApplied = null;
     validatorInstance = null;
     validatorId = null;
 }

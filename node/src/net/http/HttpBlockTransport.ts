@@ -22,12 +22,15 @@ import { getCurrentNodeIdentity } from '../../common/services/registry';
 import { getPeerMesh, CLUSTER_ROLE } from '../../api/rest/service/PeerMesh';
 import { getNodeStatus, NodeStatus } from '../../common/services/cluster';
 import nodeEvents, { NODE_EVENTS, type CatchUpDone } from '../../common/services/nodeevents';
-import { engineHalt } from '../../consensus/engine/EngineService';
 import { getBlocksCount, getBlockIndexByCount } from '../../storage';
 
 // How often the Accountable Node peers' tips are polled: the safety net for missed pushes, and this node's
 // check that it can reach its Accountable Node
 const SYNC_POLL_INTERVAL_MS = 5_000;
+
+// After a round that failed (a peer did not serve a range, or a block was not applied) no round is started for
+// this long, whether the poll timer or a gap asks for one
+const SYNC_PAUSE_AFTER_FAILURE_MS = 30_000;
 
 // Consecutive polls on which no Accountable Node peer answered before it is reported unreachable, once
 const CREATOR_MISSES_BEFORE_REPORT = 3;
@@ -65,6 +68,8 @@ export class HttpBlockTransport implements BlockTransport {
     // The node events are subscribed to once, however often initialize runs
     private subscribed = false;
     private pollTimer: NodeJS.Timeout | null = null;
+    // No round is started before this time (ms epoch); set when a round failed
+    private pausedUntil = 0;
     // Consecutive polls on which no Accountable Node peer answered, when the first of them was, the last answer, and since when the outage is reported
     private creatorMisses = 0;
     private firstMissAt = 0;
@@ -145,20 +150,17 @@ export class HttpBlockTransport implements BlockTransport {
 
     /**
      * One catch-up round from the poll timer or the gap handler. No round is started while one is waiting or
-     * running; a failure is logged and the next poll tries again.
+     * running, nor during the pause after a failed round; a failure is logged and tried again after the pause.
      */
     private async syncOnce(): Promise<void> {
-        if (this.pending > 0 || !this.started) {
-            return;
-        }
-        // A halted node fetches nothing: the creator's block does not apply here and an operator must act
-        if (engineHalt()) {
+        if (this.pending > 0 || !this.started || Date.now() < this.pausedUntil) {
             return;
         }
         try {
             await this.queued(() => this.runRound());
         } catch (error) {
-            logger.error(`[HttpBlockTransport] Catch-up sync failed: ${error instanceof Error ? error.message : String(error)}`);
+            this.pausedUntil = Date.now() + SYNC_PAUSE_AFTER_FAILURE_MS;
+            logger.error(`[HttpBlockTransport] Catch-up sync failed, next round in ${SYNC_PAUSE_AFTER_FAILURE_MS / 1000} s: ${error instanceof Error ? error.message : String(error)}`);
         }
     }
 

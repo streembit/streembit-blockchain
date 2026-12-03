@@ -1,12 +1,24 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
-import { handleSetRequest } from '../../../../consensus/validators/ValidatorNode';
-import type { SetRequestPayload, SetReplyPayload } from '../../../../consensus/validators/ValidatorNode';
+import nodeEvents, { NODE_EVENTS } from '../../../../common/services/nodeevents';
+import type { SetRequestPayload, SetReplyPayload } from '../../../../common/types/nodeTypes';
 import { REQUEST_ERROR_REASON } from 'streembit-bc-events';
 import { logger } from '../../../../common/util/logger';
 
 export interface SetRequestContext {
     Body: SetRequestPayload;
+}
+
+/**
+ * Hand a set to the module that checks sets and wait for its reply. The route does nothing with the set: it emits
+ * the node event SET_RECEIVED and resolves with the reply that comes back through the callback.
+ */
+function deliverSet(request: SetRequestPayload): Promise<SetReplyPayload> {
+    return new Promise<SetReplyPayload>((resolve) => {
+        if (!nodeEvents.emit(NODE_EVENTS.SET_RECEIVED, request, resolve)) {
+            resolve({ success: false, reason: REQUEST_ERROR_REASON.SYSTEM, error: 'Validator not initialized' });
+        }
+    });
 }
 
 /**
@@ -43,7 +55,7 @@ export async function handleSet(
                 error: 'creatorId does not match authenticated peer identity'
             };
         } else {
-            result = await handleSetRequest(body);
+            result = await deliverSet(body);
         }
     } catch (error) {
         // Full details go to the log; the caller receives a generic message so

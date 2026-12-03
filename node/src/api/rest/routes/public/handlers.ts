@@ -23,9 +23,8 @@ import { getBalance, getSequence, hasBalance, verifyNewSequence } from '../../..
 import { txFromJSON, createTransaction, SubmitSignedTx } from '../../../../core/transaction/Transaction';
 import { verifySignatures } from '../../../../common/services/verifypool';
 import { validateTransactionAddressOwnership } from '../../../../core/transaction/common/addressValidator';
-import { getValidatorAvailability } from '../../../../consensus/validators/ValidatorService';
-import { engineHalt } from '../../../../consensus/engine/EngineService';
-import type { ValidatorAvailability } from '../../../../consensus/validators/ValidatorProviders';
+import { askBlockNotApplied, askValidatorAvailability } from '../node-state';
+import type { BlockNotApplied, ValidatorAvailability } from '../../../../common/types/nodeTypes';
 import { creatorContact } from '../../../../net/http/HttpBlockTransport';
 import type { CreatorContact } from '../../../../net/http/HttpBlockTransport';
 import { lookupStatus } from '../../../../accountable_node/LookupClient';
@@ -48,14 +47,15 @@ export interface StatusResponse {
     height: number;
     // Hash of the tip block, '' on an empty chain; two nodes on the same chain report the same tip at the same height
     tip: string;
-    // Number of network validators, the configured minimum, the ids of the unavailable, excluded and halted ones and
+    // Number of network validators, the configured minimum, the ids of the unavailable and excluded ones, those unable to apply a block, and
     // every validator's state with its timing; present on the Accountable Node only
     validators?: ValidatorAvailability;
     // The Accountable Node's reachability from this node, last answer and since when it is reported unreachable;
     // present on a node with an Accountable Node peer (a validator)
     creator?: CreatorContact;
-    // Present while this node is halted after rejecting the creator's block twice: operator action required
-    halted?: { height: number; reason: string };
+    // Present on a validator while it cannot apply the Accountable Node's next block: that block's height, hash
+    // and the reason; the validator attests no set until the block is applied
+    notApplied?: BlockNotApplied;
     // The lookup client's state: worker reachability, open requests, last result and callback; present on an
     // Accountable Node whose config has a lookup section
     lookup?: LookupStatus;
@@ -127,7 +127,7 @@ export async function nodeStatusPayload(): Promise<StatusResponse> {
     const tip = await getTipHash();
     const tipIndex = await getBlockIndex(tip) as BlockIndex | null;
     const payload: StatusResponse = { chainId: ChainId(), version: Version(), network: Network(), height: tipIndex ? tipIndex.blockCount : 0, tip };
-    const validators = getValidatorAvailability();
+    const validators = await askValidatorAvailability();
     if (validators) {
         payload.validators = validators;
     }
@@ -135,9 +135,9 @@ export async function nodeStatusPayload(): Promise<StatusResponse> {
     if (creator) {
         payload.creator = creator;
     }
-    const halt = engineHalt();
-    if (halt) {
-        payload.halted = { height: halt.height, reason: halt.reason };
+    const failure = await askBlockNotApplied();
+    if (failure) {
+        payload.notApplied = failure;
     }
     const lookup = lookupStatus();
     if (lookup) {

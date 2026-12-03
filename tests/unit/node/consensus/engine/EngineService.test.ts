@@ -1,8 +1,8 @@
 // tests/unit/node/consensus/engine/EngineService.test.ts
 // Verifies the hand-over of an incoming block from the network side to the engine service, on a validator. The
 // network side (PeerMesh.deliverInboundBlock) emits the node event BLOCK_RECEIVED and does nothing else with the
-// block; the engine service decides what the block is to this node's chain and answers through the callback:
-// the next block is applied by the engine, a duplicate is answered as applied, a conflicting block, a wrong hash
+// block; the engine service gives it to the engine, which decides what the block is to this node's chain, and
+// answers through the callback: the next block is applied, a duplicate is answered as applied, a conflicting block, a wrong hash
 // and an envelope without a block are refused with their errors, and a block further ahead is refused as a gap
 // with the node event BLOCK_GAP emitted. Before the engine service is started nothing takes a block.
 

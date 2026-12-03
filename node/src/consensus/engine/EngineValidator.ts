@@ -2,50 +2,60 @@ import type { Block } from 'streembit-bc-types';
 import { NSkey } from 'streembit-bc-types';
 import { computeTxId, encodeDeterministicJSON } from 'streembit-bc-sdk';
 import { Engine } from './Engine';
-import type { EngineHalt, InboundBlockEnvelope } from './Engine';
+import type { InboundBlockEnvelope } from './Engine';
 import { computeBlockHash, deserializeBlock, validateBlock } from '../../core/block/Block';
 import { logger } from '../../common/util/logger';
-import { get, getBlock, getBlocksCount, getTipHash, newBlockView, runPass } from '../../storage/index';
+import { get, getBlocksCount, getTipHash, newBlockView, runPass } from '../../storage/index';
 import { AppError, ErrorCode } from '../../common/errors';
 import { isEligibleAttester, attesterFeeAddress } from '../validators/ValidatorService';
 import { isEligibleCreator } from '../../common/services/registry';
-import { checkAndApply, BlockRejectedError } from './BlockPass';
+import { checkAndApply } from './BlockPass';
+import nodeEvents, { NODE_EVENTS } from '../../common/services/nodeevents';
 import { verifySignatures } from '../../common/services/verifypool';
 
 /**
  * The engine of a validator: it receives the creator's block, checks it, replays its transactions on its own
- * state, compares the state hash with the creator's and writes the block. A block that does not apply twice at
- * the same height halts the node.
+ * state, compares the state hash with the creator's and writes the block. A block it cannot apply is announced
+ * with the node event BLOCK_NOT_APPLIED at every failed try; the engine keeps no state about it and tries the
+ * block again whenever it arrives again.
  */
 export class EngineValidator extends Engine {
-
-    // The deterministic rejections of the creator's block at one height, and the halt
-    private rejection: { height: number; count: number } | null = null;
-    private halt: EngineHalt | null = null;
 
     public async create(): Promise<void> {
 
     }
 
     /**
-     * Apply an inbound block from a peer
-     * Validates block structure, verifies block count sequence, and applies to chain. The transactions are
-     * checked (signatures included) and applied by the pass in SubmitBlock: one failing transaction rejects
-     * the block.
+     * Apply the next block of this node's chain, received from a peer; the base class decided that it is the
+     * next one. Whatever makes the block fail (the replay, the state hash, a signature, the parent, the format),
+     * the failure is logged and announced with the block's height, its hash and the reason, and the block is
+     * refused. The tip stays where it is; nothing is counted and nothing is remembered here.
+     */
+    protected async applyNextBlock(envelope: InboundBlockEnvelope): Promise<void> {
+        try {
+            await this.checkAndWrite(envelope);
+        } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            logger.error(`[EngineValidator] unable to apply block ${envelope.cursor.height} ${envelope.cursor.hash}: ${reason}`);
+            nodeEvents.emit(NODE_EVENTS.BLOCK_NOT_APPLIED, { height: envelope.cursor.height, hash: envelope.cursor.hash, reason });
+            throw error;
+        }
+    }
+
+    /**
+     * Validates the block structure, its parent, creator and attester, and applies it to the chain. The
+     * transactions are checked (signatures included) and applied by the pass in SubmitBlock: one failing
+     * transaction rejects the block.
      *
      * @param envelope - The envelope received from the peer: its block, the height and the creator's state hash in its cursor
      */
-    public async ApplyInboundBlock(envelope: InboundBlockEnvelope): Promise<void> {
+    private async checkAndWrite(envelope: InboundBlockEnvelope): Promise<void> {
 
         const blockPayload: unknown = envelope?.block;
         const advertisedBlockCount: unknown = envelope?.cursor?.height;
         const expectedStateHash: string | undefined = envelope?.cursor?.stateHash;
 
-        logger.debug('ApplyInboundBlock() block received', { advertisedBlockCount });
-
-        if (this.halt) {
-            throw new AppError(ErrorCode.ERR_CONSENSUS_INVALID_BLOCK, `halted at block ${this.halt.height}: ${this.halt.reason}; operator action required`, { halt: this.halt });
-        }
+        logger.debug('checkAndWrite() block received', { advertisedBlockCount });
 
         if (!blockPayload || typeof blockPayload !== 'object') {
             throw new AppError(ErrorCode.ERR_CONSENSUS_INVALID_BLOCK, 'Block payload must be an object', { blockPayload: typeof blockPayload });
@@ -97,68 +107,20 @@ export class EngineValidator extends Engine {
             }
         }
 
-        const localCount = await getBlocksCount();
-        if (advertisedBlockCount !== localCount + 1) {
-            throw new AppError(ErrorCode.ERR_CONSENSUS_BLOCK_COUNT_MISMATCH, 'Block count mismatch', {
-                expectedNext: localCount + 1,
-                provided: advertisedBlockCount
-            });
-        }
-
         const hash = computeBlockHash(block);
-        const existing = await getBlock(hash);
-        if (existing) {
-            throw new Error(`Block ${hash} already exists`);
-        }
 
-        try {
-            // The signature checks on the worker threads, then the pass with the signatures verified
-            const checks = await verifySignatures(block.transactions);
-            const failed = checks.findIndex(check => !check.valid);
-            if (failed !== -1) {
-                throw new AppError(ErrorCode.ERR_INVALID_SIGNATURE, `transaction ${failed} of block ${advertisedBlockCount}: ${checks[failed].error ?? 'Signature validation failed'}`, { index: failed });
-            }
-            // Every block the creator builds carries the hash of its state writes; one without it comes from a
-            // bug or an old node and is never applied unchecked
-            if (expectedStateHash === undefined) {
-                throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, `block ${advertisedBlockCount} ${hash} carries no state hash`, { height: advertisedBlockCount });
-            }
-            await this.SubmitBlock(block, { signaturesVerified: true, stateHash: expectedStateHash });
-            this.rejection = null;
-        } catch (error) {
-            // The alarm of a receiving node: the creator's block does not apply on this node's state
-            const message = error instanceof Error ? error.message : String(error);
-            logger.error(`[EngineValidator] block ${advertisedBlockCount} ${hash} rejected: ${message}`);
-            if (error instanceof BlockRejectedError) {
-                this.recordRejection(advertisedBlockCount, message);
-            }
-            throw error;
+        // The signature checks on the worker threads, then the pass with the signatures verified
+        const checks = await verifySignatures(block.transactions);
+        const failed = checks.findIndex(check => !check.valid);
+        if (failed !== -1) {
+            throw new AppError(ErrorCode.ERR_INVALID_SIGNATURE, `transaction ${failed} of block ${advertisedBlockCount}: ${checks[failed].error ?? 'Signature validation failed'}`, { index: failed });
         }
-    }
-
-    /**
-     * A deterministic rejection of the creator's block: the first at a height may be a passing fault (a contract
-     * service answering late), the second is the same verdict on the same state. Then this node halts: it
-     * applies no further block, refuses sets, reports the halt on its status route and in its /p2p/latest
-     * reply, keeps serving reads, and waits for an operator, who takes it out, wipes its store and restarts it
-     * on the same software so the catch-up rebuilds it from block 1. Nothing is wiped by the node itself: the
-     * store is the evidence of what diverged.
-     */
-    private recordRejection(height: number, reason: string): void {
-        if (!this.rejection || this.rejection.height !== height) {
-            this.rejection = { height, count: 1 };
-            return;
+        // Every block the creator builds carries the hash of its state writes; one without it comes from a
+        // bug or an old node and is never applied unchecked
+        if (expectedStateHash === undefined) {
+            throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, `block ${advertisedBlockCount} ${hash} carries no state hash`, { height: advertisedBlockCount });
         }
-        this.rejection.count += 1;
-        if (this.rejection.count >= 2 && !this.halt) {
-            this.halt = { height, reason };
-            logger.error(`[EngineValidator] halted at block ${height}: the creator's block was rejected twice: ${reason}; operator action required: take this node out, wipe its store and restart it on the same software`);
-        }
-    }
-
-    /** The halt of this node, null while it applies blocks */
-    public override halted(): EngineHalt | null {
-        return this.halt;
+        await this.SubmitBlock(block, { signaturesVerified: true, stateHash: expectedStateHash });
     }
 
     /**
