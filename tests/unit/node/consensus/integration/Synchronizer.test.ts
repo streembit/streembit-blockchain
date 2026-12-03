@@ -536,6 +536,21 @@ describe('HttpBlockTransport - the catch-up before a machine of the Accountable 
         await makeStandby();
     });
 
+    it('a machine that does not answer its tip question within one second is left out, and the catch-up does not wait for it longer', async () => {
+        // Machine 0 would report a higher block that it refuses to serve, which fails a catch-up; its answer comes
+        // after 1.5 s, so it does not count and the machine becomes active
+        setMachines([{ up: true, holdMs: 1500, height: 5, blocks: 'refuse' }, { up: true }]);
+        const started = Date.now();
+        expect(await makeActive()).toBe(NodeStatus.ACTIVE);
+        const elapsed = Date.now() - started;
+        expect(elapsed).toBeGreaterThanOrEqual(900);
+        // well below the 3 s another peer has; a round of the poll timer may run before this one
+        expect(elapsed).toBeLessThan(2500);
+        await makeStandby();
+        // the stub's held answer ends before the next test
+        await sleep(700);
+    });
+
     it('is refused when a machine holds a different block at a height this machine has, naming the machine and the height', async () => {
         // This machine holds one block
         await Store.put(NSkey.metaBlockCount(), Buffer.from('1'));

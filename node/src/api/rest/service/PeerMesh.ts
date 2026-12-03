@@ -99,6 +99,9 @@ const PUBLISH_PATH = '/p2p/stream/publish';
 const PUBLISH_TIMEOUT_MS = 5_000;
 const RANGE_TIMEOUT_MS = 10_000;
 const LATEST_TIMEOUT_MS = 3_000;
+// The tip question to another machine of this node's cluster: the machines share a private network, and a machine
+// that is off or cut from it does not refuse the connection, so this is what such a machine adds to a takeover
+const CLUSTER_LATEST_TIMEOUT_MS = 1_000;
 
 class PeerMesh {
     private peers = new Map<string, PeerState>();
@@ -466,7 +469,8 @@ class PeerMesh {
     }
 
     /**
-     * Query a peer's chain tip. Used for catch-up sync and liveness probing.
+     * Query a peer's chain tip. Used for catch-up sync and liveness probing. A machine of this node's cluster
+     * has CLUSTER_LATEST_TIMEOUT_MS to answer, any other peer LATEST_TIMEOUT_MS.
      */
     public async requestLatest(peerId: string): Promise<LatestResponse> {
         await this.ensureIdentity();
@@ -484,7 +488,7 @@ class PeerMesh {
             method: 'POST',
             headers,
             body: canonicalBody,
-            signal: AbortSignal.timeout(LATEST_TIMEOUT_MS)
+            signal: AbortSignal.timeout(isClusterMachine(state.roles) ? CLUSTER_LATEST_TIMEOUT_MS : LATEST_TIMEOUT_MS)
         });
 
         if (!response.ok) {

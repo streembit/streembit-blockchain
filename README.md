@@ -144,7 +144,7 @@ CONFIG_PATH=/etc/streembit/node.json npm run node:cmd -- status
 | Command | Node | What it does |
 |---|---|---|
 | `status` | Every node | The node's own view: node id and role, `status` (`active` or `standby` on a machine of the Accountable Node, `null` on a validator), and what `GET /api/v1/status` reports. |
-| `set-active` | Accountable Node | Makes this machine the active machine. It first catches up with the other machines of its cluster: it asks each for its height and pulls the blocks it lacks. Then it accepts transactions, produces blocks, and starts the validator service, the mint scheduler and the lookup client. When it cannot reach the height another machine reported, the command is refused with the reason and the machine stays standby. A machine that does not answer is left out. |
+| `set-active` | Accountable Node | Makes this machine the active machine. It first catches up with the other machines of its cluster: it asks each for its height and pulls the blocks it lacks. Then it accepts transactions, produces blocks, and starts the validator service, the mint scheduler and the lookup client. When it cannot reach the height another machine reported, the command is refused with the reason and the machine stays standby. A machine that does not answer within 1 second is left out. |
 | `set-standby` | Accountable Node | Makes this machine a standby machine: its write routes answer 503, it writes no block of its own and receives the active machine's blocks. |
 
 A machine of the Accountable Node whose config has a `cluster` section starts standby and becomes active by `set-active`. A machine without a `cluster` section becomes active by itself at the end of its start. `set-active` does not check whether another machine of the cluster is active: the operator makes the active machine standby first, then the other one active.
@@ -162,7 +162,7 @@ With an `etcd` section in the config, next to the `cluster` section, the machine
 
 `hosts` lists the client address of every etcd member, the same list on every machine. `leaseSeconds` is the lease time, 6 when left out, 3 at least.
 
-- Every machine starts standby and campaigns for the lease. The machine that holds it first catches up with the other machines of its cluster, as `set-active` does, and then becomes active.
+- Every machine starts standby and campaigns for the lease. The machine that holds it first catches up with the other machines of its cluster, as `set-active` does, and then becomes active. A machine that is off or cut from the network does not answer and is left out after 1 second, which is what it adds to a takeover.
 - A machine that holds the lease but cannot catch up gives the lease up and campaigns again after 5 seconds, so another machine can win it.
 - The active machine renews the lease and, every third of the lease time, asks etcd who holds it. When no answer has named it for two thirds of the lease time, it becomes standby by itself; etcd frees the lease after the whole lease time, and the next machine in line takes over. A machine cut off from the etcd majority therefore stops producing before another one starts.
 - When etcd has no majority, no machine is active: the write routes answer 503 until it is back.
