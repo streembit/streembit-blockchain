@@ -1,0 +1,68 @@
+# The etcd cluster of the devnet: three members, as on the three machines of the Accountable Node in a deployment.
+# The machines of the devnet cluster (node/config/devnet-cluster-a.json, -b.json, -c.json) campaign in it for the
+# lease of the active machine. Each member has its own volume. The client ports are published on localhost:
+# 2379 (etcd1), 22379 (etcd2), 32379 (etcd3).
+#
+# Start:  docker compose -f scripts/devnet/etcd/docker-compose.yml up -d
+# Status: docker exec devnet-etcd1 etcdctl member list -w table      (three started members)
+#         docker exec devnet-etcd1 etcdctl endpoint health            (the same for devnet-etcd2, devnet-etcd3)
+# Stop:   docker compose -f scripts/devnet/etcd/docker-compose.yml down        (add -v to delete the data)
+
+name: streembit-devnet-etcd
+
+x-etcd: &etcd
+  image: quay.io/coreos/etcd:v3.5.16
+  restart: "no"
+
+x-cluster: &cluster
+  ETCD_INITIAL_CLUSTER: etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
+  ETCD_INITIAL_CLUSTER_STATE: new
+  ETCD_INITIAL_CLUSTER_TOKEN: streembit-devnet
+  ETCD_LISTEN_PEER_URLS: http://0.0.0.0:2380
+  ETCD_LISTEN_CLIENT_URLS: http://0.0.0.0:2379
+  ETCD_DATA_DIR: /etcd-data
+
+services:
+  etcd1:
+    <<: *etcd
+    container_name: devnet-etcd1
+    environment:
+      <<: *cluster
+      ETCD_NAME: etcd1
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd1:2380
+      ETCD_ADVERTISE_CLIENT_URLS: http://127.0.0.1:2379
+    ports:
+      - "127.0.0.1:2379:2379"
+    volumes:
+      - etcd1-data:/etcd-data
+
+  etcd2:
+    <<: *etcd
+    container_name: devnet-etcd2
+    environment:
+      <<: *cluster
+      ETCD_NAME: etcd2
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd2:2380
+      ETCD_ADVERTISE_CLIENT_URLS: http://127.0.0.1:22379
+    ports:
+      - "127.0.0.1:22379:2379"
+    volumes:
+      - etcd2-data:/etcd-data
+
+  etcd3:
+    <<: *etcd
+    container_name: devnet-etcd3
+    environment:
+      <<: *cluster
+      ETCD_NAME: etcd3
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd3:2380
+      ETCD_ADVERTISE_CLIENT_URLS: http://127.0.0.1:32379
+    ports:
+      - "127.0.0.1:32379:2379"
+    volumes:
+      - etcd3-data:/etcd-data
+
+volumes:
+  etcd1-data:
+  etcd2-data:
+  etcd3-data:

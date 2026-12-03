@@ -57,6 +57,7 @@
     "commander": "^11.1.0",
     "decimal.js": "^10.6.0",
     "dotenv": "^16.3.1",
+    "etcd3": "^1.1.2",
     "fastify": "^5.10.0",
     "fastq": "^1.19.1",
     "inquirer": "^8.2.6",

@@ -34,6 +34,14 @@ export const NODE_EVENTS = {
     CATCHUP_REQUEST: 'node:catchup-request',
 
     /**
+     * This machine is about to stop being the active one by its own choice: the operator's set-standby, or the
+     * stop of the process. Emitted by the cluster service, which keeps the machine active, and holds the lease,
+     * until the answer. The engine service answers through the callback once the set in work is finished and no
+     * further set is started, so the last block is written and sent as the active machine's.
+     */
+    LEAVE_ACTIVE_REQUEST: 'node:leave-active-request',
+
+    /**
      * A block arrived from a peer: pushed to the publish route, or pulled by the block transport's catch-up.
      * Emitted by the network side, which does nothing with the block but hand it over. The engine service
      * answers through the callback once the block is written, or with the error that says why it was not; the
@@ -85,6 +93,9 @@ export const NODE_EVENTS = {
 /** The answer to a catch-up request: an error when the machine could not catch up, otherwise the height it is at */
 export type CatchUpDone = (error: Error | null, height?: number) => void;
 
+/** The answer to a leave-active request: called when the set in work is finished and no further set is started */
+export type LeaveActiveDone = () => void;
+
 /** The answer to a received block: null when the block is written (or was already there), otherwise the error */
 export type BlockReceivedDone = (error: Error | null) => void;
 
@@ -101,6 +112,7 @@ export type ValidatorAvailabilityDone = (availability: ValidatorAvailability) =>
 export interface NodeEvents {
     [NODE_EVENTS.STATUS_CHANGED]: (status: NodeStatus) => void;
     [NODE_EVENTS.CATCHUP_REQUEST]: (done: CatchUpDone) => void;
+    [NODE_EVENTS.LEAVE_ACTIVE_REQUEST]: (done: LeaveActiveDone) => void;
     [NODE_EVENTS.BLOCK_RECEIVED]: (envelope: InboundBlockEnvelope, done: BlockReceivedDone) => void;
     [NODE_EVENTS.BLOCK_GAP]: () => void;
     [NODE_EVENTS.BLOCK_NOT_APPLIED]: (failure: BlockNotApplied) => void;

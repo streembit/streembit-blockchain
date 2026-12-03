@@ -17,7 +17,9 @@ import {
     SetDeadlineMs,
     Network,
     GetBootstrapPolicy,
-    GetBootstrapPolicyFile
+    GetBootstrapPolicyFile,
+    EtcdLease,
+    ClusterSelfUrl
 } from '../../../../../node/src/common/services/config';
 import { logger, type LogLevel } from '../../../../../node/src/common/util/logger';
 
@@ -145,6 +147,67 @@ describe('config service at start', () => {
         start();
         expect(Sets().setSize).toBe(100);
         expect(SetDeadlineMs(100)).toBe(800);
+    });
+});
+
+// The etcd section names the members that hold the lease of the active machine. It needs the cluster section.
+describe('config service etcd section', () => {
+    const SELF_URL = 'http://127.0.0.1:7001';
+
+    /** The suite's config file as a machine of a cluster: the node in its own peers list, and a cluster section */
+    function clusterConfig(): any {
+        const config = readConfigFile();
+        config.peers = [{ nodeId: config.identity.nodeId, name: 'this Accountable Node', roles: ['creator'], baseUrl: SELF_URL, publicKey: config.identity.publicKey }];
+        config.cluster = [{ url: SELF_URL, self: true }, { url: 'http://127.0.0.1:7002' }];
+        return config;
+    }
+
+    beforeEach(() => {
+        setupTests(SUITE);
+    });
+
+    afterAll(() => {
+        cleanupTestEnvironment(SUITE);
+    });
+
+    it('without an etcd section there is no lease', () => {
+        writeConfigFile(clusterConfig());
+        start();
+        expect(EtcdLease()).toBe(null);
+        expect(ClusterSelfUrl()).toBe(SELF_URL);
+    });
+
+    it('reads the members and the lease time, 6 seconds when none is named', () => {
+        const config = clusterConfig();
+        config.etcd = { hosts: ['http://127.0.0.1:2379', 'http://127.0.0.1:22379'] };
+        writeConfigFile(config);
+        start();
+        expect(EtcdLease()).toEqual({ hosts: ['http://127.0.0.1:2379', 'http://127.0.0.1:22379'], leaseSeconds: 6 });
+
+        config.etcd.leaseSeconds = 9;
+        writeConfigFile(config);
+        start();
+        expect(EtcdLease()!.leaseSeconds).toBe(9);
+    });
+
+    it('refuses an etcd section without a cluster section, without members, with a member that is not an address, and a lease time below 3 seconds', () => {
+        const single = readConfigFile();
+        single.etcd = { hosts: ['http://127.0.0.1:2379'] };
+        writeConfigFile(single);
+        expect(() => start()).toThrow('the etcd section needs the cluster section');
+
+        const config = clusterConfig();
+        config.etcd = { hosts: [] };
+        writeConfigFile(config);
+        expect(() => start()).toThrow('etcd.hosts');
+
+        config.etcd = { hosts: ['127.0.0.1:2379'] };
+        writeConfigFile(config);
+        expect(() => start()).toThrow('etcd.hosts');
+
+        config.etcd = { hosts: ['http://127.0.0.1:2379'], leaseSeconds: 2 };
+        writeConfigFile(config);
+        expect(() => start()).toThrow('etcd.leaseSeconds');
     });
 });
 

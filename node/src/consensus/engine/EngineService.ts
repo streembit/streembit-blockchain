@@ -9,6 +9,10 @@
  * it over and knows nothing of what happens to it. The service gives the block to the engine of this node, which
  * decides what the block is to the chain and applies it, and answers through the event's callback. The service
  * holds no block logic. Block applications run one at a time, through exclusive().
+ *
+ * When the machine is about to stop being the active one by its own choice, the cluster service asks with the
+ * node event LEAVE_ACTIVE_REQUEST. The service stops the batcher from cutting a further set, waits until the set
+ * in work is released, and answers.
  */
 
 import { EngineActiveCreator } from './EngineActiveCreator';
@@ -18,6 +22,7 @@ import type { Engine, InboundBlockEnvelope } from './Engine';
 import { IsCreatorIdentity } from '../../common/services/config';
 import { getNodeStatus, NodeStatus } from '../../common/services/cluster';
 import nodeEvents, { NODE_EVENTS } from '../../common/services/nodeevents';
+import type { LeaveActiveDone } from '../../common/services/nodeevents';
 import { getTransactionBatcher } from '../../mempool/TransactionBatcher';
 import type { TransactionSet } from '../../mempool/TransactionBatcher';
 import { logger } from '../../common/util/logger';
@@ -29,6 +34,8 @@ let validatorEngine: EngineValidator | null = null;
 
 // The received blocks are subscribed to once, however often the service is initialised
 let subscribed = false;
+// The leave-active request is subscribed to once, on a machine of the Accountable Node
+let leaveSubscribed = false;
 // What runs through exclusive() runs one after the other along this chain
 let applyChain: Promise<unknown> = Promise.resolve();
 
@@ -44,6 +51,12 @@ export async function initEngineService(): Promise<void> {
         await creatorEngine.create();
         await standbyEngine.create();
         getTransactionBatcher().registerSetConsumer(handleSet);
+        if (!leaveSubscribed) {
+            leaveSubscribed = true;
+            nodeEvents.on(NODE_EVENTS.LEAVE_ACTIVE_REQUEST, (done) => {
+                void finishSetInWork(done);
+            });
+        }
         logger.info('[EngineService] Accountable Node machine: creator and standby engines created, consuming the batcher\'s sets');
     } else {
         validatorEngine = new EngineValidator();
@@ -57,6 +70,22 @@ export async function initEngineService(): Promise<void> {
         nodeEvents.on(NODE_EVENTS.BLOCK_RECEIVED, (envelope, done) => {
             receiveBlock(envelope).then(() => done(null), (error) => done(error instanceof Error ? error : new Error(String(error))));
         });
+    }
+}
+
+/**
+ * The machine is about to stop being active: no further set is cut, the set in work is finished, then the
+ * request is answered. The cluster service makes the machine standby inside the answer, so a set cut after the
+ * batcher runs again is refused by the creator engine. done is called exactly once.
+ */
+async function finishSetInWork(done: LeaveActiveDone): Promise<void> {
+    const batcher = getTransactionBatcher();
+    batcher.pause();
+    try {
+        await batcher.idle();
+    } finally {
+        done();
+        batcher.resume();
     }
 }
 

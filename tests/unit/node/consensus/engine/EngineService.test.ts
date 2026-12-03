@@ -5,6 +5,9 @@
 // answers through the callback: the next block is applied, a duplicate is answered as applied, a conflicting block, a wrong hash
 // and an envelope without a block are refused with their errors, and a block further ahead is refused as a gap
 // with the node event BLOCK_GAP emitted. Before the engine service is started nothing takes a block.
+// On a machine of the Accountable Node the engine service answers the cluster service's leave-active request: it
+// stops the batcher from cutting a further set, waits until the set in work is released, answers, and lets the
+// batcher run again.
 
 import { describe, it, expect, beforeAll, afterAll, mock } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
@@ -20,6 +23,8 @@ import { getPeerMesh } from '../../../../../node/src/api/rest/service/PeerMesh';
 import { createApprovedBlock } from '../../../../../node/src/core/block/Block';
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
 import { initCluster } from '../../../../../node/src/common/services/cluster';
+import { initTransactionPool, destroyTransactionPool } from '../../../../../node/src/mempool/TransactionPool';
+import { initTransactionBatcher, destroyTransactionBatcher } from '../../../../../node/src/mempool/TransactionBatcher';
 import { initRegistry } from '../../../../../node/src/common/services/registry';
 import nodeEvents, { NODE_EVENTS } from '../../../../../node/src/common/services/nodeevents';
 import { logger } from '../../../../../node/src/common/util/logger';
@@ -170,5 +175,58 @@ describe('Engine service: a block handed over by the network side', () => {
         expect(second).toEqual(envelope.cursor);
         expect(await Store.getBlocksCount()).toBe(3);
         expect(await balance(CAROL)).toBe('1');
+    });
+});
+
+describe('Engine service: the machine is about to stop being active', () => {
+    let infoMock: ReturnType<typeof mock.method>;
+
+    beforeAll(async () => {
+        setupTests('engine-service-creator');
+        await initCluster();
+        await initRegistry();
+        initTransactionPool();
+        initTransactionBatcher();
+        infoMock = mock.method(logger, 'info', () => undefined);
+        await initEngineService();
+    });
+
+    afterAll(() => {
+        infoMock.mock.restore();
+        destroyTransactionBatcher();
+        destroyTransactionPool();
+        cleanupTestEnvironment('engine-service-creator');
+    });
+
+    it('with no set in work the request is answered, and the batcher cuts sets again', async () => {
+        const { getTransactionBatcher } = await import('../../../../../node/src/mempool/TransactionBatcher');
+        let answered = 0;
+        expect(nodeEvents.emit(NODE_EVENTS.LEAVE_ACTIVE_REQUEST, () => { answered += 1; })).toBe(true);
+        await new Promise(resolve => setImmediate(resolve));
+        expect(answered).toBe(1);
+        expect(getTransactionBatcher().stats().paused).toBe(false);
+    });
+
+    it('with a set in work the batcher is stopped and the request is answered only once that set is released', async () => {
+        const { getTransactionBatcher } = await import('../../../../../node/src/mempool/TransactionBatcher');
+        const batcher = getTransactionBatcher();
+        // The set in work, as the batcher reports it: released when the test says so
+        let release: () => void = () => undefined;
+        const idle = mock.method(batcher, 'idle', () => new Promise<void>(resolve => { release = resolve; }));
+        try {
+            let answered = 0;
+            nodeEvents.emit(NODE_EVENTS.LEAVE_ACTIVE_REQUEST, () => { answered += 1; });
+            await new Promise(resolve => setImmediate(resolve));
+            expect(idle.mock.callCount()).toBe(1);
+            expect(batcher.stats().paused).toBe(true);
+            expect(answered).toBe(0);
+
+            release();
+            await new Promise(resolve => setImmediate(resolve));
+            expect(answered).toBe(1);
+            expect(batcher.stats().paused).toBe(false);
+        } finally {
+            idle.mock.restore();
+        }
     });
 });

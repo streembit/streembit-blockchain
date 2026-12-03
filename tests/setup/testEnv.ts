@@ -74,6 +74,8 @@ export interface TestConfigOverrides {
     sets?: { setSize?: number; setWaitMs?: number; poolLimit?: number };
     /** cluster section of the runtime config: the machines of the Accountable Node, one with self: true; none by default */
     cluster?: Array<{ url: string; self?: boolean }>;
+    /** etcd section of the runtime config: the members holding the lease of the active machine; none by default */
+    etcd?: { hosts: string[]; leaseSeconds?: number };
     /** lookup section of the runtime config: the connection to the lookup worker; none by default */
     lookup?: { workerUrl: string; pollMs?: number; resyncEvery?: number };
     /** commandSocket of the runtime config: the path of the operator command socket; none by default */
@@ -178,6 +180,7 @@ function createRuntimeConfigFile(keypairs: TestKeypairs, configPath: string, ove
         ],
         ...policySource,
         ...(overrides.cluster ? { cluster: overrides.cluster } : {}),
+        ...(overrides.etcd ? { etcd: overrides.etcd } : {}),
         ...(overrides.lookup ? { lookup: overrides.lookup } : {}),
         ...(overrides.commandSocket ? { commandSocket: overrides.commandSocket } : {}),
         peers: overrides.peers ?? [],

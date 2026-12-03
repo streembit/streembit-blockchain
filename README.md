@@ -149,6 +149,35 @@ CONFIG_PATH=/etc/streembit/node.json npm run node:cmd -- status
 
 A machine of the Accountable Node whose config has a `cluster` section starts standby and becomes active by `set-active`. A machine without a `cluster` section becomes active by itself at the end of its start. `set-active` does not check whether another machine of the cluster is active: the operator makes the active machine standby first, then the other one active.
 
+### The lease of the active machine (etcd)
+
+With an `etcd` section in the config, next to the `cluster` section, the machines decide by themselves which one is active: the one that holds a lease in etcd.
+
+```
+"etcd": {
+  "hosts": ["http://127.0.0.1:2379", "http://10.0.0.2:2379", "http://10.0.0.3:2379"],
+  "leaseSeconds": 6
+}
+```
+
+`hosts` lists the client address of every etcd member, the same list on every machine. `leaseSeconds` is the lease time, 6 when left out, 3 at least.
+
+- Every machine starts standby and campaigns for the lease. The machine that holds it first catches up with the other machines of its cluster, as `set-active` does, and then becomes active.
+- A machine that holds the lease but cannot catch up gives the lease up and campaigns again after 5 seconds, so another machine can win it.
+- The active machine renews the lease and, every third of the lease time, asks etcd who holds it. When no answer has named it for two thirds of the lease time, it becomes standby by itself; etcd frees the lease after the whole lease time, and the next machine in line takes over. A machine cut off from the etcd majority therefore stops producing before another one starts.
+- When etcd has no majority, no machine is active: the write routes answer 503 until it is back.
+- A machine that stops in order (SIGINT, SIGTERM) gives the lease up, and another machine takes over at once.
+- The same rule is asked every time the active machine is about to accept a transaction or write a block: a machine that was frozen for longer than two thirds of the lease time writes no block when it runs again.
+- `set-standby` on the active machine first finishes the set in work, so the last block is written and sent as the active machine's; then the machine becomes standby and gives the lease up. The next machine in line takes over, and this one campaigns again after 5 seconds. This is the planned switch. A machine that stops in order does the same before it gives the lease up. `set-active` is refused: the lease decides, and the operator cannot choose which standby machine wins.
+
+Without an `etcd` section nothing of this applies and the operator's commands decide, as described above.
+
+The devnet's cluster configs (`node/config/devnet-cluster-a.json`, `-b.json`, `-c.json`) have an `etcd` section. Their three etcd members run in Docker:
+
+```
+docker compose -f scripts/devnet/etcd/docker-compose.yml up -d
+```
+
 On Windows, used for development only, the node listens on a named pipe whose name is derived from the same config value.
 
 ## Environment variables

@@ -7,11 +7,16 @@
 // by makeActive the service asks for a catch-up through an event with a callback: with no module subscribed it is
 // refused at once, a failed answer leaves the machine standby, and only a successful answer sets the status. A
 // listener of the test stands in for the block transport, which answers the request in the node.
+// An active machine leaves that role in order: makeStandby and leaveCluster ask with the leave-active request and
+// the machine stays active until the answer; with nobody listening it is standby at once.
+// With an etcd section the lease decides: joinCluster starts the campaign and the machine stays standby until it
+// holds the lease, makeActive is refused, and leaveCluster ends the campaign. The etcd members of the test are
+// addresses nothing listens on; a machine that wins and loses the lease is verified on the devnet, with etcd running.
 
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, initTestConfig, cleanupTestEnvironment } from '../../../../setup/testEnv';
 import { GetNodeIdentity } from '../../../../../node/src/common/services/config';
-import { initCluster, joinCluster, makeActive, makeStandby, getNodeStatus, requireActive, NodeStatus, NotActiveError } from '../../../../../node/src/common/services/cluster';
+import { initCluster, joinCluster, leaveCluster, makeActive, makeStandby, getNodeStatus, requireActive, NodeStatus, NotActiveError } from '../../../../../node/src/common/services/cluster';
 import nodeEvents, { NODE_EVENTS } from '../../../../../node/src/common/services/nodeevents';
 
 // One listener for the whole file: the service keeps every registered listener
@@ -157,6 +162,115 @@ describe('Cluster service on a machine of the Accountable Node with a cluster se
         expect(getNodeStatus()).toBe(NodeStatus.ACTIVE);
         expect(announced).toEqual([NodeStatus.ACTIVE]);
         expect(() => requireActive()).not.toThrow();
+    });
+});
+
+describe('Cluster service on a machine of the Accountable Node with an etcd section', () => {
+    beforeAll(async () => {
+        setupTests('cluster-etcd');
+        const identity = GetNodeIdentity();
+        initTestConfig('cluster-etcd', {
+            peers: [{ nodeId: identity.nodeId, name: 'this Accountable Node', roles: ['creator'], baseUrl: 'http://127.0.0.1:19962', publicKey: identity.publicKey }],
+            cluster: [{ url: 'http://127.0.0.1:19962', self: true }, { url: 'http://127.0.0.1:1' }],
+            // No etcd member listens there: the campaign cannot be won
+            etcd: { hosts: ['http://127.0.0.1:1'], leaseSeconds: 3 }
+        });
+        await initCluster();
+    });
+
+    afterAll(async () => {
+        await leaveCluster();
+        cleanupTestEnvironment('cluster-etcd');
+    });
+
+    it('joinCluster starts the campaign and the machine stays standby while it does not hold the lease', async () => {
+        announced.length = 0;
+        await joinCluster();
+        expect(getNodeStatus()).toBe(NodeStatus.STANDBY);
+        expect(announced).toHaveLength(0);
+        expect(() => requireActive()).toThrow();
+    });
+
+    it('makeActive is refused: the lease decides; no catch-up is asked for and nothing is announced', async () => {
+        const requestsBefore = catchUpRequests;
+        const refused = await codeAndMessage(() => makeActive());
+        expect(refused.code).toBe('ERR_FORBIDDEN');
+        expect(refused.message).toContain('The etcd lease decides which machine is active');
+        expect(catchUpRequests).toBe(requestsBefore);
+        expect(getNodeStatus()).toBe(NodeStatus.STANDBY);
+        expect(announced).toHaveLength(0);
+    });
+
+    it('makeStandby on a standby machine changes nothing, and leaveCluster ends the campaign', async () => {
+        expect(await makeStandby()).toBe(NodeStatus.STANDBY);
+        expect(announced).toHaveLength(0);
+        await leaveCluster();
+        expect(getNodeStatus()).toBe(NodeStatus.STANDBY);
+    });
+});
+
+describe('Cluster service: an active machine leaves that role in order', () => {
+    // The stand-in for the engine service: it holds the answer until the test gives it
+    let held: (() => void) | null = null;
+    const hold = (done: () => void): void => { held = done; };
+
+    beforeAll(async () => {
+        setupTests('cluster-leave');
+        await initCluster();
+        await joinCluster();
+    });
+
+    afterAll(() => {
+        nodeEvents.off(NODE_EVENTS.LEAVE_ACTIVE_REQUEST, hold);
+        cleanupTestEnvironment('cluster-leave');
+    });
+
+    it('makeStandby keeps the machine active until the request is answered, then it is standby', async () => {
+        expect(getNodeStatus()).toBe(NodeStatus.ACTIVE);
+        nodeEvents.on(NODE_EVENTS.LEAVE_ACTIVE_REQUEST, hold);
+        announced.length = 0;
+
+        let returned: NodeStatus | null = null;
+        const leaving = makeStandby().then(status => { returned = status; });
+        await Promise.resolve();
+        expect(held).not.toBe(null);
+        expect(getNodeStatus()).toBe(NodeStatus.ACTIVE);
+        expect(() => requireActive()).not.toThrow();
+        expect(returned).toBe(null);
+        expect(announced).toHaveLength(0);
+
+        held!();
+        await leaving;
+        expect(returned).toBe(NodeStatus.STANDBY);
+        expect(getNodeStatus()).toBe(NodeStatus.STANDBY);
+        expect(announced).toEqual([NodeStatus.STANDBY]);
+    });
+
+    it('a standby machine asks nothing', async () => {
+        held = null;
+        expect(await makeStandby()).toBe(NodeStatus.STANDBY);
+        expect(held).toBe(null);
+    });
+
+    it('leaveCluster asks the same request and the machine is standby after the answer', async () => {
+        await joinCluster();
+        expect(getNodeStatus()).toBe(NodeStatus.ACTIVE);
+        held = null;
+        const leaving = leaveCluster();
+        await Promise.resolve();
+        expect(held).not.toBe(null);
+        expect(getNodeStatus()).toBe(NodeStatus.ACTIVE);
+        held!();
+        await leaving;
+        expect(getNodeStatus()).toBe(NodeStatus.STANDBY);
+    });
+
+    it('with nobody listening the machine is standby at once', async () => {
+        nodeEvents.off(NODE_EVENTS.LEAVE_ACTIVE_REQUEST, hold);
+        await joinCluster();
+        expect(getNodeStatus()).toBe(NodeStatus.ACTIVE);
+        expect(await makeStandby()).toBe(NodeStatus.STANDBY);
+        expect(getNodeStatus()).toBe(NodeStatus.STANDBY);
     });
 });
 
