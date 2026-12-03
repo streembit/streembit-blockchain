@@ -26,24 +26,19 @@
 
 import { URL } from 'node:url';
 
-import { Transaction, SetAttestation, ValidatorInfo, LatestResponse } from "streembit-bc-types";
+import { Transaction, SetAttestation, ValidatorInfo } from "streembit-bc-types";
 import { AppError, ErrorCode } from "../../common/errors/index";
 import { logger } from "../../common/util/logger";
 import { encodeDeterministicJSON } from 'streembit-bc-sdk';
 import { createSignedRequestHeaders, verifySignedResponse } from '../../api/rest/auth/peer-auth';
 import { getPeerMesh } from '../../api/rest/service/PeerMesh';
+import type { LatestReply } from '../../api/rest/messages/p2p';
+import type { BlockNotApplied, SetRequestPayload, SetReplyPayload, SetCounters, ValidatorState, ValidatorAvailability } from '../../common/types/nodeTypes';
 import { verifySetAttestation } from '../../core/block/Block';
 import { Consensus, SetDeadlineMs } from '../../common/services/config';
 import { getBlockIndexByCount } from '../../storage';
-import { REQUESTS, RequestPayloads, ReplyPayloads } from 'streembit-bc-events';
 import { NO_VALIDATOR_REPORT_MS, PROBE_INTERVAL_MS, PROBE_RETRY_MS, PROBE_TICK_MS, PROBE_TIMEOUT_MS, SET_MAX_ATTEMPTS } from './ValidatorConstants';
 
-
-/**
- * Type aliases for set request/reply payloads
- */
-type SetRequestPayload = RequestPayloads[typeof REQUESTS.VALIDATE_SET];
-type SetReplyPayload = ReplyPayloads[typeof REQUESTS.VALIDATE_SET];
 
 const PARENT_MISSING = 'parent missing';
 
@@ -90,50 +85,6 @@ export interface ValidatorProvider {
     attestSet(request: SetRequestPayload): Promise<SetResult>;
 }
 
-export interface SetCounters {
-    // Sets that received an attestation
-    attested: number;
-    // Sets that failed after every attempt
-    failed: number;
-}
-
-/** A validator that halted after rejecting the creator's block, as its /p2p/latest reply reports it */
-export interface HaltedValidator {
-    validatorId: string;
-    height: number;
-    reason: string;
-}
-
-/** A network validator's state: in set selection, or out because it did not answer, its verdicts disagreed, or it reported a halt */
-export type ValidatorState = 'available' | 'unavailable' | 'excluded' | 'halted';
-
-/** One network validator as the status route reports it: its state, since when (ms epoch), the height its last probe reported, and its last answer */
-export interface ValidatorStatus {
-    validatorId: string;
-    state: ValidatorState;
-    since: number;
-    height: number | null;
-    lastContact: number | null;
-}
-
-/**
- * Availability of the network validators, reported by the public status route: how many are known, the
- * configured minimum, the ids of those currently unavailable, the ids excluded from set selection after a
- * disagreement, the halted ones with the block and the reason their probe reply carries, every validator's
- * state with its timing, and the set counters, so one monitor on the creator sees which validator is out,
- * since when, and why
- */
-export interface ValidatorAvailability {
-    total: number;
-    // consensus.minValidators: below it a validator outage is logged at error; it never stops block production
-    minimum: number;
-    unavailable: string[];
-    disagreed: string[];
-    halted: HaltedValidator[];
-    states: ValidatorStatus[];
-    sets: SetCounters;
-}
-
 /**
  * Network Validator Provider
  * Sends signed HTTP set requests to a remote validator's P2P endpoint.
@@ -147,8 +98,8 @@ export class NetworkValidatorProvider implements ValidatorProvider {
     private _isActive: boolean = true;
     // Height of the parent the validator disagreed on; null while in selection
     private excludedAtHeight: number | null = null;
-    // The halt the validator's last probe reply carried; null while it applies blocks
-    private _halted: { height: number; reason: string } | null = null;
+    // The block the validator reported it cannot apply; kept until the validator is readmitted, null otherwise
+    private _notApplied: BlockNotApplied | null = null;
     // When the current state began (ms epoch)
     private _since: number = Date.now();
     // The last time the validator answered a probe or a set, and the height its last probe reported
@@ -159,7 +110,7 @@ export class NetworkValidatorProvider implements ValidatorProvider {
     // Counts every applied observation; a probe's answer applies only if the count is what it was when the probe started
     private _epoch: number = 0;
     // The probe in flight, shared by every caller until it settles
-    private inFlight: Promise<LatestResponse | null> | null = null;
+    private inFlight: Promise<LatestReply | null> | null = null;
 
     constructor(validator: ValidatorInfo, baseUrl: string) {
         this.validatorId = validator.id;
@@ -181,36 +132,32 @@ export class NetworkValidatorProvider implements ValidatorProvider {
         return this.excludedAtHeight !== null;
     }
 
-    /** The halt the validator reported on its last probe, null while it applies blocks */
-    get halted(): { height: number; reason: string } | null {
-        return this._halted;
+    /** The block the validator reported it cannot apply, null when it reported none or was readmitted since */
+    get notApplied(): BlockNotApplied | null {
+        return this._notApplied;
     }
 
     /**
-     * What the validator's probe reply says about itself: halted after rejecting the creator's block at a
-     * height (then out of set selection from that height, until an operator rebuilt it and it reports no halt
-     * and a matching block above), or applying blocks. Logs the halt once.
+     * The validator's probe reply carries a block it cannot apply: it is out of set selection from the height
+     * below that block, and the failure is kept. A reply without the field does not clear it: only readmit
+     * does, when the validator also holds the creator's block at or above the failed height. Logs once per block.
      */
-    recordHalt(halted: { height: number; reason: string } | undefined): void {
-        if (!halted) {
-            if (this._halted) {
-                this._halted = null;
-                this._since = Date.now();
-            }
+    recordNotApplied(failure: BlockNotApplied | undefined): void {
+        if (!failure) {
             return;
         }
-        if (!this._halted) {
+        if (!this._notApplied || this._notApplied.hash !== failure.hash) {
             this._since = Date.now();
-            logger.error(`[Validator Manager] Validator ${this.validatorId} reports it is halted at block ${halted.height}: ${halted.reason}; operator action required on that node`);
+            logger.error(`[Validator Manager] Validator ${this.validatorId} reports it is unable to apply block ${failure.height} ${failure.hash}: ${failure.reason}; its attestation is suspended`);
         }
-        this._halted = { height: halted.height, reason: halted.reason };
-        this.excludeFromSelection(`halted at block ${halted.height}: ${halted.reason}`, halted.height - 1);
+        this._notApplied = { height: failure.height, hash: failure.hash, reason: failure.reason };
+        this.excludeFromSelection(`unable to apply block ${failure.height}: ${failure.reason}`, failure.height - 1);
     }
 
     /** The validator's state as the status route reports it */
     get state(): ValidatorState {
-        if (this._halted) {
-            return 'halted';
+        if (this._notApplied) {
+            return 'unable-to-apply-block';
         }
         if (this.excludedAtHeight !== null) {
             return 'excluded';
@@ -282,16 +229,17 @@ export class NetworkValidatorProvider implements ValidatorProvider {
     }
 
     /**
-     * A probe showed the validator's tip equal to the creator's own block at that height, above the disagreement:
-     * it is on the creator's chain again and has applied the creator's blocks since, so it is back in set
-     * selection. Logs once.
+     * A probe showed the validator's tip equal to the creator's own block at that height, above the disagreement,
+     * and its reply carries no block it cannot apply: it is on the creator's chain again and has applied the
+     * creator's blocks since, so it is back in set selection and a failure it reported before is cleared. Logs once.
      */
-    readmit(latest: LatestResponse): boolean {
-        if (this.excludedAtHeight === null || latest.height <= this.excludedAtHeight) {
+    readmit(latest: LatestReply): boolean {
+        if (this.excludedAtHeight === null || latest.height <= this.excludedAtHeight || latest.notApplied) {
             return false;
         }
         logger.info(`[Validator Manager] Validator ${this.validatorId} back in set selection: its block ${latest.hash} at height ${latest.height} is the creator's, excluded at ${this.excludedAtHeight}`);
         this.excludedAtHeight = null;
+        this._notApplied = null;
         this._since = Date.now();
         return true;
     }
@@ -301,7 +249,7 @@ export class NetworkValidatorProvider implements ValidatorProvider {
      * Returns the validator's tip when it answered with a valid signed response, null otherwise.
      * One request in flight at a time: a caller that probes while one is running gets the running one's answer.
      */
-    async probe(): Promise<LatestResponse | null> {
+    async probe(): Promise<LatestReply | null> {
         if (!this.inFlight) {
             this.inFlight = this.fetchLatest().finally(() => {
                 this.inFlight = null;
@@ -311,7 +259,7 @@ export class NetworkValidatorProvider implements ValidatorProvider {
     }
 
     /** The signed /p2p/latest request itself; null on any failure */
-    private async fetchLatest(): Promise<LatestResponse | null> {
+    private async fetchLatest(): Promise<LatestReply | null> {
         try {
             const path = '/p2p/latest';
             const canonicalBody = encodeDeterministicJSON({}, { asString: true });
@@ -331,7 +279,7 @@ export class NetworkValidatorProvider implements ValidatorProvider {
 
             const text = await response.text();
             await verifySignedResponse('POST', path, text, response.headers, this.validatorId);
-            const latest = JSON.parse(text) as LatestResponse;
+            const latest = JSON.parse(text) as LatestReply;
             if (typeof latest?.height !== 'number' || typeof latest?.hash !== 'string') {
                 return null;
             }
@@ -528,8 +476,8 @@ export class ValidatorManager {
             }
             provider.noteContact(latest.height);
             this.setAvailable(provider, 'probe succeeded');
-            provider.recordHalt(latest.halted);
-            if (provider.disagreed && !provider.halted) {
+            provider.recordNotApplied(latest.notApplied);
+            if (provider.disagreed && !latest.notApplied) {
                 const own = await getBlockIndexByCount(latest.height);
                 if (own && own.hash === latest.hash) {
                     provider.readmit(latest);
@@ -562,7 +510,7 @@ export class ValidatorManager {
         }
     }
 
-    /** The network validators in set selection: available, not excluded, not halted */
+    /** The network validators in set selection: available, not excluded, not unable to apply a block */
     private serving(): number {
         return this.networkProviders.filter(p => p.state === 'available').length;
     }
@@ -611,7 +559,7 @@ export class ValidatorManager {
             this.refusedSets = 0;
             this.lastNoCandidateReport = this.noCandidateSince;
             const a = this.availability();
-            logger.error(`[Validator Manager] No validator available: ${a.total} configured, ${a.unavailable.length} unavailable, ${a.disagreed.length} excluded of which ${a.halted.length} halted; no block is produced and every set is refused with "retry" until one returns`);
+            logger.error(`[Validator Manager] No validator available: ${a.total} configured, ${a.unavailable.length} unavailable, ${a.disagreed.length} excluded of which ${a.notApplied.length} unable to apply a block; no block is produced and every set is refused with "retry" until one returns`);
         } else if (serving > 0 && this.noCandidateSince !== null) {
             logger.info(`[Validator Manager] A validator is available again after ${Math.round((Date.now() - this.noCandidateSince) / 1000)} s without any: ${this.refusedSets} set(s) refused meanwhile`);
             this.noCandidateSince = null;
@@ -631,14 +579,14 @@ export class ValidatorManager {
         }
     }
 
-    /** Number of network validators, the configured minimum, the ids of the unavailable and the excluded ones, the halted ones with block and reason, every validator's state, and the set counters */
+    /** Number of network validators, the configured minimum, the ids of the unavailable and the excluded ones, those unable to apply a block with block and reason, every validator's state, and the set counters */
     availability(): ValidatorAvailability {
         return {
             total: this.networkProviders.length,
             minimum: Consensus().minValidators,
             unavailable: this.networkProviders.filter(p => !p.isActive).map(p => p.validatorId),
             disagreed: this.networkProviders.filter(p => p.disagreed).map(p => p.validatorId),
-            halted: this.networkProviders.filter(p => p.halted).map(p => ({ validatorId: p.validatorId, height: p.halted!.height, reason: p.halted!.reason })),
+            notApplied: this.networkProviders.filter(p => p.notApplied).map(p => ({ validatorId: p.validatorId, height: p.notApplied!.height, hash: p.notApplied!.hash, reason: p.notApplied!.reason })),
             states: this.networkProviders.map(p => ({ validatorId: p.validatorId, state: p.state, since: p.since, height: p.height, lastContact: p.lastContact })),
             sets: { ...this.counters }
         };

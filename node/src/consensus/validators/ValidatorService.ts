@@ -28,14 +28,15 @@ import { logger } from "../../common/util/logger";
 import { getCurrentNodeIdentity, readActiveValidators, readValidator } from "../../common/services/registry";
 import { readBootstrapPolicy, readBootstrapCompletion } from '../../core/utils/genesis_helper';
 import { Consensus, GetPeerByNodeId } from "../../common/services/config";
-import { getPeerMesh } from '../../api/rest/service/PeerMesh';
+import nodeEvents, { NODE_EVENTS } from '../../common/services/nodeevents';
 import eventBus, { EVENTS } from 'streembit-bc-events';
 import {
     NetworkValidatorProvider,
     ValidatorManager,
-    type ValidatorAvailability,
     type SetResult
 } from './ValidatorProviders';
+import type { ValidatorAvailability } from '../../common/types/nodeTypes';
+import type { ValidatorAvailabilityDone } from '../../common/services/nodeevents';
 
 
 const ACTIVE_STATUS = 'ACTIVE';
@@ -145,19 +146,31 @@ class ValidatorService implements IValidatorService {
         // A contract call in a finalized block may register a validator or change its status
         eventBus.on(EVENTS.BLOCK_FINALIZED, this.onBlockFinalized);
 
-        // A peer whose chain one of this creator's blocks did not apply on is out of set selection until a probe
-        // shows it holding the creator's block above that height (a mirror peer is not a candidate). A nak for a
-        // gap (ERR_SYNC_FAILED: the peer is behind and catches up by sync) and a failure without a nak payload
-        // (an HTTP error) say nothing about the peer's chain and exclude nothing.
-        getPeerMesh().setRejectHandler((peerId, height, reason, code) => {
-            if (code === undefined || code === ErrorCode.ERR_SYNC_FAILED) {
-                return;
-            }
-            this.recordDisagreement(peerId, `block ${height} rejected (${code}): ${reason}`, height - 1);
-        });
+        // A peer that refused one of this creator's blocks is announced by the peer mesh
+        nodeEvents.on(NODE_EVENTS.BLOCK_REFUSED_BY_PEER, this.onBlockRefused);
+
+        // The status route asks for the validators' availability
+        nodeEvents.on(NODE_EVENTS.VALIDATOR_AVAILABILITY_REQUEST, this.onAvailabilityRequest);
 
         logger.info(`[Validator Srvc] Initialized with ${networkProviders.length} network validator(s)`);
     }
+
+    /**
+     * A peer whose chain one of this creator's blocks did not apply on is out of set selection until a probe
+     * shows it holding the creator's block above that height (a mirror peer is not a candidate). A refusal for a
+     * gap (ERR_SYNC_FAILED: the peer is behind and catches up by sync) and a failure without a code (an HTTP
+     * error) say nothing about the peer's chain and exclude nothing.
+     */
+    private readonly onBlockRefused = (peerId: string, height: number, reason: string, code: string | undefined): void => {
+        if (code === undefined || code === ErrorCode.ERR_SYNC_FAILED) {
+            return;
+        }
+        this.recordDisagreement(peerId, `block ${height} rejected (${code}): ${reason}`, height - 1);
+    };
+
+    private readonly onAvailabilityRequest = (done: ValidatorAvailabilityDone): void => {
+        done(this.availability());
+    };
 
     private readonly onBlockFinalized = (block: Block): void => {
         if (block.transactions.some(tx => tx.type === TxType.CONTRACT_CALL || tx.type === TxType.BOOTSTRAP_CALL)) {
@@ -212,12 +225,14 @@ class ValidatorService implements IValidatorService {
 
     /** Number of network validators, the configured minimum, the unavailable and excluded ids, every validator's state and the set counters; empty before Init */
     availability(): ValidatorAvailability {
-        return this.manager ? this.manager.availability() : { total: 0, minimum: Consensus().minValidators, unavailable: [], disagreed: [], halted: [], states: [], sets: { attested: 0, failed: 0 } };
+        return this.manager ? this.manager.availability() : { total: 0, minimum: Consensus().minValidators, unavailable: [], disagreed: [], notApplied: [], states: [], sets: { attested: 0, failed: 0 } };
     }
 
     /** Stop the manager's availability probing and the candidate refresh; attestations already in progress complete. */
     async destroy(): Promise<void> {
         eventBus.off(EVENTS.BLOCK_FINALIZED, this.onBlockFinalized);
+        nodeEvents.off(NODE_EVENTS.BLOCK_REFUSED_BY_PEER, this.onBlockRefused);
+        nodeEvents.off(NODE_EVENTS.VALIDATOR_AVAILABILITY_REQUEST, this.onAvailabilityRequest);
         if (this.manager) {
             await this.manager.destroy();
         }

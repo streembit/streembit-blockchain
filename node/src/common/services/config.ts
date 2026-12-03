@@ -119,6 +119,18 @@ export interface ClusterMachineConfig {
     self?: boolean;
 }
 
+/**
+ * The etcd cluster that decides which machine of the Accountable Node is active: the machine that holds the lease.
+ * Only with a cluster section. Absent, the operator's commands decide.
+ */
+export interface EtcdConfig {
+    // The client addresses of the etcd members, for example http://127.0.0.1:2379; every machine lists all of them
+    hosts: string[];
+    // The lease time in seconds; default 6. The lease is renewed every third of it, the active machine stops itself
+    // after two thirds without a confirmation, and etcd elects another machine after the whole of it
+    leaseSeconds?: number;
+}
+
 export interface NodeConfig {
     version: number;
     network: NetworkName;
@@ -148,6 +160,8 @@ export interface NodeConfig {
     lookup?: LookupConfig,
     // Optional cluster of the Accountable Node's machines; creator only. Absent, the node is one machine, always active
     cluster?: ClusterMachineConfig[],
+    // Optional etcd cluster holding the lease of the active machine; only with a cluster section
+    etcd?: EtcdConfig,
     // Optional path of the operator command socket: a socket file on Linux; on Windows the pipe name is derived from it. Absent, the node takes no operator commands
     commandSocket?: string,
     // Optional log level; takes precedence over the LOGLEVEL environment variable
@@ -378,6 +392,27 @@ function validateCluster(config: NodeConfig): void {
     }
 }
 
+// The lease time when the etcd section names none, and the shortest one allowed: the lease is renewed every third of it
+const ETCD_LEASE_SECONDS = 6;
+const ETCD_LEASE_SECONDS_MIN = 3;
+
+/** The etcd section: member addresses and the lease time; it needs the cluster section, whose machines campaign for the lease */
+function validateEtcd(config: NodeConfig): void {
+    const etcd = config.etcd;
+    if (etcd === undefined) {
+        return;
+    }
+    if (config.cluster === undefined) {
+        throw new Error('Invalid config: the etcd section needs the cluster section; the machines of the cluster campaign for the lease');
+    }
+    if (!Array.isArray(etcd.hosts) || etcd.hosts.length === 0 || etcd.hosts.some(host => typeof host !== 'string' || !isOrigin(host))) {
+        throw new Error(`Invalid config: etcd.hosts must list the client address of every etcd member, each written as scheme://host[:port]; got ${JSON.stringify(etcd.hosts)}`);
+    }
+    if (etcd.leaseSeconds !== undefined && (!Number.isInteger(etcd.leaseSeconds) || etcd.leaseSeconds < ETCD_LEASE_SECONDS_MIN)) {
+        throw new Error(`Invalid config: etcd.leaseSeconds must be a whole number of seconds, at least ${ETCD_LEASE_SECONDS_MIN}; got ${JSON.stringify(etcd.leaseSeconds)}`);
+    }
+}
+
 /** The operator command socket: a file path, when given */
 function validateCommandSocket(commandSocket: string | undefined): void {
     if (commandSocket !== undefined && (typeof commandSocket !== 'string' || commandSocket.trim().length === 0)) {
@@ -560,6 +595,7 @@ function loadValidatedConfig(configPath: string, networkSource: ResolutionSource
     validateSets(base.sets);
     validatePolicySource(base);
     validateCluster(base);
+    validateEtcd(base);
     validateCommandSocket(base.commandSocket);
 
     if (base.logLevel !== undefined && !LOG_LEVELS.includes(base.logLevel)) {
@@ -833,6 +869,17 @@ export function IsCreatorIdentity(): boolean {
 export function IsValidatorIdentity(): boolean {
     const identity = getConfigInstance().identity;
     return identity.role === 'validator';
+}
+
+/** The URL of this machine in the cluster section; null without a cluster section */
+export function ClusterSelfUrl(): string | null {
+    return (getConfigInstance().cluster ?? []).find(machine => machine.self === true)?.url ?? null;
+}
+
+/** The etcd members and the lease time in seconds; null without an etcd section, where the operator's commands decide */
+export function EtcdLease(): { hosts: string[]; leaseSeconds: number } | null {
+    const etcd = getConfigInstance().etcd;
+    return etcd ? { hosts: etcd.hosts, leaseSeconds: etcd.leaseSeconds ?? ETCD_LEASE_SECONDS } : null;
 }
 
 /** The other machines of the Accountable Node's cluster (this machine's own entry left out); empty without a cluster section */

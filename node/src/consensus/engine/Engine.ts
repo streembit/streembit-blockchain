@@ -1,19 +1,14 @@
-import { EventEmitter } from 'events';
 import type { Block, BlockEnvelope, BatchOp } from 'streembit-bc-types';
-import { createBlockIndex } from '../../core/block/Block';
+import { computeBlockHash, createBlockIndex } from '../../core/block/Block';
 import { logger } from '../../common/util/logger';
-import { batch } from '../../storage/index';
+import { AppError, ErrorCode } from '../../common/errors';
+import nodeEvents, { NODE_EVENTS } from '../../common/services/nodeevents';
+import { batch, getBlocksCount, getBlockIndexByCount } from '../../storage/index';
 import type { StateView, StateLogEntry } from '../../storage/index';
 import eventBus, { EVENTS } from 'streembit-bc-events';
 import { StateBuilder, type BlockFee } from './StateBuilder';
 import { BlockRejectedError } from './BlockPass';
 
-
-/** The halt of a receiving node: the creator's block at height did not apply, twice, for reason; operator action required */
-export interface EngineHalt {
-    height: number;
-    reason: string;
-}
 
 /**
  * The batch entry of a block, the unit of the replication to the standby machines of the Accountable Node: every
@@ -37,11 +32,13 @@ export interface InboundBlockEnvelope extends BlockEnvelope {
 }
 
 /**
- * The base of the engines: the per-block records and the one store write, which every node that writes a block
- * does alike. What a node does before the write is its engine: EngineActiveCreator builds the block from a set,
- * EngineValidator replays the block it received, EngineStandbyCreator takes the batch the active machine wrote.
+ * The base of the engines: what every node does alike. For a block received from a peer that is the decision
+ * what the block is to this node's chain (its hash, a duplicate, a conflict, a gap); for a block that is written
+ * it is the per-block records and the one store write. What a node does in between is its engine:
+ * EngineActiveCreator builds the block from a set, EngineValidator replays the block it received,
+ * EngineStandbyCreator takes the batch the active machine wrote.
  */
-export abstract class Engine extends EventEmitter {
+export abstract class Engine {
 
     /**
     * Abstract create method - must be implemented by all engines
@@ -49,12 +46,48 @@ export abstract class Engine extends EventEmitter {
     */
     public abstract create(): Promise<void>;
 
-    /** Apply what a peer sent; the envelope passed the transport's checks (hash, duplicate, conflict, gap) */
-    public abstract ApplyInboundBlock(envelope: InboundBlockEnvelope): Promise<void>;
+    /** The engine's own part of a received block: called only for the next block of this node's chain, after the checks of ApplyInboundBlock */
+    protected abstract applyNextBlock(envelope: InboundBlockEnvelope): Promise<void>;
 
-    /** The halt of this node, null while it applies blocks; only a receiving engine halts */
-    public halted(): EngineHalt | null {
-        return null;
+    /**
+     * A block received from a peer: decide what it is to this node's chain, then apply the next block.
+     * - The block's hash must be the one its cursor names.
+     * - A height this node already has, with the same hash: a duplicate, answered as applied.
+     * - A height this node already has, with another hash: a conflict; a written block is final.
+     * - More than one ahead: blocks are missing; the gap is announced so the transport pulls them, and the block is
+     *   refused with ERR_SYNC_FAILED, which tells the sender that this node is only behind.
+     * - The next height: the engine's own part applies it.
+     * Resolves when the block is written or was already there; rejects with the reason it was not.
+     */
+    public async ApplyInboundBlock(envelope: InboundBlockEnvelope): Promise<void> {
+        if (!envelope?.cursor || !envelope.block) {
+            throw new AppError(ErrorCode.ERR_INVALID_JSON, 'Missing block envelope payload');
+        }
+
+        const computedHash = computeBlockHash(envelope.block);
+        if (computedHash !== envelope.cursor.hash) {
+            throw new AppError(ErrorCode.ERR_INVALID_BLOCK, 'Block hash mismatch', { expected: envelope.cursor.hash, actual: computedHash });
+        }
+
+        const localCount = await getBlocksCount();
+        const height = envelope.cursor.height;
+
+        if (height <= localCount) {
+            const existing = await getBlockIndexByCount(height);
+            if (existing?.hash === envelope.cursor.hash) {
+                logger.debug('[Engine] Duplicate block acknowledged', { height });
+                return;
+            }
+            throw new AppError(ErrorCode.ERR_INVALID_BLOCK, 'Conflicting block at existing height', { height, existingHash: existing?.hash ?? '', receivedHash: envelope.cursor.hash });
+        }
+
+        if (height > localCount + 1) {
+            logger.warn('[Engine] Block height gap detected, catch-up sync required', { expectedHeight: localCount + 1, receivedHeight: height });
+            nodeEvents.emit(NODE_EVENTS.BLOCK_GAP);
+            throw new AppError(ErrorCode.ERR_SYNC_FAILED, 'Block height gap detected', { expectedHeight: localCount + 1, receivedHeight: height });
+        }
+
+        await this.applyNextBlock(envelope);
     }
 
     /**

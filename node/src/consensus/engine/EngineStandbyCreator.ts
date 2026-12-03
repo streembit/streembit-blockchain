@@ -19,11 +19,11 @@ export class EngineStandbyCreator extends Engine {
     }
 
     /**
-     * Apply the batch entry an envelope carries. The transport checked the block hash against the cursor and that
+     * Apply the batch entry an envelope carries. The base class checked the block hash against the cursor and that
      * the height is this machine's height plus one; here the entry must be the one of that block and follow this
      * machine's tip.
      */
-    public async ApplyInboundBlock(envelope: InboundBlockEnvelope): Promise<void> {
+    protected async applyNextBlock(envelope: InboundBlockEnvelope): Promise<void> {
         const entry = envelope?.batch;
         const cursor = envelope?.cursor;
         if (!entry || !Array.isArray(entry.ops)) {

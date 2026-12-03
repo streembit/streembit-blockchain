@@ -21,7 +21,8 @@ import {
     type ConfigInitParams, type NetworkName,
     IsValidatorIdentity, IsCreatorIdentity
 } from "../common/services/config";
-import { initCluster, joinCluster, onNodeStatusChange, NodeStatus } from "../common/services/cluster";
+import { initCluster, joinCluster, NodeStatus } from "../common/services/cluster";
+import nodeEvents, { NODE_EVENTS } from "../common/services/nodeevents";
 import { logger, initLogger } from "../common/util/logger";
 import { makeStorage } from "../storage/factory";
 import { configureStorage } from "../storage/index";
@@ -261,7 +262,7 @@ export async function main() {
         await startNodeRuntime();
 
         // Everything is initialised: listen for the machine's status, then join the cluster, which announces it
-        onNodeStatusChange(status => { void onNodeStatus(status); });
+        nodeEvents.on(NODE_EVENTS.STATUS_CHANGED, status => { void onNodeStatus(status); });
         await joinCluster();
     } catch (error) {
         const errorMsg = error instanceof Error ? error.message : String(error);

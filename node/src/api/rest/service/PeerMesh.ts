@@ -9,10 +9,10 @@ import { encodeDeterministicJSON, decodeDeterministicJSON } from 'streembit-bc-s
 import { createSignedRequestHeaders, verifySignedResponse } from '../auth/peer-auth';
 import { computeBlockHash } from '../../../core/block/Block';
 import { get, getBlock, getBlockIndex, getBlockIndexByCount, getBlocksCount, getTipHash } from '../../../storage';
-import { applyInboundBlock } from '../../../consensus/engine/EngineService';
 import type { BlockBatchEntry, InboundBlockEnvelope } from '../../../consensus/engine/Engine';
 import { blockBatchKey } from '../../../consensus/engine/StateBuilder';
 import { ClusterMachines } from '../../../common/services/config';
+import nodeEvents, { NODE_EVENTS } from '../../../common/services/nodeevents';
 import { AppError, ErrorCode } from '../../../common/errors';
 import fastq from 'fastq';
 import type { queueAsPromised } from 'fastq';
@@ -105,12 +105,6 @@ class PeerMesh {
 
     private initializedIdentity = false;
 
-    private applyChain: Promise<unknown> = Promise.resolve();
-
-    private gapHandler: (() => void) | null = null;
-
-    private rejectHandler: ((peerId: string, height: number, reason: string, code: string | undefined) => void) | null = null;
-
     /**
      * Populate the peer table from configuration.
      * Must be called once during bootstrap, before the external server starts.
@@ -157,34 +151,6 @@ class PeerMesh {
             this.peers.set(machine.url, state);
         }
         logger.info(`[PeerMesh] Peer table initialized with ${this.peers.size} peer(s): ${Array.from(this.peers.keys()).join(', ')}`);
-    }
-
-    /**
-     * Register a callback invoked when an inbound block reveals a local gap.
-     * The transport layer uses this to trigger an immediate catch-up sync.
-     */
-    public setGapHandler(handler: () => void): void {
-        this.gapHandler = handler;
-    }
-
-    /**
-     * Register a callback invoked when a peer rejects a block this node published (a nak), with the nak's
-     * error code when the peer sent one. The creator's validator service takes a peer whose chain the block
-     * did not apply on out of set selection until it is back on this chain.
-     */
-    public setRejectHandler(handler: (peerId: string, height: number, reason: string, code: string | undefined) => void): void {
-        this.rejectHandler = handler;
-    }
-
-    /**
-     * Run fn after every block application queued before it and before any queued after it. Inbound blocks
-     * are applied through this chain, and a validator checks a set through it, so a set check and a block
-     * application never run at the same time on one node: the tip cannot move under a pass.
-     */
-    public exclusive<T>(fn: () => Promise<T>): Promise<T> {
-        const run = this.applyChain.then(fn);
-        this.applyChain = run.then(() => undefined, () => undefined);
-        return run;
     }
 
     /**
@@ -328,9 +294,9 @@ class PeerMesh {
                 return;
             }
             this.notDelivered(peerId, state, 'rejected', `block ${entry.cursor.height} rejected: ${result.reason}`);
-            // The reject handler is the validator service's; a machine of this node's cluster is not a validator
-            if (this.rejectHandler && !isClusterMachine(state.roles)) {
-                this.rejectHandler(peerId, entry.cursor.height, result.reason ?? 'unknown', result.code);
+            // Announced for the validator service; a machine of this node's cluster is not a validator
+            if (!isClusterMachine(state.roles)) {
+                nodeEvents.emit(NODE_EVENTS.BLOCK_REFUSED_BY_PEER, peerId, entry.cursor.height, result.reason ?? 'unknown', result.code);
             }
         } catch (error) {
             this.notDelivered(peerId, state, 'failed', `block ${entry.cursor.height} not sent: ${error instanceof Error ? error.message : String(error)}`);
@@ -447,61 +413,23 @@ class PeerMesh {
     }
 
     /**
-     * Process a block pushed by a peer. Applications are serialized so that
-     * concurrent pushes cannot interleave state mutations.
+     * Hand a block that arrived from a peer, pushed or pulled, to the module that takes blocks, and wait for its
+     * answer. The peer mesh does nothing with the block: it emits the node event BLOCK_RECEIVED and resolves with
+     * the envelope's cursor when the block is written, or rejects with the reason it was not.
      */
-    public processInboundPublish(envelope: InboundBlockEnvelope): Promise<BlockCursor> {
-        return this.exclusive(() => this.applyInbound(envelope));
-    }
-
-    private async applyInbound(envelope: InboundBlockEnvelope): Promise<BlockCursor> {
-        await this.ensureIdentity();
-
-        if (!envelope?.cursor || !envelope.block) {
-            throw new AppError(ErrorCode.ERR_INVALID_JSON, 'Missing block envelope payload');
-        }
-
-        const computedHash = computeBlockHash(envelope.block);
-        if (computedHash !== envelope.cursor.hash) {
-            throw new AppError(ErrorCode.ERR_INVALID_BLOCK, 'Block hash mismatch', {
-                expected: envelope.cursor.hash,
-                actual: computedHash
+    public deliverInboundBlock(envelope: InboundBlockEnvelope): Promise<BlockCursor> {
+        return new Promise<BlockCursor>((resolve, reject) => {
+            const taken = nodeEvents.emit(NODE_EVENTS.BLOCK_RECEIVED, envelope, (error) => {
+                if (error) {
+                    reject(error);
+                } else {
+                    resolve(envelope.cursor);
+                }
             });
-        }
-
-        const localCount = await getBlocksCount();
-        const height = envelope.cursor.height;
-
-        // Idempotent replay: the block is already applied at this height
-        if (height <= localCount) {
-            const existing = await getBlockIndexByCount(height);
-            if (existing?.hash === envelope.cursor.hash) {
-                logger.debug('[PeerMesh] Duplicate block push acknowledged', { height });
-                return envelope.cursor;
+            if (!taken) {
+                reject(new AppError(ErrorCode.ERR_NOT_INITIALIZED, 'No module takes incoming blocks: the engine service of this node is not initialised'));
             }
-            throw new AppError(ErrorCode.ERR_INVALID_BLOCK, 'Conflicting block at existing height', {
-                height,
-                existingHash: existing?.hash ?? '',
-                receivedHash: envelope.cursor.hash
-            });
-        }
-
-        // Gap: this node is behind by more than one block, catch-up sync required
-        if (height > localCount + 1) {
-            logger.warn('[PeerMesh] Block height gap detected, catch-up sync required', { expectedHeight: localCount + 1, receivedHeight: height });
-            if (this.gapHandler) {
-                this.gapHandler();
-            }
-            throw new AppError(ErrorCode.ERR_SYNC_FAILED, 'Block height gap detected', {
-                expectedHeight: localCount + 1,
-                receivedHeight: height
-            });
-        }
-
-        // The block's batch carries its published marker; the cursor's state hash is checked before it is written
-        await applyInboundBlock(envelope);
-
-        return envelope.cursor;
+        });
     }
 
     public async requestRange(peerId: string, request: BlockRangeRequest): Promise<BlockRangeResponse> {

@@ -25,10 +25,6 @@ import type { TransactionSet } from '../../mempool/TransactionBatcher';
  */
 export class EngineActiveCreator extends Engine {
 
-    constructor() {
-        super();
-    }
-
     /**
      * The engine receives the sets the batcher cuts from the engine service, one at a time in cut order: the
      * batcher waits for each set's "released" signal, so block creation is serialized.
@@ -38,7 +34,7 @@ export class EngineActiveCreator extends Engine {
     }
 
     /** The active machine of the Accountable Node builds the blocks; it accepts none from a peer */
-    public async ApplyInboundBlock(envelope: InboundBlockEnvelope): Promise<void> {
+    protected async applyNextBlock(envelope: InboundBlockEnvelope): Promise<void> {
         throw new AppError(ErrorCode.ERR_CONSENSUS_INVALID_BLOCK, 'The active Accountable Node accepts no inbound block', { height: envelope?.cursor?.height });
     }
 
@@ -203,14 +199,5 @@ export class EngineActiveCreator extends Engine {
         eventBus.emit(EVENTS.TRANSACTION_RESPONSE, success
             ? { requestId: '', success: true, txId: txid }
             : { requestId: '', success: false, txId: txid, errors });
-    }
-
-    public async Shutdown(): Promise<void> {
-        logger.info('[EngineActiveCreator] Shutting down...');
-
-        // Clear all event listeners
-        this.removeAllListeners();
-
-        logger.info('[EngineActiveCreator] Shutdown complete');
     }
 }

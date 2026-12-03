@@ -144,10 +144,39 @@ CONFIG_PATH=/etc/streembit/node.json npm run node:cmd -- status
 | Command | Node | What it does |
 |---|---|---|
 | `status` | Every node | The node's own view: node id and role, `status` (`active` or `standby` on a machine of the Accountable Node, `null` on a validator), and what `GET /api/v1/status` reports. |
-| `set-active` | Accountable Node | Makes this machine the active machine: it accepts transactions, produces blocks, and starts the validator service, the mint scheduler and the lookup client. |
+| `set-active` | Accountable Node | Makes this machine the active machine. It first catches up with the other machines of its cluster: it asks each for its height and pulls the blocks it lacks. Then it accepts transactions, produces blocks, and starts the validator service, the mint scheduler and the lookup client. When it cannot reach the height another machine reported, the command is refused with the reason and the machine stays standby. A machine that does not answer is left out. |
 | `set-standby` | Accountable Node | Makes this machine a standby machine: its write routes answer 503, it writes no block of its own and receives the active machine's blocks. |
 
-A machine of the Accountable Node whose config has a `cluster` section starts standby and becomes active by `set-active`. A machine without a `cluster` section becomes active by itself at the end of its start. `set-active` does not yet check the other machines of the cluster: the operator makes the active machine standby first, then the other one active.
+A machine of the Accountable Node whose config has a `cluster` section starts standby and becomes active by `set-active`. A machine without a `cluster` section becomes active by itself at the end of its start. `set-active` does not check whether another machine of the cluster is active: the operator makes the active machine standby first, then the other one active.
+
+### The lease of the active machine (etcd)
+
+With an `etcd` section in the config, next to the `cluster` section, the machines decide by themselves which one is active: the one that holds a lease in etcd.
+
+```
+"etcd": {
+  "hosts": ["http://127.0.0.1:2379", "http://10.0.0.2:2379", "http://10.0.0.3:2379"],
+  "leaseSeconds": 6
+}
+```
+
+`hosts` lists the client address of every etcd member, the same list on every machine. `leaseSeconds` is the lease time, 6 when left out, 3 at least.
+
+- Every machine starts standby and campaigns for the lease. The machine that holds it first catches up with the other machines of its cluster, as `set-active` does, and then becomes active.
+- A machine that holds the lease but cannot catch up gives the lease up and campaigns again after 5 seconds, so another machine can win it.
+- The active machine renews the lease and, every third of the lease time, asks etcd who holds it. When no answer has named it for two thirds of the lease time, it becomes standby by itself; etcd frees the lease after the whole lease time, and the next machine in line takes over. A machine cut off from the etcd majority therefore stops producing before another one starts.
+- When etcd has no majority, no machine is active: the write routes answer 503 until it is back.
+- A machine that stops in order (SIGINT, SIGTERM) gives the lease up, and another machine takes over at once.
+- The same rule is asked every time the active machine is about to accept a transaction or write a block: a machine that was frozen for longer than two thirds of the lease time writes no block when it runs again.
+- `set-standby` on the active machine first finishes the set in work, so the last block is written and sent as the active machine's; then the machine becomes standby and gives the lease up. The next machine in line takes over, and this one campaigns again after 5 seconds. This is the planned switch. A machine that stops in order does the same before it gives the lease up. `set-active` is refused: the lease decides, and the operator cannot choose which standby machine wins.
+
+Without an `etcd` section nothing of this applies and the operator's commands decide, as described above.
+
+The devnet's cluster configs (`node/config/devnet-cluster-a.json`, `-b.json`, `-c.json`) have an `etcd` section. Their three etcd members run in Docker:
+
+```
+docker compose -f scripts/devnet/etcd/docker-compose.yml up -d
+```
 
 On Windows, used for development only, the node listens on a named pipe whose name is derived from the same config value.
 
@@ -173,9 +202,9 @@ All on `rest.publicPort`. A node serves the routes of its role only; a route of 
 
 | Routes | Served by | Access |
 |---|---|---|
-| `GET /api/v1/status` | Every node | Public. Chain id, version, network, height and tip; on the Accountable Node also the validators' availability, on a validator its halt and its contact with the Accountable Node. |
+| `GET /api/v1/status` | Every node | Public. Chain id, version, network, height and tip; on the Accountable Node also the validators' availability, on a validator its contact with the Accountable Node and, while it cannot apply the Accountable Node's next block, that block's height, hash and the reason (`notApplied`); the validator attests no set until the block is applied. |
 | `GET /api/v1/active` | Accountable Node | Public. 200 with `{ "active": true }` on the active machine of the Accountable Node, 503 with `{ "active": false }` on a machine that is not active. For the proxy in front of the machines, which sends client requests to the machine that answers 200. |
-| `GET /api/v1/accounts/:address`, `/api/v1/transactions/:txid`, `/api/v1/contracts/:cid`; `POST /api/v1/transactions` | Accountable Node | Public. The submit route takes a signed TRANSFER, CONTRACT_CALL or BOOTSTRAP_CALL, authorised by its own signature. The status carries the chain id, version, network, height and tip hash. On the active machine of the Accountable Node it also carries `validators`: the number of network validators, the configured minimum, the ids of the unavailable, excluded and halted ones, and every validator's state. A validator that cannot be reached for a set is unavailable at once; an available one is probed on `/p2p/latest` after 5 seconds of silence, one that is out every 2 seconds. An uptime monitor can alert on the keyword `"unavailable":[]` going missing. On a validator the status carries `creator`, the Accountable Node's reachability; a halted node reports `halted`; an Accountable Node with a `lookup` section reports `lookup`. |
+| `GET /api/v1/accounts/:address`, `/api/v1/transactions/:txid`, `/api/v1/contracts/:cid`; `POST /api/v1/transactions` | Accountable Node | Public. The submit route takes a signed TRANSFER, CONTRACT_CALL or BOOTSTRAP_CALL, authorised by its own signature. The status carries the chain id, version, network, height and tip hash. On the active machine of the Accountable Node it also carries `validators`: the number of network validators, the configured minimum, the ids of the unavailable and excluded ones, the validators that report a block they cannot apply (`notApplied`, with the block's height, hash and the reason), and every validator's state (`available`, `unavailable`, `excluded`, `unable-to-apply-block`). A validator that cannot be reached for a set is unavailable at once; an available one is probed on `/p2p/latest` after 5 seconds of silence, one that is out every 2 seconds. An uptime monitor can alert on the keyword `"unavailable":[]` going missing. On a validator the status carries `creator`, the Accountable Node's reachability; a halted node reports `halted`; an Accountable Node with a `lookup` section reports `lookup`. |
 | `POST /api/v1/faucet` | Accountable Node | Public, test networks only. Body `{ "address": "<user address>" }`. The Accountable Node of `devnet` or `testnet` sends 0.5 test SBRIT from its own address to an address that holds less than 0.5, so that a new participant can pay the fee of its first transactions; the answer carries `txid`, `status` and `amount`. On `mainnet` every call is rejected with 403, and a validator rejects it with 403 as well. The request is not signed. It is refused with 400 when the address already holds 0.5 SBRIT or more, or when the node's address holds less than 0.5 SBRIT plus the fee. |
 | `POST /p2p/latest` | Every node | Signed; peers with role `creator`, `validator` or `mirror`. |
 | `POST /p2p/blocks`, `/p2p/statediffs` | Accountable Node | Signed; peers with role `creator`, `validator` or `mirror`. |

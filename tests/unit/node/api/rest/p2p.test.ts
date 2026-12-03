@@ -87,7 +87,8 @@ describe('P2P routes sign the transmitted response body', () => {
         expect(response.status).toBe(404);
     });
 
-    it('/p2p/stream/publish nak reply verifies for an invalid envelope', async () => {
+    // No engine service runs in this suite, so nothing takes the block: the route answers nak with the envelope's cursor
+    it('/p2p/stream/publish nak reply verifies when the block is not taken', async () => {
         const { status, json } = await signedPost('/p2p/stream/publish', { cursor: { height: 1, hash: 'ff' } });
         expect(status).toBe(400);
         expect(json.status).toBe('nak');

@@ -84,8 +84,8 @@ export interface PassOptions {
 /**
  * A deterministic verdict against a block this node received: a transaction of it does not apply on this
  * node's state, or the block's state writes differ from the creator's. The same block fails the same way
- * every time on the same state, unlike a transport, signature, format or parent error; a receiving node
- * that gets it twice at one height halts and waits for an operator.
+ * every time on the same state, unlike a transport, signature, format or parent error. A validator that
+ * cannot apply the block attests no set until it has applied it.
  */
 export class BlockRejectedError extends AppError {
     constructor(message: string, context: Record<string, unknown> = {}) {

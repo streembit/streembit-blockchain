@@ -15,6 +15,8 @@ import * as Store from '../../../../../node/src/storage/index';
 import { checkAndApply } from '../../../../../node/src/consensus/engine/BlockPass';
 import { StateBuilder } from '../../../../../node/src/consensus/engine/StateBuilder';
 import { EngineValidator } from '../../../../../node/src/consensus/engine/EngineValidator';
+import nodeEvents, { NODE_EVENTS } from '../../../../../node/src/common/services/nodeevents';
+import type { BlockNotApplied } from '../../../../../node/src/common/types/nodeTypes';
 import { Validator } from '../../../../../node/src/consensus/validators/Validator';
 import { computeBlockHash, createApprovedBlock } from '../../../../../node/src/core/block/Block';
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
@@ -226,34 +228,46 @@ describe('BlockPass.checkAndApply - one pass on every node', () => {
         expect(await Store.getBlock(hash)).toBeNull();
     });
 
-    it('a receiving node halts after the same block is rejected twice by the pass, not after a signature error, and then refuses every block', async () => {
+    it('a receiving node announces every block it cannot apply with its height, hash and reason, keeps no state about it, and applies a good block afterwards', async () => {
         await freshState();
         const chainKey = new Validator('validator1', attestor.publicKey, attestor.privateKey);
         const sign = (txs: Transaction[]) => chainKey.signSet(1, PARENT, txs.map(t => ({ txid: computeTxId(t), valid: true })));
         const engine = new EngineValidator();
+        const failures: BlockNotApplied[] = [];
+        const onFailure = (failure: BlockNotApplied): void => { failures.push(failure); };
+        nodeEvents.on(NODE_EVENTS.BLOCK_NOT_APPLIED, onFailure);
 
-        // A forged signature is not a verdict of the pass: no count towards the halt
-        const good = await transfer(alice, BOB, '5', 1);
-        const forged = { ...good, amount: '6' } as Transaction;
-        const badSignature = createApprovedBlock([forged], creator, PARENT, sign([forged]));
-        await expect(engine.ApplyInboundBlock(inboundEnvelope(badSignature, 2, '00'.repeat(32)))).rejects.toThrow('Invalid signature');
-        expect(engine.halted()).toBe(null);
+        try {
+            // A forged signature: the block is not applied and that is announced
+            const good = await transfer(alice, BOB, '5', 1);
+            const forged = { ...good, amount: '6' } as Transaction;
+            const badSignature = createApprovedBlock([forged], creator, PARENT, sign([forged]));
+            await expect(engine.ApplyInboundBlock(inboundEnvelope(badSignature, 2, '00'.repeat(32)))).rejects.toThrow('Invalid signature');
+            expect(failures.length).toBe(1);
+            expect(failures[0]).toMatchObject({ height: 2, hash: computeBlockHash(badSignature) });
+            expect(failures[0].reason).toContain('Invalid signature');
 
-        // The pass rejects the same block twice: insufficient balance, deterministic on this state
-        const tooMuch = [await transfer(alice, BOB, '500', 1)];
-        const rejected = createApprovedBlock(tooMuch, creator, PARENT, sign(tooMuch));
-        await expect(engine.ApplyInboundBlock(inboundEnvelope(rejected, 2, '00'.repeat(32)))).rejects.toThrow('Insufficient balance');
-        expect(engine.halted()).toBe(null);
-        await expect(engine.ApplyInboundBlock(inboundEnvelope(rejected, 2, '00'.repeat(32)))).rejects.toThrow('Insufficient balance');
-        expect(engine.halted()).toMatchObject({ height: 2 });
-        expect(engine.halted()!.reason).toContain('Insufficient balance');
+            // The pass rejects a block, and rejects it again when it arrives again: announced at every try
+            const tooMuch = [await transfer(alice, BOB, '500', 1)];
+            const rejected = createApprovedBlock(tooMuch, creator, PARENT, sign(tooMuch));
+            await expect(engine.ApplyInboundBlock(inboundEnvelope(rejected, 2, '00'.repeat(32)))).rejects.toThrow('Insufficient balance');
+            await expect(engine.ApplyInboundBlock(inboundEnvelope(rejected, 2, '00'.repeat(32)))).rejects.toThrow('Insufficient balance');
+            expect(failures.length).toBe(3);
+            expect(failures[2]).toMatchObject({ height: 2, hash: computeBlockHash(rejected) });
+            expect(failures[2].reason).toContain('Insufficient balance');
+            expect(await Store.getBlocksCount()).toBe(1);
+            expect(await balance(ALICE)).toBe('100');
 
-        // Halted: even a block that would apply, with the right hash, is refused, and the store is untouched
-        const fine = [await transfer(alice, BOB, '5', 1)];
-        const applicable = createApprovedBlock(fine, creator, PARENT, sign(fine));
-        await expect(engine.ApplyInboundBlock(inboundEnvelope(applicable, 2, await expectedStateHash(fine, ATTESTOR)))).rejects.toThrow('halted at block 2');
-        expect(await Store.getBlocksCount()).toBe(1);
-        expect(await balance(ALICE)).toBe('100');
+            // The engine remembers nothing of it: a block that applies is applied, and nothing is announced
+            const fine = [await transfer(alice, BOB, '5', 1)];
+            const applicable = createApprovedBlock(fine, creator, PARENT, sign(fine));
+            await engine.ApplyInboundBlock(inboundEnvelope(applicable, 2, await expectedStateHash(fine, ATTESTOR)));
+            expect(failures.length).toBe(3);
+            expect(await Store.getBlocksCount()).toBe(2);
+            expect(await balance(BOB)).toBe('5');
+        } finally {
+            nodeEvents.off(NODE_EVENTS.BLOCK_NOT_APPLIED, onFailure);
+        }
     });
 
     it('a receiving node refuses a block whose creator key is not registered for the Accountable Node, and a block without a creator signature', async () => {

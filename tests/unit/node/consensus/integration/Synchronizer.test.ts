@@ -4,6 +4,11 @@
 // above SEND_QUEUE_MAX waiting blocks a block is skipped for that peer alone and left to catch-up sync. A peer not
 // taking blocks logs one line when it goes down, one summary per interval while down, and one line on recovery.
 // A validator reports its Accountable Node unreachable once after three missed tip polls, and reachable again once.
+// Before a machine of the Accountable Node becomes active the transport answers the cluster service's catch-up
+// request: every machine is asked at the same time, a machine that does not answer is left out, a request made
+// while a round runs gets a round of its own, and the request fails when the consumer is not started, when the
+// machine cannot reach the highest height another machine reported, or when a machine holds a different block at
+// a height this machine has. A gap the engine announces starts a round at once.
 
 import { describe, it, expect, beforeAll, afterAll, mock } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment, initTestConfig } from '../../../../setup/testEnv';
@@ -13,8 +18,9 @@ import { createServer, type Server, type ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import * as Store from '../../../../../node/src/storage/index';
-import { initRegistry } from '../../../../../node/src/common/services/registry';
-import { initCluster, joinCluster } from '../../../../../node/src/common/services/cluster';
+import { initRegistry, getCurrentNodeIdentity, getPeers } from '../../../../../node/src/common/services/registry';
+import { initCluster, joinCluster, makeActive, makeStandby, getNodeStatus, NodeStatus } from '../../../../../node/src/common/services/cluster';
+import nodeEvents, { NODE_EVENTS } from '../../../../../node/src/common/services/nodeevents';
 import { logger } from '../../../../../node/src/common/util/logger';
 import { getPeerMesh } from '../../../../../node/src/api/rest/service/PeerMesh';
 import * as Synchronizer from '../../../../../node/src/consensus/integration/Synchronizer';
@@ -344,5 +350,226 @@ describe('HttpBlockTransport - a validator reports its Accountable Node unreacha
         await sleep(50);
         expect(transportLines(infoMock).length).toBe(1);
         expect(transportLines(errorMock).length).toBe(1);
+    });
+});
+
+describe('HttpBlockTransport - the catch-up before a machine of the Accountable Node becomes active', () => {
+    const SUITE = 'transport-catchup';
+    const LATEST_PATH = '/p2p/latest';
+    const BLOCKS_PATH = '/p2p/blocks';
+    const HASH_A = 'aa'.repeat(32);
+    const HASH_B = 'bb'.repeat(32);
+    let nodeId = '';
+    let privateKey = '';
+    let warnMock: ReturnType<typeof mock.method>;
+    let errorMock: ReturnType<typeof mock.method>;
+
+    // The two other machines of the cluster, as stubs. Each: whether it answers the tip question, the height and
+    // hash it reports, how it answers the block request ('refuse': HTTP 500, 'empty': a signed answer without
+    // blocks), how long it holds its tip answer, and how many tip questions it got
+    interface Machine { server: Server; url: string; up: boolean; height: number; hash: string; blocks: 'refuse' | 'empty'; holdMs: number; tipQuestions: number; }
+    const machines: Machine[] = [];
+    // While set, machine 0 answers its tip question only once machine 1 has received its own: that can only happen
+    // when both questions are sent before either is answered. gateHeld records that machine 1's question was there.
+    let gate = false;
+    let gateHeld: boolean | null = null;
+
+    /** A signed reply the way a machine of the cluster sends it: under the node's own id, with the node's own key */
+    function signedReply(path: string, payload: unknown): { body: string; headers: Record<string, string> } {
+        const body = encodeDeterministicJSON(payload, { asString: true });
+        const bodyHashHex = bytesToHex(sha256(utf8ToBytes(body)));
+        const timestamp = Date.now().toString();
+        const nonce = randomBytes(16).toString('base64');
+        const signingHex = Buffer.from(`POST\n${path}\n${bodyHashHex}\n${nodeId}\n${timestamp}\n${nonce}`, 'utf8').toString('hex');
+        const signature = Buffer.from(sign(signingHex, privateKey), 'hex').toString('base64');
+        return { body, headers: { 'content-type': 'application/json', 'X-SB-NodeId': nodeId, 'X-SB-Timestamp': timestamp, 'X-SB-Nonce': nonce, 'X-SB-Signature': signature } };
+    }
+
+    async function startMachine(index: number): Promise<Machine> {
+        const machine: Machine = { server: null as unknown as Server, url: '', up: false, height: 0, hash: GENESIS_PARENT_HASH, blocks: 'refuse', holdMs: 0, tipQuestions: 0 };
+        machine.server = createServer((req, res) => {
+            req.on('data', () => undefined);
+            req.on('end', async () => {
+                const path = String(req.url ?? '');
+                const send = (reply: { body: string; headers: Record<string, string> }): void => {
+                    res.writeHead(200, reply.headers);
+                    res.end(reply.body);
+                };
+                if (path === LATEST_PATH && machine.up) {
+                    machine.tipQuestions += 1;
+                    if (gate && index === 0) {
+                        const before = machines[1].tipQuestions;
+                        const deadline = Date.now() + 2000;
+                        while (machines[1].tipQuestions === before && Date.now() < deadline) {
+                            await sleep(5);
+                        }
+                        gateHeld = machines[1].tipQuestions > before;
+                    }
+                    if (machine.holdMs > 0) {
+                        await sleep(machine.holdMs);
+                    }
+                    send(signedReply(LATEST_PATH, { height: machine.height, hash: machine.hash }));
+                    return;
+                }
+                if (path === BLOCKS_PATH && machine.up && machine.blocks === 'empty') {
+                    send(signedReply(BLOCKS_PATH, { blocks: [] }));
+                    return;
+                }
+                res.statusCode = 500;
+                res.end(JSON.stringify({ reason: 'machine stub refuses' }));
+            });
+        });
+        await new Promise<void>((resolve) => machine.server.listen(0, '127.0.0.1', resolve));
+        const address = machine.server.address();
+        machine.url = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`;
+        return machine;
+    }
+
+    function setMachines(values: Array<Partial<Pick<Machine, 'up' | 'height' | 'hash' | 'blocks' | 'holdMs'>>>): void {
+        values.forEach((value, i) => Object.assign(machines[i], { up: false, height: 0, hash: GENESIS_PARENT_HASH, blocks: 'refuse', holdMs: 0 }, value));
+    }
+
+    async function refusal(): Promise<{ code: string; message: string }> {
+        try {
+            await makeActive();
+        } catch (error) {
+            return { code: (error as { code?: string }).code ?? '', message: error instanceof Error ? error.message : String(error) };
+        }
+        return { code: '', message: '' };
+    }
+
+    beforeAll(async () => {
+        setupTests(SUITE);
+        await initRegistry();
+        const identity = await getCurrentNodeIdentity();
+        nodeId = identity.nodeId;
+        privateKey = identity.privateKey as string;
+
+        machines.push(await startMachine(0), await startMachine(1));
+
+        // A machine with a cluster section: this machine and the two stubs. The cluster's machines authenticate
+        // under the node's own id, so the node is in its own peers list with the creator role
+        const selfUrl = 'http://127.0.0.1:19940';
+        initTestConfig(SUITE, {
+            peers: [{ nodeId, name: 'this Accountable Node', roles: ['creator'], baseUrl: selfUrl, publicKey: identity.publicKey }],
+            cluster: [{ url: selfUrl, self: true }, { url: machines[0].url }, { url: machines[1].url }]
+        });
+        await initCluster();
+        await initRegistry();
+        Store.configureStorage(await Store.makeStorage('memory', { type: 'memory' }));
+        getPeerMesh().initPeers(await getPeers(), nodeId);
+        await initBlockTransport();
+
+        warnMock = mock.method(logger, 'warn', () => undefined);
+        errorMock = mock.method(logger, 'error', () => undefined);
+    });
+
+    afterAll(async () => {
+        await stopBlockConsumer();
+        warnMock.mock.restore();
+        errorMock.mock.restore();
+        for (const machine of machines) {
+            machine.server.closeAllConnections();
+            await new Promise<void>((resolve) => machine.server.close(() => resolve()));
+        }
+        await Store.closeStorage();
+        cleanupTestEnvironment(SUITE);
+    });
+
+    it('is refused while the block consumer is not started, and the machine stays standby', async () => {
+        const refused = await refusal();
+        expect(refused.code).toBe('ERR_SYNC_FAILED');
+        expect(refused.message).toContain('the block consumer of this node is not started');
+        expect(getNodeStatus()).toBe(NodeStatus.STANDBY);
+    });
+
+    it('machines that do not answer are left out: the machine becomes active at its own height', async () => {
+        await startBlockConsumer(0);
+        setMachines([{ up: false }, { up: false }]);
+        expect(await makeActive()).toBe(NodeStatus.ACTIVE);
+        expect(getNodeStatus()).toBe(NodeStatus.ACTIVE);
+        await makeStandby();
+    });
+
+    it('asks every machine at the same time: both tip questions are sent before either is answered', async () => {
+        setMachines([{ up: true }, { up: true }]);
+        gate = true;
+        gateHeld = null;
+        expect(await makeActive()).toBe(NodeStatus.ACTIVE);
+        gate = false;
+        expect(gateHeld).toBe(true);
+        await makeStandby();
+    });
+
+    it('is refused when a machine reports a higher height and refuses the blocks', async () => {
+        setMachines([{ up: true, height: 5, blocks: 'refuse' }, { up: true }]);
+        const refused = await refusal();
+        expect(refused.code).toBe('ERR_SYNC_FAILED');
+        expect(refused.message).toContain('stays standby: Peer range request failed');
+        expect(getNodeStatus()).toBe(NodeStatus.STANDBY);
+    });
+
+    it('is refused when the blocks up to the reported height do not arrive, naming both heights and the machine', async () => {
+        setMachines([{ up: true }, { up: true, height: 5, blocks: 'empty' }]);
+        const refused = await refusal();
+        expect(refused.code).toBe('ERR_SYNC_FAILED');
+        expect(refused.message).toContain(`stays standby: at height 0, below height 5 reported by ${machines[1].url}`);
+        expect(getNodeStatus()).toBe(NodeStatus.STANDBY);
+    });
+
+    it('a gap announced by the engine starts a round at once, without waiting for the timer', async () => {
+        setMachines([{ up: true }, { up: true }]);
+        const before = machines[0].tipQuestions;
+        nodeEvents.emit(NODE_EVENTS.BLOCK_GAP);
+        await waitFor(() => machines[0].tipQuestions > before, 2000);
+        expect(machines[0].tipQuestions).toBeGreaterThan(before);
+    });
+
+    it('a request made while a round runs is answered after a round of its own', async () => {
+        setMachines([{ up: true, holdMs: 150 }, { up: true }]);
+        const before = machines[0].tipQuestions;
+        const [first, second] = await Promise.all([makeActive(), makeActive()]);
+        expect(first).toBe(NodeStatus.ACTIVE);
+        expect(second).toBe(NodeStatus.ACTIVE);
+        // each of the two requests ran its own round; a poll of the timer may have added one more
+        expect(machines[0].tipQuestions - before).toBeGreaterThanOrEqual(2);
+        await makeStandby();
+    });
+
+    it('is refused when a machine holds a different block at a height this machine has, naming the machine and the height', async () => {
+        // This machine holds one block
+        await Store.put(NSkey.metaBlockCount(), Buffer.from('1'));
+        await Store.put(NSkey.blockCountIndex(1), Buffer.from(HASH_A));
+        await Store.put(NSkey.blockIndex(HASH_A), Buffer.from(JSON.stringify({ hash: HASH_A, blockCount: 1 })));
+
+        setMachines([{ up: true }, { up: true, height: 1, hash: HASH_B }]);
+        const refused = await refusal();
+        expect(refused.code).toBe('ERR_SYNC_FAILED');
+        expect(refused.message).toContain(`the block of this machine at height 1 is not the block ${machines[1].url} holds at that height`);
+        expect(getNodeStatus()).toBe(NodeStatus.STANDBY);
+    });
+
+    it('a machine that holds the same block at this machine\'s height answers and the machine becomes active', async () => {
+        setMachines([{ up: true, height: 1, hash: HASH_A }, { up: true }]);
+        expect(await makeActive()).toBe(NodeStatus.ACTIVE);
+        expect(getNodeStatus()).toBe(NodeStatus.ACTIVE);
+        await makeStandby();
+    });
+
+    // Last in the suite: the pause it starts lasts longer than the suite
+    it('after a round that failed no round is started during the pause, neither by a gap nor by the timer', async () => {
+        // A machine reports blocks this machine lacks and refuses the block request: the round fails
+        setMachines([{ up: true, height: 5, blocks: 'refuse' }, { up: true }]);
+        const before = machines[0].tipQuestions;
+        nodeEvents.emit(NODE_EVENTS.BLOCK_GAP);
+        await waitFor(() => errorMock.mock.calls.some(call => String(call.arguments[0]).includes('Catch-up sync failed, next round in 30 s')), 2000);
+        const afterFailure = machines[0].tipQuestions;
+        expect(afterFailure).toBeGreaterThan(before);
+
+        // A gap announced during the pause starts nothing
+        nodeEvents.emit(NODE_EVENTS.BLOCK_GAP);
+        nodeEvents.emit(NODE_EVENTS.BLOCK_GAP);
+        await sleep(300);
+        expect(machines[0].tipQuestions).toBe(afterFailure);
     });
 });

@@ -6,6 +6,7 @@ import { main } from './node/src/app/appstart';
 import { logger } from './node/src/common/util/logger';
 import { shutdownVerifyPool } from './node/src/common/services/verifypool';
 import { stopCommandChannel } from './node/src/api/command';
+import { leaveCluster } from './node/src/common/services/cluster';
 
 async function start() {
     // Start the node
@@ -18,6 +19,8 @@ async function start() {
             logger.info(`[main start] received ${sig}, shutting down...`);
             // Closes the operator command socket, which removes its file on Linux
             await stopCommandChannel();
+            // Gives the etcd lease up, so another machine of the Accountable Node takes over at once
+            await leaveCluster();
             await shutdownVerifyPool();
             logger.info("[main start] shutdown complete");
             await logger.dispose();

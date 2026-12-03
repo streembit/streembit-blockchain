@@ -21,7 +21,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import eventBus, { EVENTS } from 'streembit-bc-events';
 import { generateKeyPair, createUserAddress, buildTransferTx, computeTxId } from 'streembit-bc-sdk';
 import { AssetId, NSkey, TxType } from 'streembit-bc-types';
-import type { SetAttestation, Transaction, LatestResponse } from 'streembit-bc-types';
+import type { SetAttestation, Transaction } from 'streembit-bc-types';
+import type { LatestReply } from '../../../../../node/src/api/rest/messages/p2p';
 
 const SENDER = createUserAddress(generateKeyPair().publicKey);
 const RECEIVER = createUserAddress(generateKeyPair().publicKey);
@@ -39,7 +40,7 @@ function idsOf(txs: Transaction[]): string[] {
 }
 
 /** A provider whose probe is scripted: alive answers a tip, dead answers null */
-function provider(id: string, alive: () => boolean, tip: () => LatestResponse = () => ({ height: 1, hash: 'ff'.repeat(32) })): NetworkValidatorProvider {
+function provider(id: string, alive: () => boolean, tip: () => LatestReply = () => ({ height: 1, hash: 'ff'.repeat(32) })): NetworkValidatorProvider {
     const p = new NetworkValidatorProvider({ id, publicKeys: [KEY] }, `http://127.0.0.1:1${id.slice(-1)}`);
     // The probe is a signed HTTP request; the test replaces it with the scripted answer
     p.probe = async () => (alive() ? tip() : null);
@@ -125,7 +126,7 @@ describe('ValidatorManager - probing sets availability', () => {
     });
 
     it('lists no unavailable validator at start, every validator available with its timing', () => {
-        expect(manager.availability()).toMatchObject({ total: 2, unavailable: [], disagreed: [], halted: [], sets: EMPTY_SETS });
+        expect(manager.availability()).toMatchObject({ total: 2, unavailable: [], disagreed: [], notApplied: [], sets: EMPTY_SETS });
         const states = manager.availability().states;
         expect(states.map(s => s.validatorId)).toEqual(['v1', 'v2']);
         expect(states.every(s => s.state === 'available' && s.since > 0)).toBe(true);
@@ -135,7 +136,7 @@ describe('ValidatorManager - probing sets availability', () => {
         alive2 = false;
         await manager.probeValidators();
         expect(p2.isActive).toBe(false);
-        expect(manager.availability()).toMatchObject({ total: 2, unavailable: ['v2'], disagreed: [], halted: [], sets: EMPTY_SETS });
+        expect(manager.availability()).toMatchObject({ total: 2, unavailable: ['v2'], disagreed: [], notApplied: [], sets: EMPTY_SETS });
         expect(manager.availability().states.find(s => s.validatorId === 'v2')?.state).toBe('unavailable');
     });
 
@@ -143,7 +144,7 @@ describe('ValidatorManager - probing sets availability', () => {
         alive2 = true;
         await manager.probeValidators();
         expect(p2.isActive).toBe(true);
-        expect(manager.availability()).toMatchObject({ total: 2, unavailable: [], disagreed: [], halted: [], sets: EMPTY_SETS });
+        expect(manager.availability()).toMatchObject({ total: 2, unavailable: [], disagreed: [], notApplied: [], sets: EMPTY_SETS });
         const v2 = manager.availability().states.find(s => s.validatorId === 'v2')!;
         expect(v2.state).toBe('available');
         expect(v2.height).toBe(1);
@@ -154,7 +155,7 @@ describe('ValidatorManager - probing sets availability', () => {
         alive1 = false;
         alive2 = false;
         await manager.probeValidators();
-        expect(manager.availability()).toMatchObject({ total: 2, unavailable: ['v1', 'v2'], disagreed: [], halted: [], sets: EMPTY_SETS });
+        expect(manager.availability()).toMatchObject({ total: 2, unavailable: ['v1', 'v2'], disagreed: [], notApplied: [], sets: EMPTY_SETS });
     });
 
     it('drops a probe\'s answer when something newer was observed while it ran', async () => {
@@ -319,7 +320,7 @@ describe('ValidatorManager - selection and fallback over the sorted candidates',
 describe('ValidatorManager - an excluded validator returns once a probe shows it on the creator chain', () => {
     // The creator's own blocks at heights 10 to 12; its tip moves on, the comparison is by height
     const CREATOR_BLOCKS: Record<number, string> = { 10: 'aa'.repeat(32), 11: 'ee'.repeat(32), 12: 'ff'.repeat(32) };
-    let validatorTip: LatestResponse = { height: 10, hash: 'dd'.repeat(32) };
+    let validatorTip: LatestReply = { height: 10, hash: 'dd'.repeat(32) };
     const p = provider('v1', () => true, () => validatorTip);
     const manager = new ValidatorManager([p]);
 
@@ -359,23 +360,31 @@ describe('ValidatorManager - an excluded validator returns once a probe shows it
         expect(p.isActive).toBe(true);
     });
 
-    it('a validator reporting a halt is excluded from that height and listed with the block and the reason; readmitted only once it reports no halt and the creator\'s block above', async () => {
-        const halted = { height: 12, reason: 'block 12: state hash mismatch: this node aa, the creator bb' };
-        validatorTip = { height: 11, hash: CREATOR_BLOCKS[11], halted };
+    it('a validator reporting a block it cannot apply is excluded below that block and listed with the block, its hash and the reason; a reply without the failure does not clear it; it returns only with the creator\'s block at the failed height and no failure', async () => {
+        const failure = { height: 12, hash: CREATOR_BLOCKS[12], reason: 'block 12: state hash mismatch: this node aa, the creator bb' };
+        validatorTip = { height: 11, hash: CREATOR_BLOCKS[11], notApplied: failure };
         await manager.probeValidators();
         expect(manager.availability().disagreed).toEqual(['v1']);
-        expect(manager.availability().halted).toEqual([{ validatorId: 'v1', ...halted }]);
+        expect(manager.availability().notApplied).toEqual([{ validatorId: 'v1', ...failure }]);
+        expect(manager.availability().states[0].state).toBe('unable-to-apply-block');
 
-        // Still halted: even the creator's block above the halt does not readmit it
-        validatorTip = { height: 12, hash: CREATOR_BLOCKS[12], halted };
+        // Restarted below the failed block and reporting nothing: the failure is not cleared and it stays out
+        validatorTip = { height: 11, hash: CREATOR_BLOCKS[11] };
+        await manager.probeValidators();
+        expect(manager.availability().disagreed).toEqual(['v1']);
+        expect(manager.availability().notApplied).toEqual([{ validatorId: 'v1', ...failure }]);
+
+        // The creator's block at the failed height, but the reply still carries the failure: it stays out
+        validatorTip = { height: 12, hash: CREATOR_BLOCKS[12], notApplied: failure };
         await manager.probeValidators();
         expect(manager.availability().disagreed).toEqual(['v1']);
 
-        // Rebuilt by the operator: no halt and the creator's block above the halt height
+        // The block is applied: no failure in the reply and the creator's block at the failed height
         validatorTip = { height: 12, hash: CREATOR_BLOCKS[12] };
         await manager.probeValidators();
-        expect(manager.availability().halted).toEqual([]);
+        expect(manager.availability().notApplied).toEqual([]);
         expect(manager.availability().disagreed).toEqual([]);
+        expect(manager.availability().states[0].state).toBe('available');
     });
 });
 
@@ -511,7 +520,7 @@ describe('ValidatorManager - availability from the set traffic, and the log line
         const set = [tx(13)];
         await expect(manager.attestSet(13, PARENT, set, idsOf(set), 'creator')).rejects.toThrow('no validator available after 3 attempt(s)');
         expect(providers.every(p => !p.isActive)).toBe(true);
-        expect(linesOf(error).filter(l => l.includes('No validator available'))).toEqual(['[Validator Manager] No validator available: 3 configured, 3 unavailable, 0 excluded of which 0 halted; no block is produced and every set is refused with "retry" until one returns']);
+        expect(linesOf(error).filter(l => l.includes('No validator available'))).toEqual(['[Validator Manager] No validator available: 3 configured, 3 unavailable, 0 excluded of which 0 unable to apply a block; no block is produced and every set is refused with "retry" until one returns']);
 
         // A set while none is available: refused with the marker the engine logs at debug, no further line
         resetLines();
