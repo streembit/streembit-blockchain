@@ -49,7 +49,7 @@ export abstract class Engine extends EventEmitter {
     */
     public abstract create(): Promise<void>;
 
-    /** Apply what a peer sent; the envelope passed the transport's checks (hash, duplicate, conflict, gap) */
+    /** Apply what a peer sent; the envelope passed the engine service's checks (hash, duplicate, conflict, gap) */
     public abstract ApplyInboundBlock(envelope: InboundBlockEnvelope): Promise<void>;
 
     /** The halt of this node, null while it applies blocks; only a receiving engine halts */

@@ -20,9 +20,8 @@ import { logger } from "../../common/util/logger";
 import { getCurrentNodeIdentity } from "../../common/services/registry";
 import { getTipHash } from '../../storage';
 import { Sets, SetDeadlineMs } from '../../common/services/config';
-import { getPeerMesh } from '../../api/rest/service/PeerMesh';
 import { verifySignatures } from '../../common/services/verifypool';
-import { engineHalt } from '../engine/EngineService';
+import { engineHalt, exclusive } from '../engine/EngineService';
 import eventBus, { EVENTS, RequestPayloads, ReplyPayloads, REQUESTS, REQUEST_ERROR_REASON } from 'streembit-bc-events';
 
 
@@ -123,7 +122,7 @@ async function waitForParent(parentHash: string, maxWaitMs: number): Promise<str
  * The validator waits at most half the set timeout for the parent block, so a "parent missing" reply reaches
  * the creator before the creator's own timeout. The set's deadline is counted from its receipt here, with the
  * same formula the creator uses (SetDeadlineMs): a set that cannot be answered within it is dropped, since
- * the creator has moved on. The check runs exclusively with block application (the peer mesh's apply chain),
+ * the creator has moved on. The check runs exclusively with block application (the engine service's apply chain),
  * so the tip cannot move under a pass.
  */
 export async function handleSetRequest(request: SetRequestPayload): Promise<SetReplyPayload> {
@@ -158,7 +157,7 @@ export async function handleSetRequest(request: SetRequestPayload): Promise<SetR
             return { success: false, reason: REQUEST_ERROR_REASON.SYSTEM, error: `parent missing: have ${tip} need ${request.parentHash}` };
         }
 
-        const { attestation, reasons } = await getPeerMesh().exclusive(async () => {
+        const { attestation, reasons } = await exclusive(async () => {
             const current = await getTipHash();
             if (current !== request.parentHash) {
                 throw new Error(`parent missing: have ${current} need ${request.parentHash}`);

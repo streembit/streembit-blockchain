@@ -8,9 +8,9 @@
  * - Catch-up: on start and periodically, query the Accountable Node peers' /p2p/latest and fetch
  *   missing ranges via /p2p/blocks from the one with the highest tip until the local chain matches it
  *
- * Both the live push path and the catch-up path apply blocks through
- * PeerMesh.processInboundPublish, which serializes application, verifies the
- * block hash, handles duplicates idempotently and writes published markers.
+ * Both the live push path and the catch-up path hand each block over through PeerMesh.deliverInboundBlock,
+ * which emits the node event BLOCK_RECEIVED. The transport does nothing with a block itself: the engine service
+ * decides whether it is the next block of this node's chain and writes it.
  *
  * The transport also answers the cluster service's catch-up request: before a machine of the Accountable Node
  * becomes active it must be at the highest height the other machines of its cluster report.
@@ -20,7 +20,8 @@ import type { Block, BlockTransport } from 'streembit-bc-types';
 import { logger } from '../../common/util/logger';
 import { getCurrentNodeIdentity } from '../../common/services/registry';
 import { getPeerMesh, CLUSTER_ROLE } from '../../api/rest/service/PeerMesh';
-import { getNodeStatus, NodeStatus, onCatchUpRequest, type CatchUpDone } from '../../common/services/cluster';
+import { getNodeStatus, NodeStatus } from '../../common/services/cluster';
+import nodeEvents, { NODE_EVENTS, type CatchUpDone } from '../../common/services/nodeevents';
 import { engineHalt } from '../../consensus/engine/EngineService';
 import { getBlocksCount, getBlockIndexByCount } from '../../storage';
 
@@ -61,7 +62,7 @@ export class HttpBlockTransport implements BlockTransport {
     // The catch-up rounds run one after the other through this chain; pending counts the rounds waiting or running
     private chain: Promise<void> = Promise.resolve();
     private pending = 0;
-    // The catch-up request is subscribed to once, however often initialize runs
+    // The node events are subscribed to once, however often initialize runs
     private subscribed = false;
     private pollTimer: NodeJS.Timeout | null = null;
     // Consecutive polls on which no Accountable Node peer answered, when the first of them was, the last answer, and since when the outage is reported
@@ -71,21 +72,21 @@ export class HttpBlockTransport implements BlockTransport {
     private creatorUnreachableSince: number | null = null;
 
     /**
-     * Resolve node identity and register the gap handler so an inbound block
-     * that reveals a local gap triggers an immediate catch-up sync.
+     * Resolve node identity and listen for the node events the transport reacts to: a gap that a received
+     * block revealed, and the catch-up request of the cluster service.
      */
     async initialize(): Promise<void> {
         const identity = await getCurrentNodeIdentity();
         this.nodeId = identity.nodeId;
 
-        getPeerMesh().setGapHandler(() => {
-            void this.syncOnce();
-        });
-
-        // The cluster service asks for a catch-up before this machine becomes active
         if (!this.subscribed) {
             this.subscribed = true;
-            onCatchUpRequest((done) => {
+            // A received block showed that blocks are missing: catch up at once
+            nodeEvents.on(NODE_EVENTS.BLOCK_GAP, () => {
+                void this.syncOnce();
+            });
+            // The cluster service asks for a catch-up before this machine becomes active
+            nodeEvents.on(NODE_EVENTS.CATCHUP_REQUEST, (done) => {
                 void this.catchUp(done);
             });
         }
@@ -282,7 +283,7 @@ export class HttpBlockTransport implements BlockTransport {
             }
 
             for (const envelope of range.blocks) {
-                await mesh.processInboundPublish(envelope);
+                await mesh.deliverInboundBlock(envelope);
             }
 
             const newCount = await getBlocksCount();

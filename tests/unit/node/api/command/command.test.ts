@@ -17,7 +17,8 @@ import '../../../../../node/src/core/transaction/Transaction';
 import * as Store from '../../../../../node/src/storage/index';
 import { initRegistry } from '../../../../../node/src/common/services/registry';
 import { readCommandSocket } from '../../../../../node/src/common/services/config';
-import { initCluster, onNodeStatusChange, onCatchUpRequest, getNodeStatus, NodeStatus } from '../../../../../node/src/common/services/cluster';
+import { initCluster, getNodeStatus, NodeStatus } from '../../../../../node/src/common/services/cluster';
+import nodeEvents, { NODE_EVENTS } from '../../../../../node/src/common/services/nodeevents';
 import { startCommandChannel, stopCommandChannel, sendCommand, createCommandChannel } from '../../../../../node/src/api/command';
 import { windowsPipeAddress } from '../../../../../node/src/api/command/WindowsCommandChannel';
 import { unixSocketAddress } from '../../../../../node/src/api/command/UnixCommandChannel';
@@ -25,11 +26,11 @@ import { GENESIS_PARENT_HASH } from 'streembit-bc-types';
 
 // One listener for the whole file: the cluster service keeps every registered listener
 const announced: NodeStatus[] = [];
-onNodeStatusChange(status => { announced.push(status); });
+nodeEvents.on(NODE_EVENTS.STATUS_CHANGED, status => { announced.push(status); });
 
 // The stand-in for the block transport, which answers the catch-up request before a machine becomes active
 let catchUpFailure: string | null = null;
-onCatchUpRequest((done) => {
+nodeEvents.on(NODE_EVENTS.CATCHUP_REQUEST, (done) => {
     if (catchUpFailure) {
         done(new Error(catchUpFailure));
     } else {

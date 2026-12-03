@@ -8,7 +8,7 @@
 // request: every machine is asked at the same time, a machine that does not answer is left out, a request made
 // while a round runs gets a round of its own, and the request fails when the consumer is not started, when the
 // machine cannot reach the highest height another machine reported, or when a machine holds a different block at
-// a height this machine has.
+// a height this machine has. A gap the engine service announces starts a round at once.
 
 import { describe, it, expect, beforeAll, afterAll, mock } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment, initTestConfig } from '../../../../setup/testEnv';
@@ -20,6 +20,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import * as Store from '../../../../../node/src/storage/index';
 import { initRegistry, getCurrentNodeIdentity, getPeers } from '../../../../../node/src/common/services/registry';
 import { initCluster, joinCluster, makeActive, makeStandby, getNodeStatus, NodeStatus } from '../../../../../node/src/common/services/cluster';
+import nodeEvents, { NODE_EVENTS } from '../../../../../node/src/common/services/nodeevents';
 import { logger } from '../../../../../node/src/common/util/logger';
 import { getPeerMesh } from '../../../../../node/src/api/rest/service/PeerMesh';
 import * as Synchronizer from '../../../../../node/src/consensus/integration/Synchronizer';
@@ -514,6 +515,14 @@ describe('HttpBlockTransport - the catch-up before a machine of the Accountable 
         expect(refused.code).toBe('ERR_SYNC_FAILED');
         expect(refused.message).toContain(`stays standby: at height 0, below height 5 reported by ${machines[1].url}`);
         expect(getNodeStatus()).toBe(NodeStatus.STANDBY);
+    });
+
+    it('a gap announced by the engine service starts a round at once, without waiting for the timer', async () => {
+        setMachines([{ up: true }, { up: true }]);
+        const before = machines[0].tipQuestions;
+        nodeEvents.emit(NODE_EVENTS.BLOCK_GAP);
+        await waitFor(() => machines[0].tipQuestions > before, 2000);
+        expect(machines[0].tipQuestions).toBeGreaterThan(before);
     });
 
     it('a request made while a round runs is answered after a round of its own', async () => {

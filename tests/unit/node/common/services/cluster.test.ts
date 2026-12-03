@@ -11,18 +11,19 @@
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, initTestConfig, cleanupTestEnvironment } from '../../../../setup/testEnv';
 import { GetNodeIdentity } from '../../../../../node/src/common/services/config';
-import { initCluster, joinCluster, makeActive, makeStandby, onNodeStatusChange, onCatchUpRequest, getNodeStatus, requireActive, NodeStatus, NotActiveError } from '../../../../../node/src/common/services/cluster';
+import { initCluster, joinCluster, makeActive, makeStandby, getNodeStatus, requireActive, NodeStatus, NotActiveError } from '../../../../../node/src/common/services/cluster';
+import nodeEvents, { NODE_EVENTS } from '../../../../../node/src/common/services/nodeevents';
 
 // One listener for the whole file: the service keeps every registered listener
 const announced: NodeStatus[] = [];
-onNodeStatusChange(status => { announced.push(status); });
+nodeEvents.on(NODE_EVENTS.STATUS_CHANGED, status => { announced.push(status); });
 
 // The stand-in for the block transport: subscribed by the test that needs it first, then answering every request
 // with the current answer
 let catchUpRequests = 0;
 let catchUpFailure: string | null = null;
 function subscribeCatchUp(): void {
-    onCatchUpRequest((done) => {
+    nodeEvents.on(NODE_EVENTS.CATCHUP_REQUEST, (done) => {
         catchUpRequests += 1;
         if (catchUpFailure) {
             done(new Error(catchUpFailure));
@@ -60,7 +61,7 @@ describe('Cluster service on a machine of the Accountable Node without a cluster
 
     it('joinCluster makes it active and announces that to every registered listener, once', async () => {
         const second: NodeStatus[] = [];
-        onNodeStatusChange(status => { second.push(status); });
+        nodeEvents.on(NODE_EVENTS.STATUS_CHANGED, status => { second.push(status); });
         await joinCluster();
         expect(getNodeStatus()).toBe(NodeStatus.ACTIVE);
         expect(announced).toEqual([NodeStatus.ACTIVE]);

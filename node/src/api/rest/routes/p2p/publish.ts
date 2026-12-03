@@ -19,7 +19,8 @@ export interface PublishReply {
 }
 
 /**
- * POST /p2p/stream/publish - inbound block from a creator.
+ * POST /p2p/stream/publish - inbound block from a creator. The route hands the block over through the peer mesh
+ * and answers from the outcome: ack once the block is written, nak with the reason and its code otherwise.
  * The payload is returned from the async handler (not reply.send) so Fastify performs exactly one
  * send and the response-signing hook signs the body that is actually transmitted.
  */
@@ -31,7 +32,7 @@ export async function handlePublish(
     const envelope = request.body;
 
     try {
-        const cursor = await mesh.processInboundPublish(envelope);
+        const cursor = await mesh.deliverInboundBlock(envelope);
         return { status: 'ack', cursor };
     } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
