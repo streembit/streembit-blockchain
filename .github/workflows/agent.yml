@@ -1,0 +1,27 @@
+# Starts the agent workflow when one of its trigger labels is added to an issue:
+#   plan      write a plan for the issue
+#   approved  build the posted plan
+#   auto      plan, and build in the same run when the gate passes
+#   revise    fix the open pull request from the owner's comment on the issue
+# The run itself happens in the agent-workflow repository; this file only starts it.
+
+name: Agent
+
+on:
+  issues:
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  agent:
+    if: contains(fromJSON('["plan", "approved", "auto", "revise"]'), github.event.label.name)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Start the run
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_WORKFLOW_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+          LABEL: ${{ github.event.label.name }}
+        run: gh workflow run dispatch.yml --repo streembit/agent-workflow --ref master -f "repository=$REPOSITORY" -f "issue=$ISSUE" -f "label=$LABEL"
