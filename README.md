@@ -242,3 +242,7 @@ Signing, hashing, addresses, the wallet file and transaction building live in `s
 
 - [Protocol specification](docs/specifications/streembit-sbrit-protocol-specification.md)
 - [Chain bootstrap](scripts/bootstrap/README.md)
+
+## Reporting a problem
+
+To report a problem, open an issue at https://github.com/streembit/streembit-blockchain/issues.
