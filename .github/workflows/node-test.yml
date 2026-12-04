@@ -1,11 +1,12 @@
 name: Node build and test
 
 # Builds and tests the node on Debian 13 with Node 26, the same as the node hosts, on each
-# push to main. It publishes nothing: no release, no tag, no artifact.
+# push to main and on each pull request. It publishes nothing: no release, no tag, no artifact.
 
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
