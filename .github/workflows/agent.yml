@@ -24,4 +24,4 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           ISSUE: ${{ github.event.issue.number }}
           LABEL: ${{ github.event.label.name }}
-        run: gh workflow run dispatch.yml --repo streembit/agent-workflow --ref master -f "repository=$REPOSITORY" -f "issue=$ISSUE" -f "label=$LABEL"
+        run: gh workflow run dispatch.yml --repo streembit/agent-workflow --ref v1 -f "repository=$REPOSITORY" -f "issue=$ISSUE" -f "label=$LABEL"
