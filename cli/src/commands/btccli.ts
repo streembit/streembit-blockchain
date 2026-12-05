@@ -2,30 +2,6 @@
 // No DI: each method can import node services (eventBus, mempool, chain) directly.
 
 import { BTCCompatibleCLI } from './btccli.interface';
-import { logger } from '../../../node/src/common/util/logger';
-import { AssetId } from 'streembit-bc-types';
-import { dec } from '../../../node/src/common/services/decimal';
-import { HDWallet } from '../../../wallet/Wallet';
-import { parseArgs } from '../utils/args';
-import { promptPassword } from '../utils/input';
-import { printLine, printError, toErrorMessage } from '../utils/output';
-
-async function getAuthorizedWallet(): Promise<HDWallet> {
-    // Check if wallet singleton is already authenticated
-    if (HDWallet.isAuthenticated()) {
-        return HDWallet.getInstance();
-    }
-
-    // Prompt for password and initialize singleton
-    const password = await promptPassword('Enter wallet password: ');
-    await HDWallet.initialize(password);
-
-    return HDWallet.getInstance();
-}
-
-function resetWalletAuthorization(): void {
-    HDWallet.clearSession();
-}
 
 
 function notImpl<T extends unknown[]>(
@@ -205,74 +181,8 @@ class BTCCLIImpl implements BTCCompatibleCLI {
         return notImpl('unloadwallet', wallet_name, load_on_startup);
     }
 
-    async getbalance(
-        dummy?: string | string[],
-        minconf?: number,
-        include_watchonly?: boolean
-    ) {
-        const argvRaw: Array<string | number | boolean | undefined> = Array.isArray(dummy)
-            ? dummy
-            : [dummy, minconf, include_watchonly];
-
-        const tokens: string[] = [];
-        for (const item of argvRaw) {
-            if (item === undefined || item === null) continue;
-            const value = String(item);
-            if (!value) continue;
-            if (value.startsWith('--') && value.includes('=')) {
-                const [flag, flagValue] = value.split('=');
-                tokens.push(flag);
-                if (flagValue) tokens.push(flagValue);
-            } else {
-                tokens.push(value);
-            }
-        }
-
-        const { positional, options } = parseArgs(tokens);
-
-        if (positional.length > 0) {
-            printError('getbalance aggregates wallet balances. Use listunspent for per-address balances.');
-            return;
-        }
-
-        const requestedAsset = options.get('asset');
-        const normalizedAsset = (requestedAsset ? requestedAsset.toUpperCase() : AssetId.SBRIT) as string;
-
-        if (requestedAsset === 'true') {
-            printError('Asset flag requires a value, e.g. --asset SBRIT');
-            return;
-        }
-
-        if (!Object.values(AssetId).includes(normalizedAsset as AssetId)) {
-            printError(`Unsupported asset '${requestedAsset ?? normalizedAsset}'. Supported assets: ${Object.values(AssetId).join(', ')}`);
-            return;
-        }
-
-        const asset = normalizedAsset as AssetId;
-
-        try {
-            if (!await HDWallet.exists()) {
-                printError('No wallet found. Use wallet-create or wallet-restore first.');
-                return;
-            }
-
-            const wallet = await getAuthorizedWallet();
-            const { totals, addresses } = await wallet.aggregateBalances();
-
-            const total = totals.get(asset) ?? '0';
-            const normalizedTotal = dec(total).toString();
-
-            logger.debug('getbalance command completed', {
-                asset,
-                addressCount: addresses.length
-            });
-
-            printLine(normalizedTotal);
-        } catch (error) {
-            resetWalletAuthorization();
-            logger.error('getbalance command failed', { error });
-            printError(`getbalance failed: ${toErrorMessage(error)}`);
-        }
+    async getbalance(dummy?: string, minconf?: number, include_watchonly?: boolean) {
+        return notImpl('getbalance', dummy, minconf, include_watchonly);
     }
 
     async getbalances() { return notImpl('getbalances'); }
@@ -363,7 +273,3 @@ class BTCCLIImpl implements BTCCompatibleCLI {
 }
 
 export const btcCompatibleCLI = new BTCCLIImpl(); // singleton
-
-export function __resetBTCCLIAuthorizationForTests(): void {
-    resetWalletAuthorization();
-}

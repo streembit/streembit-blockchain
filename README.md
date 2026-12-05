@@ -127,7 +127,6 @@ The node reads one JSON file. Command line flags: `--config <file>`, `--data-dir
 | `lookup` | Optional, Accountable Node only: the lookup worker of the external payment contract (`workerUrl`, `pollMs`, `resyncEvery`). |
 | `logLevel` | Optional: `error`, `warn`, `info`, `debug` or `trace`. Overrides `LOGLEVEL`. |
 | `logMaxFileSize`, `logMaxFileCount` | Optional log rotation: file size with a `k`, `m` or `g` unit (default `50m`) and rotated files kept (default 20). |
-| `testScript` | Devnet test runner (`testrunner` console command) only. |
 
 `p2p`, `creators`, `validators`, `identity.deposit` and the other `consensus` fields appear in the devnet files but the node does not read them. The consensus engine comes from `CONSENSUS_MODE`. Deposits and the validator and Accountable Node registries are on chain.
 
@@ -192,9 +191,7 @@ Loaded from `.env` in the working directory at start.
 | `LOGLEVEL`, `LOG_DIR` | Log level and log directory (default `./logs`). |
 | `BETTERSTACK_INGEST_URL`, `BETTERSTACK_SOURCE_TOKEN` | Better Stack source; logs are shipped when both are set. |
 | `STREEMBIT_CONFIG`, `STREEMBIT_NETWORK`, `STREEMBIT_DATA_DIR`, `STREEMBIT_REST_HOST` | Defaults for `--config`, `--network`, `--data-dir` and `--rest-host`. |
-| `WALLET_PASSWORD` | HD wallet of the test runner. |
 | `CONFIG_PATH` | Config file for `npm run bootstrap` and `npm run bootstrap:validator`. |
-| `SCRIPTED_DEV_MODE` | `1` enables the devnet test runner. |
 
 ## APIs
 
@@ -231,7 +228,6 @@ npm run type-check    # tsc --noEmit
 | `node/smart-contracts/` | Governance, Accountable Node, validator and external payment contracts |
 | `node/config/` | Devnet configs |
 | `cli/src/` | Node console commands |
-| `wallet/` | HD wallet |
 | `scripts/bootstrap/` | Chain bootstrap (contract deployments and registrations) |
 | `contract_inputs/` | Governance rules, mint rules and the Accountable Node application template used by the bootstrap |
 | `tests/unit/` | Unit tests |

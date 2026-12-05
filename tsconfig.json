@@ -30,7 +30,6 @@
   },
   "include": [
     "index.ts",
-    "wallet/**/*",
     "scripts/**/*",
     "cli/**/*",
     "node/**/*"

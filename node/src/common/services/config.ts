@@ -79,10 +79,6 @@ export interface PeerConfig {
     publicKey: string;
 }
 
-export interface TestScriptConfig {
-    methodName: string;
-}
-
 export interface NodeIdentityConfig {
     nodeId: string;
     role: 'creator' | 'validator';
@@ -154,8 +150,6 @@ export interface NodeConfig {
     policyMode?: PolicyMode,
     policyFile?: string,
     peers: PeerConfig[],
-    // Optional test script configuration
-    testScript?: TestScriptConfig,
     // Optional lookup worker connection; creator only
     lookup?: LookupConfig,
     // Optional cluster of the Accountable Node's machines; creator only. Absent, the node is one machine, always active
@@ -885,15 +879,6 @@ export function EtcdLease(): { hosts: string[]; leaseSeconds: number } | null {
 /** The other machines of the Accountable Node's cluster (this machine's own entry left out); empty without a cluster section */
 export function ClusterMachines(): ClusterMachineConfig[] {
     return (getConfigInstance().cluster ?? []).filter(machine => machine.self !== true);
-}
-
-/**
- * Get the test script configuration (if available)
- * @returns The test script configuration or null if not defined
- */
-export function TestScriptConfig(): TestScriptConfig | null {
-    const config = getConfigInstance();
-    return config.testScript || null;
 }
 
 /**

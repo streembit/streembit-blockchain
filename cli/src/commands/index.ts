@@ -41,31 +41,11 @@ import { registerBTCCommands } from './register-btccli';
 import { displayGenesisCmd } from './genesis';
 import { generateKeys, validateKeys } from './crypto';
 import { geContractBalanceCommand, getAddressBalanceCommand, listTransactionsCommand } from './account';
-import {
-    walletCreateCmd,
-    walletRestoreCmd,
-    walletNewAddressCmd,
-    walletShowCmd,
-    walletBalanceCmd,
-    walletSendCmd,
-    walletDiscoverCmd,
-    walletExportCmd,
-    walletImportCmd,
-    walletChangePasswordCmd,
-    walletMnemonicCmd,
-    walletAddressesCmd,
-    walletLabelSetCmd,
-    walletLabelClearCmd
-} from './wallet';
-import {
-    contractCallSendCmd
-} from './contract-call';
 import { contractDeployCommand } from './contract-deploy';
 import { getContractCommand } from './getcontract';
 import { getNodeCommand, listActiveNodesCommand } from './accountable_nodes';
 import { getValidatorCommand, listValidatorsCommand } from './validator';
 import { getBlockCountCmd, getTipHashCmd, getChainInfoCmd } from './chain';
-import { testRunnerCmd, queueProducerCmd } from './testrunner';
 import { getGovernanceRulesCommand, getMintRulesCommand, getCurrentMintVersionCommand, govCommand } from './governance';
 
 // ---- Public entry point for full node CLI ----
@@ -82,24 +62,7 @@ export async function initCLI() {
     registerCommand(getAddressBalanceCommand);
     registerCommand(listTransactionsCommand);
 
-    // Register wallet commands
-    registerCommand(walletCreateCmd);
-    registerCommand(walletRestoreCmd);
-    registerCommand(walletNewAddressCmd);
-    registerCommand(walletShowCmd);
-    registerCommand(walletBalanceCmd);
-    registerCommand(walletAddressesCmd);
-    registerCommand(walletLabelSetCmd);
-    registerCommand(walletLabelClearCmd);
-    registerCommand(walletSendCmd);
-    registerCommand(walletDiscoverCmd);
-    registerCommand(walletExportCmd);
-    registerCommand(walletImportCmd);
-    registerCommand(walletChangePasswordCmd);
-    registerCommand(walletMnemonicCmd);
-
-    // Register contract call commands
-    registerCommand(contractCallSendCmd);
+    // Register contract commands
     registerCommand(contractDeployCommand);
     registerCommand(getContractCommand);
 
@@ -124,9 +87,6 @@ export async function initCLI() {
     registerCommand(getBlockCountCmd);
     registerCommand(getTipHashCmd);
     registerCommand(getChainInfoCmd);
-
-    registerCommand(testRunnerCmd);
-    registerCommand(queueProducerCmd);
 
     printBanner();
     await startRepl();
@@ -179,7 +139,6 @@ async function startRepl(prompt: string = 'streembit> '): Promise<void> {
 }
 
 // Simple shell-like arg splitter (supports quoted strings)
-// Exported for use in executor.ts
 export function splitArgs(s: string): string[] {
     const args: string[] = [];
     let cur = '';

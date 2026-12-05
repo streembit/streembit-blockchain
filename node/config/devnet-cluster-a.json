@@ -100,9 +100,6 @@
       "publicKey": "0386de13bff4d725455291a9f8d98997d0313f0622a8625d018aedeb70a899d147"
     }
   ],
-  "testScript": {
-    "methodName": "produce"
-  },
   "cluster": [
     {
       "url": "http://127.0.0.1:8080",
