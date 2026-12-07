@@ -10,15 +10,15 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import '../../../../node/src/core/transaction/Transaction';
 import { TransactionBatcher, TransactionSet } from '../../../../node/src/mempool/TransactionBatcher';
 import { initTransactionPool, destroyTransactionPool, type TransactionPool } from '../../../../node/src/mempool/TransactionPool';
-import { generateKeyPair, createUserAddress, buildTransferTx, computeTxId } from 'streembit-bc-sdk';
-import { AssetId } from 'streembit-bc-types';
+import { createKeyPair, createUserAddress, buildTransferTx, computeTxId } from 'streembit-bc-sdk';
+import { AssetId, SCHEME_SECP256K1 } from 'streembit-bc-types';
 import type { Transaction } from 'streembit-bc-types';
 
 // Timestamps inside the pool's admission window: "now" at load plus the sequence, distinct per transaction
 const TIMESTAMP = Date.now();
 const POOL_LIMIT = 10000;
-const SENDER = createUserAddress(generateKeyPair().publicKey);
-const RECEIVER = createUserAddress(generateKeyPair().publicKey);
+const SENDER = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+const RECEIVER = createUserAddress(createKeyPair(SCHEME_SECP256K1));
 
 function tx(sequence: number): Transaction {
     return buildTransferTx({ chainId: 1337, version: 1, from: SENDER, to: RECEIVER, amount: '1', asset: AssetId.SBRIT, sequence, timestamp: TIMESTAMP + sequence });

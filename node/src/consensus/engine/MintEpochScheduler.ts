@@ -12,7 +12,7 @@ import { NSkey, MintRuleset } from 'streembit-bc-types';
 import { logger } from '../../common/util/logger';
 import { get } from '../../storage';
 import { SendMintTx } from '../../core/transaction/Transaction';
-import { getCurrentNodeIdentity } from "../../common/services/registry"
+import { getCurrentNodeKey } from "../../common/services/registry"
 import { decodeDeterministic, decodeDeterministicJSON } from 'streembit-bc-sdk';
 import { getGenesisTimestamp, getLatestEndedSlot, getMintSlot, isIssuanceEnded } from '../../core/mint/util';
 
@@ -100,8 +100,6 @@ async function tick(): Promise<void> {
 
     try {
 
-        const nodeIdentity = await getCurrentNodeIdentity();
-
         // Reload policy (may have changed)
         const rulesVersion = await get(NSkey.governanceCurrentMintRules());
         const version: number = parseInt(rulesVersion ? decodeDeterministic(rulesVersion) : '0', 10);
@@ -135,11 +133,8 @@ async function tick(): Promise<void> {
             // Submit mint transaction for the latest ended slot; missed slots are not caught up
             logger.debug('[MintScheduler] Submitting mint transaction', { slot: latestEnded });
 
-            if (!nodeIdentity.privateKey || !nodeIdentity.publicKey) {
-                throw new Error('Node identity missing keys for mint transaction');
-            }
-
-            const response = await SendMintTx(nodeIdentity.publicKey, nodeIdentity.privateKey);
+            // getCurrentNodeKey refuses an identity without a secret
+            const response = await SendMintTx(await getCurrentNodeKey());
 
             if (response.includes('rejected')) {
                 logger.error('[MintScheduler] Mint transaction rejected', { response });

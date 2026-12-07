@@ -59,9 +59,9 @@ export class MintTxValidator extends TxValidator {
 
         // 6a. Signer validation
         // The signer must be a registered key of an ACTIVE Accountable Node
-        const signer = tx.signature[0].publickey;
+        const signer = tx.signature[0];
         if (!(await isActiveAccountableNodeKey(signer))) {
-            throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, `Mint transaction signer ${signer} is not a registered key of an ACTIVE Accountable Node`, { field: 'signature', signer });
+            throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, `Mint transaction signer ${signer.publickey.join(',')} is not a registered key of an ACTIVE Accountable Node`, { field: 'signature', signer: signer.publickey });
         }
 
         // 7. Validate policyVersion

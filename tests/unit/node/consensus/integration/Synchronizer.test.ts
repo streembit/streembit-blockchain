@@ -18,7 +18,7 @@ import { createServer, type Server, type ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import * as Store from '../../../../../node/src/storage/index';
-import { initRegistry, getCurrentNodeIdentity, getPeers } from '../../../../../node/src/common/services/registry';
+import { initRegistry, getCurrentNodeIdentity, getCurrentNodeKey, getPeers } from '../../../../../node/src/common/services/registry';
 import { initCluster, joinCluster, makeActive, makeStandby, getNodeStatus, NodeStatus } from '../../../../../node/src/common/services/cluster';
 import nodeEvents, { NODE_EVENTS } from '../../../../../node/src/common/services/nodeevents';
 import { logger } from '../../../../../node/src/common/util/logger';
@@ -27,9 +27,9 @@ import * as Synchronizer from '../../../../../node/src/consensus/integration/Syn
 import { initBlockTransport, startBlockConsumer, stopBlockConsumer, creatorContact } from '../../../../../node/src/net/http/HttpBlockTransport';
 import { computeBlockHash } from '../../../../../node/src/core/block/Block';
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
-import { encodeDeterministicJSON, generateKeyPair, sign, sha256, utf8ToBytes, bytesToHex } from 'streembit-bc-sdk';
-import { NSkey, GENESIS_PARENT_HASH } from 'streembit-bc-types';
-import type { Block } from 'streembit-bc-types';
+import { encodeDeterministicJSON, createKeyPair, encodePublicKey, sign, sha256, utf8ToBytes, bytesToHex } from 'streembit-bc-sdk';
+import { NSkey, GENESIS_PARENT_HASH, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import type { Block, SignerPublicKey, TxSignParam } from 'streembit-bc-types';
 
 const TIMESTAMP = 1760700000000;
 const SEND_QUEUE_MAX = 16;
@@ -37,7 +37,9 @@ const DOWN_REPORT_INTERVAL_MS = 60_000;
 const PUBLISH_PATH = '/p2p/stream/publish';
 const HEALTHY = 'validator0001';
 const STALLED = 'validator0002';
-const stalledKeys = generateKeyPair();
+const healthyKeys = createKeyPair(SCHEME_SECP256K1);
+const stalledKeys = createKeyPair(SCHEME_SECP256K1);
+const publicKeyOf = (pair: TxSignParam): SignerPublicKey => ({ keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme });
 
 // Polls until the condition holds, at most timeoutMs; the suite runs files in parallel, so timings vary
 async function waitFor(condition: () => boolean, timeoutMs: number = 5000): Promise<void> {
@@ -49,7 +51,7 @@ async function waitFor(condition: () => boolean, timeoutMs: number = 5000): Prom
 
 function blockOf(height: number): Block {
     return {
-        header: { chainId: ChainId(), version: Version(), txRoot: 'ef'.repeat(32), timestamp: TIMESTAMP + height, creatorApproval: { creatorId: 'test-node', creatorPubKey: '', signature: '' } } as Block['header'],
+        header: { chainId: ChainId(), version: Version(), txRoot: 'ef'.repeat(32), timestamp: TIMESTAMP + height, creatorApproval: { creatorId: 'test-node', keysource: 'key', publickey: [] as string[], scheme: SCHEME_SECP256K1, signature: [] as string[], signaturesource: 'signature' } } as Block['header'],
         transactions: []
     };
 }
@@ -68,23 +70,23 @@ interface StubPeer {
 }
 
 /** A signed ack the creator accepts, the way signResponsePayload builds it on a validator */
-function signedAck(nodeId: string, privateKey: string, cursor: unknown): { body: string; headers: Record<string, string> } {
+async function signedAck(nodeId: string, key: TxSignParam, cursor: unknown): Promise<{ body: string; headers: Record<string, string> }> {
     const body = encodeDeterministicJSON({ status: 'ack', cursor }, { asString: true });
     const bodyHashHex = bytesToHex(sha256(utf8ToBytes(body)));
     const timestamp = Date.now().toString();
     const nonce = randomBytes(16).toString('base64');
     const signingHex = Buffer.from(`POST\n${PUBLISH_PATH}\n${bodyHashHex}\n${nodeId}\n${timestamp}\n${nonce}`, 'utf8').toString('hex');
-    const signature = Buffer.from(sign(signingHex, privateKey), 'hex').toString('base64');
+    const signature = (await sign(signingHex, key)).signature.join(',');
     return { body, headers: { 'content-type': 'application/json', 'X-SB-NodeId': nodeId, 'X-SB-Timestamp': timestamp, 'X-SB-Nonce': nonce, 'X-SB-Signature': signature } };
 }
 
 // A stub peer refusing every request with 500; with holdFirst the first request stays open until released
-async function stubPeer(nodeId: string, privateKey: string, holdFirst: boolean): Promise<StubPeer> {
+async function stubPeer(nodeId: string, key: TxSignParam, holdFirst: boolean): Promise<StubPeer> {
     const peer: StubPeer = { server: null as unknown as Server, url: '', received: [], signatures: new Map(), held: null, ack: false };
     peer.server = createServer((req, res) => {
         let body = '';
         req.on('data', (chunk) => { body += chunk; });
-        req.on('end', () => {
+        req.on('end', async () => {
             const cursor = JSON.parse(body).cursor;
             peer.received.push(cursor.height);
             peer.signatures.set(cursor.height, String(req.headers['x-sb-signature']));
@@ -93,7 +95,7 @@ async function stubPeer(nodeId: string, privateKey: string, holdFirst: boolean):
                 return;
             }
             if (peer.ack) {
-                const ack = signedAck(nodeId, privateKey, cursor);
+                const ack = await signedAck(nodeId, key, cursor);
                 res.writeHead(200, ack.headers);
                 res.end(ack.body);
                 return;
@@ -134,17 +136,17 @@ describe('Synchronizer - per-peer send queues', () => {
         await initRegistry();
         // The stalled peer's key is registered so its signed ack verifies
         initTestConfig('synchronizer-send-queue', {
-            peers: [{ nodeId: STALLED, name: 'stalled validator', roles: ['validator'], baseUrl: 'http://127.0.0.1:1', publicKey: stalledKeys.publicKey }]
+            peers: [{ nodeId: STALLED, name: 'stalled validator', roles: ['validator'], baseUrl: 'http://127.0.0.1:1', publicKey: encodePublicKey(stalledKeys) }]
         });
         await initRegistry();
         Store.configureStorage(await Store.makeStorage('memory', { type: 'memory' }));
 
-        healthy = await stubPeer(HEALTHY, '', false);
-        stalled = await stubPeer(STALLED, stalledKeys.privateKey, true);
+        healthy = await stubPeer(HEALTHY, healthyKeys, false);
+        stalled = await stubPeer(STALLED, stalledKeys, true);
 
         getPeerMesh().initPeers([
-            { nodeId: HEALTHY, publicKey: '', baseUrl: healthy.url, roles: ['validator'] },
-            { nodeId: STALLED, publicKey: stalledKeys.publicKey, baseUrl: stalled.url, roles: ['validator'] }
+            { nodeId: HEALTHY, publicKey: publicKeyOf(healthyKeys), baseUrl: healthy.url, roles: ['validator'] },
+            { nodeId: STALLED, publicKey: publicKeyOf(stalledKeys), baseUrl: stalled.url, roles: ['validator'] }
         ], 'node001');
     });
 
@@ -248,7 +250,7 @@ describe('HttpBlockTransport - a validator reports its Accountable Node unreacha
     const CREATOR = 'creator0001';
     const LATEST_PATH = '/p2p/latest';
     const SYNC_POLL_INTERVAL_MS = 5_000;
-    const creatorKeys = generateKeyPair();
+    const creatorKeys = createKeyPair(SCHEME_SECP256K1);
     let server: Server;
     let url = '';
     // When false the stub refuses the tip query with 500; when true it answers a signed tip at height 0 (nothing to catch up)
@@ -261,19 +263,19 @@ describe('HttpBlockTransport - a validator reports its Accountable Node unreacha
     }
 
     /** A signed tip reply the validator accepts, the way signResponsePayload builds it on the creator */
-    function signedLatest(): { body: string; headers: Record<string, string> } {
+    async function signedLatest(): Promise<{ body: string; headers: Record<string, string> }> {
         const body = encodeDeterministicJSON({ height: 0, hash: GENESIS_PARENT_HASH }, { asString: true });
         const bodyHashHex = bytesToHex(sha256(utf8ToBytes(body)));
         const timestamp = Date.now().toString();
         const nonce = randomBytes(16).toString('base64');
         const signingHex = Buffer.from(`POST\n${LATEST_PATH}\n${bodyHashHex}\n${CREATOR}\n${timestamp}\n${nonce}`, 'utf8').toString('hex');
-        const signature = Buffer.from(sign(signingHex, creatorKeys.privateKey), 'hex').toString('base64');
+        const signature = (await sign(signingHex, creatorKeys)).signature.join(',');
         return { body, headers: { 'content-type': 'application/json', 'X-SB-NodeId': CREATOR, 'X-SB-Timestamp': timestamp, 'X-SB-Nonce': nonce, 'X-SB-Signature': signature } };
     }
 
     beforeAll(async () => {
         setupTests(SUITE);
-        initTestConfig(SUITE, { peers: [{ nodeId: CREATOR, name: 'creator', roles: ['creator'], baseUrl: 'http://127.0.0.1:1', publicKey: creatorKeys.publicKey }] });
+        initTestConfig(SUITE, { peers: [{ nodeId: CREATOR, name: 'creator', roles: ['creator'], baseUrl: 'http://127.0.0.1:1', publicKey: encodePublicKey(creatorKeys) }] });
         await initCluster();
         await joinCluster();
         await initRegistry();
@@ -281,9 +283,9 @@ describe('HttpBlockTransport - a validator reports its Accountable Node unreacha
 
         server = createServer((req, res) => {
             req.on('data', () => undefined);
-            req.on('end', () => {
+            req.on('end', async () => {
                 if (up) {
-                    const reply = signedLatest();
+                    const reply = await signedLatest();
                     res.writeHead(200, reply.headers);
                     res.end(reply.body);
                     return;
@@ -295,7 +297,7 @@ describe('HttpBlockTransport - a validator reports its Accountable Node unreacha
         await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
         const address = server.address();
         url = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`;
-        getPeerMesh().initPeers([{ nodeId: CREATOR, publicKey: creatorKeys.publicKey, baseUrl: url, roles: ['creator'] }], 'node001');
+        getPeerMesh().initPeers([{ nodeId: CREATOR, publicKey: publicKeyOf(creatorKeys), baseUrl: url, roles: ['creator'] }], 'node001');
 
         errorMock = mock.method(logger, 'error');
         infoMock = mock.method(logger, 'info');
@@ -360,7 +362,7 @@ describe('HttpBlockTransport - the catch-up before a machine of the Accountable 
     const HASH_A = 'aa'.repeat(32);
     const HASH_B = 'bb'.repeat(32);
     let nodeId = '';
-    let privateKey = '';
+    let nodeKey: TxSignParam;
     let warnMock: ReturnType<typeof mock.method>;
     let errorMock: ReturnType<typeof mock.method>;
 
@@ -375,13 +377,13 @@ describe('HttpBlockTransport - the catch-up before a machine of the Accountable 
     let gateHeld: boolean | null = null;
 
     /** A signed reply the way a machine of the cluster sends it: under the node's own id, with the node's own key */
-    function signedReply(path: string, payload: unknown): { body: string; headers: Record<string, string> } {
+    async function signedReply(path: string, payload: unknown): Promise<{ body: string; headers: Record<string, string> }> {
         const body = encodeDeterministicJSON(payload, { asString: true });
         const bodyHashHex = bytesToHex(sha256(utf8ToBytes(body)));
         const timestamp = Date.now().toString();
         const nonce = randomBytes(16).toString('base64');
         const signingHex = Buffer.from(`POST\n${path}\n${bodyHashHex}\n${nodeId}\n${timestamp}\n${nonce}`, 'utf8').toString('hex');
-        const signature = Buffer.from(sign(signingHex, privateKey), 'hex').toString('base64');
+        const signature = (await sign(signingHex, nodeKey)).signature.join(',');
         return { body, headers: { 'content-type': 'application/json', 'X-SB-NodeId': nodeId, 'X-SB-Timestamp': timestamp, 'X-SB-Nonce': nonce, 'X-SB-Signature': signature } };
     }
 
@@ -408,11 +410,11 @@ describe('HttpBlockTransport - the catch-up before a machine of the Accountable 
                     if (machine.holdMs > 0) {
                         await sleep(machine.holdMs);
                     }
-                    send(signedReply(LATEST_PATH, { height: machine.height, hash: machine.hash }));
+                    send(await signedReply(LATEST_PATH, { height: machine.height, hash: machine.hash }));
                     return;
                 }
                 if (path === BLOCKS_PATH && machine.up && machine.blocks === 'empty') {
-                    send(signedReply(BLOCKS_PATH, { blocks: [] }));
+                    send(await signedReply(BLOCKS_PATH, { blocks: [] }));
                     return;
                 }
                 res.statusCode = 500;
@@ -443,7 +445,7 @@ describe('HttpBlockTransport - the catch-up before a machine of the Accountable 
         await initRegistry();
         const identity = await getCurrentNodeIdentity();
         nodeId = identity.nodeId;
-        privateKey = identity.privateKey as string;
+        nodeKey = await getCurrentNodeKey();
 
         machines.push(await startMachine(0), await startMachine(1));
 
@@ -451,7 +453,7 @@ describe('HttpBlockTransport - the catch-up before a machine of the Accountable 
         // under the node's own id, so the node is in its own peers list with the creator role
         const selfUrl = 'http://127.0.0.1:19940';
         initTestConfig(SUITE, {
-            peers: [{ nodeId, name: 'this Accountable Node', roles: ['creator'], baseUrl: selfUrl, publicKey: identity.publicKey }],
+            peers: [{ nodeId, name: 'this Accountable Node', roles: ['creator'], baseUrl: selfUrl, publicKey: encodePublicKey(identity.publicKey) }],
             cluster: [{ url: selfUrl, self: true }, { url: machines[0].url }, { url: machines[1].url }]
         });
         await initCluster();

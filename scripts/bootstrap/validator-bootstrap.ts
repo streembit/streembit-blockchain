@@ -35,8 +35,8 @@ import { listPendingAt, uploadSignatureAt } from '../../node/src/api/rest/servic
 import { ChainId, GetNodeIdentity, GetBootstrapPolicy, GetPeerByNodeId } from '../../node/src/common/services/config';
 import * as Store from '../../node/src/storage/index';
 import { NSkey, ContractFiles, TxType, AccountableNodeStatus } from 'streembit-bc-types';
-import type { BootstrapPolicy, BootstrapCompletion, ValidatorData, AccountableNodeData, PendingMultisigTx } from 'streembit-bc-types';
-import { createUserAddress, createContractAddress, txToString, hexToBytes, decodeDeterministicJSON } from 'streembit-bc-sdk';
+import type { BootstrapPolicy, BootstrapCompletion, ValidatorData, AccountableNodeData, PendingMultisigTx, TxSignParam } from 'streembit-bc-types';
+import { createUserAddress, createContractAddress, txToString, hexToBytes, decodeDeterministicJSON, decodeSecret, samePublicKey } from 'streembit-bc-sdk';
 import { configureApi, submitTransaction } from 'streembit-bc-sdk/api';
 
 const TX_WAIT_MS = 60_000;
@@ -47,8 +47,7 @@ const PROGRESS_LOG_MS = 30_000;
 interface ValidatorKey {
     validatorId: string;
     address: string;
-    publicKey: string;
-    privateKey: string;
+    signer: TxSignParam;    // the key pair: the public key of the identity and its secret
 }
 
 // ============================================================================
@@ -69,17 +68,17 @@ function getConfigPath(): string {
 /** The validator's identity key: the config identity and its private key from the environment */
 function getValidatorKey(): ValidatorKey {
     const identity = GetNodeIdentity();
-    const privateKey = process.env[identity.privkeyEnv];
-    if (!privateKey) {
+    const secretText = process.env[identity.privkeyEnv];
+    if (!secretText) {
         throw new Error(`Private key environment variable ${identity.privkeyEnv} not set for node identity ${identity.nodeId}`);
     }
-    return { validatorId: identity.nodeId, address: createUserAddress(Buffer.from(identity.publicKey, 'hex')), publicKey: identity.publicKey, privateKey };
+    return { validatorId: identity.nodeId, address: createUserAddress(identity.publicKey), signer: { ...identity.publicKey, keysecret: decodeSecret(secretText).keysecret } };
 }
 
 /** This node must be a bootstrap policy validator, with the policy's key for its id; otherwise it has nothing to sign */
 function verifyIdentityIsPolicyValidator(key: ValidatorKey, policy: BootstrapPolicy): void {
     const listed = policy.validators.find(v => v.validatorId === key.validatorId);
-    if (GetNodeIdentity().role !== 'validator' || !listed || listed.publicKey !== key.publicKey) {
+    if (GetNodeIdentity().role !== 'validator' || !listed || !samePublicKey(listed.publicKey, key.signer)) {
         throw new Error(`This node (${key.validatorId}) is not a bootstrap policy validator with its policy key`);
     }
 }
@@ -154,7 +153,7 @@ async function RegisterValidator(key: ValidatorKey, policy: BootstrapPolicy): Pr
 
     console.log(`\nRegistering validator ${key.validatorId}...`);
     const validatorContract = createContractAddress(ContractFiles.VALIDATOR, policy.accountableNode.publicKey, ChainId());
-    const tx = await new BootstrapCallTxCreator().createTx({ type: TxType.BOOTSTRAP_CALL, from: key.address, to: validatorContract, amount: '0', asset: 'SBRIT', method: 'register', data: { validatorId: key.validatorId, signing_pubkey: key.publicKey }, publickey: key.publicKey, privatekey: key.privateKey });
+    const tx = await new BootstrapCallTxCreator().createTx({ type: TxType.BOOTSTRAP_CALL, from: key.address, to: validatorContract, amount: '0', asset: 'SBRIT', method: 'register', data: { validatorId: key.validatorId, signing_pubkey: { keysource: key.signer.keysource, publickey: key.signer.publickey, scheme: key.signer.scheme } }, signer: key.signer });
 
     configureApi(peer.baseUrl);
     const result = await submitTransaction(txToString(tx));
@@ -184,10 +183,10 @@ async function approvalRequestRefusal(record: PendingMultisigTx, key: ValidatorK
     if (nodeId !== policy.accountableNode.nodeId) {
         return `the node ${String(nodeId)} is not the bootstrap policy Accountable Node ${policy.accountableNode.nodeId}`;
     }
-    if (!sender || tx.from !== createUserAddress(Buffer.from(sender.publicKey, 'hex'))) {
+    if (!sender || tx.from !== createUserAddress(sender.publicKey)) {
         return `not sent from the approval sender ${policy.approvalSender}`;
     }
-    if (record.thresholdM !== policy.approvalThreshold || !record.authorizedSigners.includes(key.publicKey)) {
+    if (record.thresholdM !== policy.approvalThreshold || !record.authorizedSigners.some(signer => samePublicKey(signer, key.signer))) {
         return 'not collected under the bootstrap policy validators and threshold';
     }
     if ((await readJSON<ValidatorData>(NSkey.validatorData(key.validatorId)))?.status !== 'ACTIVE') {
@@ -206,7 +205,7 @@ async function SignAccountableNodeApproval(key: ValidatorKey, policy: BootstrapP
     while (!(await isAccountableNodeActive(policy))) {
         try {
             for (const record of await listPendingAt(coordinator, 'pending')) {
-                if (signed.has(record.id) || record.signatures.some(s => s.publickey === key.publicKey)) {
+                if (signed.has(record.id) || record.signatures.some(s => samePublicKey(s, key.signer))) {
                     signed.add(record.id);
                     continue;
                 }
@@ -218,7 +217,7 @@ async function SignAccountableNodeApproval(key: ValidatorKey, policy: BootstrapP
                     }
                     continue;
                 }
-                const [signature] = await new ContractCallTxCreator().getRawTxSignatures(record.unsignedTx, [{ publickey: key.publicKey, privatekey: key.privateKey }]);
+                const [signature] = await new ContractCallTxCreator().getRawTxSignatures(record.unsignedTx, [key.signer]);
                 const response = await uploadSignatureAt(coordinator, record.id, signature);
                 signed.add(record.id);
                 console.log(`Genesis approval ${record.id} signed: ${response.record.signatures.length} of ${response.record.thresholdM} signatures${response.submission ? `, submission ${response.submission.status}` : ''}`);

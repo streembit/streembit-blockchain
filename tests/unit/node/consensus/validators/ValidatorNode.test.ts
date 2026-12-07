@@ -22,13 +22,13 @@ import { nodeStatusPayload } from '../../../../../node/src/api/rest/routes/publi
 import nodeEvents, { NODE_EVENTS } from '../../../../../node/src/common/services/nodeevents';
 import { logger } from '../../../../../node/src/common/util/logger';
 import eventBus, { EVENTS } from 'streembit-bc-events';
-import { generateKeyPair } from 'streembit-bc-sdk';
-import { GENESIS_PARENT_HASH } from 'streembit-bc-types';
+import { createKeyPair, encodePublicKey } from 'streembit-bc-sdk';
+import { GENESIS_PARENT_HASH, SCHEME_SECP256K1 } from 'streembit-bc-types';
 import type { Block } from 'streembit-bc-types';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 // A validator's config must name an Accountable Node peer
-const CREATOR_PEER = { nodeId: 'creator', name: 'Creator Node', roles: ['creator'], baseUrl: 'http://127.0.0.1:19931', publicKey: generateKeyPair().publicKey };
+const CREATOR_PEER = { nodeId: 'creator', name: 'Creator Node', roles: ['creator'], baseUrl: 'http://127.0.0.1:19931', publicKey: encodePublicKey(createKeyPair(SCHEME_SECP256K1)) };
 const FAILURE = { height: 5, hash: 'c5'.repeat(32), reason: 'block 5: state hash mismatch: this node aa, the creator bb' };
 
 describe('Validator node: unable to apply the next block', () => {

@@ -26,10 +26,10 @@
 
 import { URL } from 'node:url';
 
-import { Transaction, SetAttestation, ValidatorInfo } from "streembit-bc-types";
+import { Transaction, SetAttestation, ValidatorInfo, SignerPublicKey } from "streembit-bc-types";
 import { AppError, ErrorCode } from "../../common/errors/index";
 import { logger } from "../../common/util/logger";
-import { encodeDeterministicJSON } from 'streembit-bc-sdk';
+import { encodeDeterministicJSON, samePublicKey } from 'streembit-bc-sdk';
 import { createSignedRequestHeaders, verifySignedResponse } from '../../api/rest/auth/peer-auth';
 import { getPeerMesh } from '../../api/rest/service/PeerMesh';
 import type { LatestReply } from '../../api/rest/messages/p2p';
@@ -93,8 +93,8 @@ export interface ValidatorProvider {
 export class NetworkValidatorProvider implements ValidatorProvider {
     readonly validatorId: string;
     readonly baseUrl: string;
-    // The validator's registered public keys (lower-case hex); every attestation it sends must carry one of them
-    readonly publicKeys: string[];
+    // The validator's registered public keys (key objects); every attestation it sends must carry one of them
+    readonly publicKeys: SignerPublicKey[];
     private _isActive: boolean = true;
     // Height of the parent the validator disagreed on; null while in selection
     private excludedAtHeight: number | null = null;
@@ -115,12 +115,12 @@ export class NetworkValidatorProvider implements ValidatorProvider {
     constructor(validator: ValidatorInfo, baseUrl: string) {
         this.validatorId = validator.id;
         this.baseUrl = baseUrl;
-        this.publicKeys = (validator.publicKeys ?? []).map(key => key.toLowerCase());
+        this.publicKeys = validator.publicKeys ?? [];
     }
 
     /** True when the other provider has the same endpoint and the same registered keys, so this one can stand for it */
     sameEndpointAndKeys(other: NetworkValidatorProvider): boolean {
-        return this.baseUrl === other.baseUrl && this.publicKeys.join(',') === other.publicKeys.join(',');
+        return this.baseUrl === other.baseUrl && this.publicKeys.length === other.publicKeys.length && this.publicKeys.every((key, index) => samePublicKey(key, other.publicKeys[index]));
     }
 
     get isActive(): boolean {
@@ -297,7 +297,7 @@ export class NetworkValidatorProvider implements ValidatorProvider {
         if (!attestation || attestation.validatorId !== this.validatorId) {
             throw new Error(`set ${request.setNumber}: attestation names validator ${attestation?.validatorId ?? 'nobody'} instead of ${this.validatorId}`);
         }
-        if (typeof attestation.attestorPubKey !== 'string' || !this.publicKeys.includes(attestation.attestorPubKey.toLowerCase())) {
+        if (!this.publicKeys.some(key => samePublicKey(key, attestation))) {
             throw new Error(`set ${request.setNumber}: attestation from ${this.validatorId} is signed with a key other than its registered ones`);
         }
         if (attestation.setNumber !== request.setNumber || attestation.parentHash !== request.parentHash) {

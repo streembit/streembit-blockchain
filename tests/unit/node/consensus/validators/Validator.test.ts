@@ -11,23 +11,28 @@ import * as Store from '../../../../../node/src/storage/index';
 import { Validator } from '../../../../../node/src/consensus/validators/Validator';
 import { computeSetAttestationHash, verifySetAttestation } from '../../../../../node/src/core/block/Block';
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
-import { generateKeyPair, createUserAddress, buildTransferTx, computeTxId, verify, signTransaction, SoftwareSigner, encodeDeterministic } from 'streembit-bc-sdk';
-import { AssetId, NSkey } from 'streembit-bc-types';
+import { createKeyPair, createUserAddress, buildTransferTx, computeTxId, verify, signTransaction, samePublicKey, encodeDeterministic } from 'streembit-bc-sdk';
+import { AssetId, NSkey, SCHEME_SECP256K1 } from 'streembit-bc-types';
 import type { SetVerdict, Transaction } from 'streembit-bc-types';
 
 const PARENT = 'cd'.repeat(32);
-const senderKeys = generateKeyPair();
-const SENDER = createUserAddress(senderKeys.publicKey);
-const RECEIVER = createUserAddress(generateKeyPair().publicKey);
+const senderKeys = createKeyPair(SCHEME_SECP256K1);
+const SENDER = createUserAddress(senderKeys);
+const RECEIVER = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+
+/** The Base32 text with its first character changed: still Base32, another value */
+function changed(text: string): string {
+    return (text[0] === 'A' ? 'B' : 'A') + text.slice(1);
+}
 
 async function tx(sequence: number, amount: string = '2'): Promise<Transaction> {
     const unsigned = buildTransferTx({ chainId: ChainId(), version: Version(), from: SENDER, to: RECEIVER, amount, asset: AssetId.SBRIT, sequence, timestamp: 1760700000000 + sequence });
-    return signTransaction(unsigned, [new SoftwareSigner(senderKeys.privateKey)]);
+    return signTransaction(unsigned, [senderKeys]);
 }
 
 describe('Validator - set attestation', () => {
-    const keys = generateKeyPair();
-    const validator = new Validator('validator1', keys.publicKey, keys.privateKey);
+    const keys = createKeyPair(SCHEME_SECP256K1);
+    const validator = new Validator('validator1', keys);
     const verdicts: SetVerdict[] = [{ txid: 'aa'.repeat(32), valid: true }, { txid: 'bb'.repeat(32), valid: false }];
 
     beforeAll(() => {
@@ -38,30 +43,30 @@ describe('Validator - set attestation', () => {
         cleanupTestEnvironment('validator-attestation');
     });
 
-    it('signSet names the validator and signs the set number, the parent hash and the verdicts', () => {
-        const attestation = validator.signSet(7, PARENT, verdicts);
+    it('signSet names the validator and signs the set number, the parent hash and the verdicts', async () => {
+        const attestation = await validator.signSet(7, PARENT, verdicts);
 
         expect(attestation.setNumber).toBe(7);
         expect(attestation.parentHash).toBe(PARENT);
         expect(attestation.validatorId).toBe('validator1');
-        expect(attestation.attestorPubKey).toBe(keys.publicKey);
+        expect(samePublicKey(attestation, keys)).toBe(true);
         expect(attestation.verdicts).toEqual(verdicts);
-        expect(verify(computeSetAttestationHash(7, PARENT, verdicts), attestation.signature, keys.publicKey)).toBe(true);
+        expect(verify(computeSetAttestationHash(7, PARENT, verdicts), { ...{ keysource: keys.keysource, publickey: keys.publickey, scheme: keys.scheme }, signature: attestation.signature, signaturesource: attestation.signaturesource })).toBe(true);
         expect(verifySetAttestation(attestation)).toBe(true);
     });
 
-    it('verifySetAttestation refuses a changed verdict, parent, set number, signature or key', () => {
-        const attestation = validator.signSet(7, PARENT, verdicts);
-        const other = generateKeyPair();
+    it('verifySetAttestation refuses a changed verdict, parent, set number, signature or key', async () => {
+        const attestation = await validator.signSet(7, PARENT, verdicts);
+        const other = createKeyPair(SCHEME_SECP256K1);
 
         expect(verifySetAttestation({ ...attestation, verdicts: [{ ...verdicts[0], valid: false }, verdicts[1]] })).toBe(false);
         expect(verifySetAttestation({ ...attestation, verdicts: [verdicts[1], verdicts[0]] })).toBe(false);
         expect(verifySetAttestation({ ...attestation, parentHash: 'ef'.repeat(32) })).toBe(false);
         expect(verifySetAttestation({ ...attestation, setNumber: 8 })).toBe(false);
-        expect(verifySetAttestation({ ...attestation, signature: 'ff' + attestation.signature.slice(2) })).toBe(false);
-        expect(verifySetAttestation({ ...attestation, attestorPubKey: other.publicKey })).toBe(false);
-        expect(verifySetAttestation({ ...attestation, attestorPubKey: '02' })).toBe(false);
-        expect(verifySetAttestation({ ...attestation, signature: '' })).toBe(false);
+        expect(verifySetAttestation({ ...attestation, signature: [changed(attestation.signature[0])] })).toBe(false);
+        expect(verifySetAttestation({ ...attestation, publickey: other.publickey })).toBe(false);
+        expect(verifySetAttestation({ ...attestation, publickey: ['AI'] })).toBe(false);
+        expect(verifySetAttestation({ ...attestation, signature: [] })).toBe(false);
     });
 
     it('validateSet runs the pass on this node\'s state: one verdict per transaction in set order, each seeing the earlier ones, signed', async () => {
@@ -94,8 +99,8 @@ describe('Validator - set attestation', () => {
         expect(await Store.get(NSkey.accountSequence(SENDER))).toBe(undefined);
     });
 
-    it('refuses to sign without a private key', () => {
-        const unsigned = new Validator('validator2', keys.publicKey, '');
-        expect(() => unsigned.signSet(1, PARENT, verdicts)).toThrow('no private key');
+    it('refuses to sign without the secret of the key', async () => {
+        const unsigned = new Validator('validator2', { ...keys, keysecret: '' });
+        await expect(unsigned.signSet(1, PARENT, verdicts)).rejects.toThrow('no secret of the key');
     });
 });

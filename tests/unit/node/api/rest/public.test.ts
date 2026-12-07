@@ -19,9 +19,9 @@ import { StateBuilder } from '../../../../../node/src/consensus/engine/StateBuil
 import { computeBlockHash, createBlockIndex } from '../../../../../node/src/core/block/Block';
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
 import { initRegistry, getCurrentNodeIdentity } from '../../../../../node/src/common/services/registry';
-import { generateKeyPair, createUserAddress, createContractAddress, buildTransferTx, signTransaction, getTxSignatures, SoftwareSigner, computeTxId, txToString, encodeDeterministic } from 'streembit-bc-sdk';
-import { NSkey, AssetId, ContractLocation, SBRIT_FEE_AMOUNT, GENESIS_PARENT_HASH } from 'streembit-bc-types';
-import type { Block, TransferTransaction } from 'streembit-bc-types';
+import { createKeyPair, encodePublicKey, createUserAddress, createContractAddress, buildTransferTx, signTransaction, getTxSignatures, computeTxId, txToString, encodeDeterministic } from 'streembit-bc-sdk';
+import { NSkey, AssetId, ContractLocation, SBRIT_FEE_AMOUNT, GENESIS_PARENT_HASH, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import type { Block, TransferTransaction, TransactionSignature } from 'streembit-bc-types';
 import type { FastifyInstance } from 'fastify';
 
 const PORT = 19979;
@@ -30,11 +30,13 @@ const baseUrl = `http://127.0.0.1:${PORT}`;
 const CODE_HASH = 'ab'.repeat(32);
 const SANDBOX_HASH = 'cd'.repeat(32);
 
-const alice = generateKeyPair();
-const bob = generateKeyPair();
-const ALICE = createUserAddress(alice.publicKey);
-const BOB = createUserAddress(bob.publicKey);
-const NOBODY = createUserAddress(generateKeyPair().publicKey);
+const alice = createKeyPair(SCHEME_SECP256K1);
+const bob = createKeyPair(SCHEME_SECP256K1);
+const ALICE = createUserAddress(alice);
+const BOB = createUserAddress(bob);
+const NOBODY = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+/** A signature envelope without a key and without a signature, for a stored block that is only looked up */
+const NO_SIGNATURE: TransactionSignature = { keysource: 'key', publickey: [], scheme: SCHEME_SECP256K1, signature: [], signaturesource: 'signature' };
 
 async function getJson(path: string, headers: Record<string, string> = {}): Promise<{ status: number; body: any; headers: Headers }> {
     const response = await fetch(`${baseUrl}${path}`, { headers, signal: AbortSignal.timeout(5000) });
@@ -51,13 +53,13 @@ function transfer(amount: string, sequence: number, chainId = ChainId()): Transf
 }
 
 async function signedByAlice(amount: string, sequence: number, chainId = ChainId()): Promise<TransferTransaction> {
-    return signTransaction(transfer(amount, sequence, chainId), [new SoftwareSigner(alice.privateKey)]);
+    return signTransaction(transfer(amount, sequence, chainId), [alice]);
 }
 
 /** Persist a one-transaction block the way Engine.SubmitBlock does, index included */
 async function persistBlock(tx: TransferTransaction, blockCount: number): Promise<string> {
     const block: Block = {
-        header: { chainId: ChainId(), version: Version(), txRoot: 'ef'.repeat(32), timestamp: 1760700000000 + blockCount, parentHash: GENESIS_PARENT_HASH, attestation: { setNumber: 0, parentHash: GENESIS_PARENT_HASH, validatorId: 'validator1', attestorPubKey: '', verdicts: [], signature: '' }, creatorApproval: { creatorId: 'test-node', creatorPubKey: '', signature: '' } },
+        header: { chainId: ChainId(), version: Version(), txRoot: 'ef'.repeat(32), timestamp: 1760700000000 + blockCount, parentHash: GENESIS_PARENT_HASH, attestation: { setNumber: 0, parentHash: GENESIS_PARENT_HASH, validatorId: 'validator1', verdicts: [], ...NO_SIGNATURE }, creatorApproval: { creatorId: 'test-node', ...NO_SIGNATURE } },
         transactions: [tx]
     };
     const hash = computeBlockHash(block);
@@ -95,7 +97,7 @@ describe('Public API routes', () => {
             txids.push(computeTxId(tx));
         }
 
-        contract = createContractAddress('dist/node/smart-contracts/test.js', alice.publicKey, ChainId());
+        contract = createContractAddress('dist/node/smart-contracts/test.js', alice, ChainId());
         await Store.put(NSkey.accountMeta(contract), encodeDeterministic(JSON.stringify({
             type: 'contract', cid: contract, filePath: 'dist/node/smart-contracts/test.js', deployer: ALICE, location: ContractLocation.FS,
             codeHash: 'old', sandboxHash: 'old',
@@ -171,7 +173,7 @@ describe('Public API routes', () => {
         expect(found.status).toBe(200);
         expect(found.body).toEqual({ cid: contract, codeHash: CODE_HASH, sandboxHash: SANDBOX_HASH, location: ContractLocation.FS });
 
-        const unknown = await getJson(`/api/v1/contracts/${createContractAddress('dist/node/smart-contracts/other.js', bob.publicKey, ChainId())}`);
+        const unknown = await getJson(`/api/v1/contracts/${createContractAddress('dist/node/smart-contracts/other.js', bob, ChainId())}`);
         expect(unknown.status).toBe(404);
         expect(unknown.body.error).toBe('ERR_CONTRACT_NOT_FOUND');
 
@@ -200,7 +202,7 @@ describe('Public API routes', () => {
         expect(tamperedResult.body.error).toBe('ERR_INVALID_SIGNATURE');
 
         const wrongSigner = transfer('1', 3);
-        wrongSigner.signature = await getTxSignatures(wrongSigner, [new SoftwareSigner(bob.privateKey)]);
+        wrongSigner.signature = await getTxSignatures(wrongSigner, [bob]);
         const wrongSignerResult = await postRaw(txToString(wrongSigner));
         expect(wrongSignerResult.status).toBe(400);
         expect(wrongSignerResult.body.error).toBe('ERR_INVALID_TRANSACTION_ADDRESSOWNER');
@@ -264,7 +266,7 @@ describe('Public API routes on a machine of the Accountable Node that is not act
         await initRegistry();
         const identity = await getCurrentNodeIdentity();
         initTestConfig('public-routes-standby', {
-            peers: [{ nodeId: identity.nodeId, name: 'this Accountable Node', roles: ['creator'], baseUrl: standbyUrl, publicKey: identity.publicKey }],
+            peers: [{ nodeId: identity.nodeId, name: 'this Accountable Node', roles: ['creator'], baseUrl: standbyUrl, publicKey: encodePublicKey(identity.publicKey) }],
             cluster: [{ url: standbyUrl, self: true }, { url: 'http://127.0.0.1:1' }]
         });
         await initCluster();

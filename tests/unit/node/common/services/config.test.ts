@@ -6,6 +6,8 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { describe, it, expect, beforeEach, afterEach, afterAll } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment, TEST_GENESIS_TIMESTAMP } from '../../../../setup/testEnv';
+import { createKeyPair, encodePublicKey, decodePublicKey } from 'streembit-bc-sdk';
+import { SCHEME_SECP256K1 } from 'streembit-bc-types';
 
 import {
     initConfig,
@@ -27,8 +29,12 @@ const SUITE = 'config-start';
 // Path written by initTestConfig for this suite
 const configPath = path.resolve(__dirname, `../../../../fixtures/${SUITE}-testconfig-runtime.json`);
 
-const CREATOR_PEER = { nodeId: 'creator-1', name: 'creator-1', roles: ['creator'], baseUrl: 'http://127.0.0.1:7001', publicKey: '02aa' };
-const VALIDATOR_PEER = { nodeId: 'validator-0001', name: 'validator-0001', roles: ['validator'], baseUrl: 'http://127.0.0.1:7101', publicKey: '02bb' };
+const CREATOR_PEER = { nodeId: 'creator-1', name: 'creator-1', roles: ['creator'], baseUrl: 'http://127.0.0.1:7001', publicKey: encodePublicKey(createKeyPair(SCHEME_SECP256K1)) };
+const VALIDATOR_PEER = { nodeId: 'validator-0001', name: 'validator-0001', roles: ['validator'], baseUrl: 'http://127.0.0.1:7101', publicKey: encodePublicKey(createKeyPair(SCHEME_SECP256K1)) };
+/** A peer as the config service returns it: its public key string read into the key object */
+function asLoaded(peer: typeof CREATOR_PEER): unknown {
+    return { ...peer, publicKey: decodePublicKey(peer.publicKey) };
+}
 
 function readConfigFile(): any {
     return JSON.parse(fs.readFileSync(configPath, 'utf8'));
@@ -85,7 +91,7 @@ describe('config service at start', () => {
         config.peers = [CREATOR_PEER];
         writeConfigFile(config);
 
-        expect(GetPeers()).toEqual([VALIDATOR_PEER]);
+        expect(GetPeers()).toEqual([asLoaded(VALIDATOR_PEER)]);
     });
 
     it('refuses a file that is invalid JSON', () => {
@@ -108,7 +114,7 @@ describe('config service at start', () => {
         config.peers = [CREATOR_PEER];
         writeConfigFile(config);
         start();
-        expect(GetPeers()).toEqual([CREATOR_PEER]);
+        expect(GetPeers()).toEqual([asLoaded(CREATOR_PEER)]);
 
         config.peers = [VALIDATOR_PEER];
         writeConfigFile(config);
@@ -250,15 +256,15 @@ describe('config service policy file', () => {
         expect(file.network).toBe('devnet');
         expect(file.chainId).toBe(ChainId());
         expect(file.genesisTimestamp).toBe(TEST_GENESIS_TIMESTAMP);
-        expect(file.policy.accountableNode.publicKey).toBe(GetNodeIdentity().publicKey);
+        expect(file.policy.accountableNode.publicKey).toEqual(GetNodeIdentity().publicKey);
         expect(GetBootstrapPolicy()).toEqual(file.policy);
     });
 
-    it('registry mode loads the published devnet-1 policy from the installed registry package', () => {
-        editConfig(config => { config.policyMode = 'registry'; config.policyFile = 'devnet-1'; });
+    it('registry mode loads the published devnet-2 policy from the installed registry package', () => {
+        editConfig(config => { config.policyMode = 'registry'; config.policyFile = 'devnet-2'; });
         restart();
         const file = GetBootstrapPolicyFile();
-        expect(file.name).toBe('devnet-1');
+        expect(file.name).toBe('devnet-2');
         expect(file.network).toBe('devnet');
         expect(file.genesisTimestamp).toBe(1795778846000);
         expect(file.policy.validators.map(v => v.validatorId)).toEqual(['validator1', 'validator2']);

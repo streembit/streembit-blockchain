@@ -6,7 +6,7 @@
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
 import * as Store from '../../../../../node/src/storage/index';
-import { encodeDeterministic, generateKeyPair, createUserAddress } from 'streembit-bc-sdk';
+import { encodeDeterministic, createKeyPair, createUserAddress } from 'streembit-bc-sdk';
 import {
     getGenesisTimestamp,
     isIssuanceEnded,
@@ -17,8 +17,13 @@ import {
     verifyMintSchedule
 } from '../../../../../node/src/core/mint/util';
 import type { MintRecipients } from '../../../../../node/src/core/mint/util';
-import { NSkey, MintReward, TxType, SYSTEM_MINT_ADDRESS, AssetId, AccountableNodeStatus, MINT_ISSUANCE_END_MILLISECONDS } from 'streembit-bc-types';
-import type { MintRuleset, MintTx } from 'streembit-bc-types';
+import { NSkey, MintReward, TxType, SYSTEM_MINT_ADDRESS, AssetId, AccountableNodeStatus, MINT_ISSUANCE_END_MILLISECONDS, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import type { MintRuleset, MintTx, SignerPublicKey } from 'streembit-bc-types';
+
+function newPublicKey(): SignerPublicKey {
+    const pair = createKeyPair(SCHEME_SECP256K1);
+    return { keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme };
+}
 
 const HOUR_MS = 3600000;
 const GENESIS_TIMESTAMP = 1700000000000;
@@ -38,8 +43,8 @@ const rules: MintRuleset = {
 };
 
 // The Accountable Node registered two keys: the first is the key it registered from, the second a cold wallet key
-const node1Key = generateKeyPair().publicKey.toLowerCase();
-const node1ColdKey = generateKeyPair().publicKey.toLowerCase();
+const node1Key = newPublicKey();
+const node1ColdKey = newPublicKey();
 const node1 = createUserAddress(node1Key);
 const node1Cold = createUserAddress(node1ColdKey);
 const validator1 = 'SValidator1Address';
@@ -194,7 +199,7 @@ describe('Mint schedule utility', () => {
         it('returns the ACTIVE Accountable Nodes and the ACTIVE validators with their reward addresses', async () => {
             await putJSON(NSkey.accountableNodeList(), ['node1', 'node2']);
             await putJSON(NSkey.accountableNodeData('node1'), { nodeId: 'node1', status: AccountableNodeStatus.ACTIVE, publicKeys: [node1Key, node1ColdKey], deposit: { amount: '0', depositFrom: node1 } });
-            await putJSON(NSkey.accountableNodeData('node2'), { nodeId: 'node2', status: AccountableNodeStatus.APPLICATION_PENDING, publicKeys: [generateKeyPair().publicKey.toLowerCase()], deposit: { amount: '0', depositFrom: 'SPendingNodeAddress' } });
+            await putJSON(NSkey.accountableNodeData('node2'), { nodeId: 'node2', status: AccountableNodeStatus.APPLICATION_PENDING, publicKeys: [newPublicKey()], deposit: { amount: '0', depositFrom: 'SPendingNodeAddress' } });
 
             await putJSON(NSkey.validatorList(), ['validator1', 'validator2', 'validator3']);
             await putJSON(NSkey.validatorData('validator1'), { vid: 'validator1', status: 'ACTIVE', deposit: '0' });
@@ -250,7 +255,7 @@ describe('Mint schedule utility', () => {
         });
 
         it('rejects an Accountable Node allocation to an address of no registered key', () => {
-            const stranger = createUserAddress(generateKeyPair().publicKey);
+            const stranger = createUserAddress(newPublicKey());
             const tx = makeMintTx(1, GENESIS_TIMESTAMP + HOUR_MS, '20', [{ address: stranger, amount: '10', reason: MintReward.CREATOR }, ...correct().slice(1)]);
             expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients)).toThrow('belongs to no registered key of an ACTIVE Accountable Node');
         });

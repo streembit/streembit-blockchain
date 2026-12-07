@@ -31,11 +31,11 @@ export class BootstrapCallTxCreator extends TxCreator {
             return this.createUnsignedTx(params);
         }
 
-        this.validateKeyPair(params.publickey as string, params.privatekey as string);
-        this.validatePublicKeyOwnsFromAddress(params.from, params.publickey as string);
+        this.validateKeyPair(params.signer);
+        this.validatePublicKeyOwnsFromAddress(params.from, params.signer);
 
         const transaction = await this.createUnsignedTx(params);
-        transaction.signature = await this.getTxSignatures(transaction, [{ publickey: params.publickey as string, privatekey: params.privatekey as string }]);
+        transaction.signature = await this.getTxSignatures(transaction, [params.signer]);
         return transaction;
     }
 

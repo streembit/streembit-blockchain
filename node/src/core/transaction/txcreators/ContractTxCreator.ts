@@ -51,10 +51,10 @@ export class ContractTxCreator extends TxCreator {
         this.validateContractDeployParams(params);
 
         // Validate key pair
-        this.validateKeyPair(params.publickey as string, params.privatekey as string);
+        this.validateKeyPair(params.signer);
 
         // Validate signer owns from address (fail fast before expensive operations)
-        this.validatePublicKeyOwnsFromAddress(params.from, params.publickey as string);
+        this.validatePublicKeyOwnsFromAddress(params.from, params.signer);
 
         // Get chain ID from config service
         const chainid = ChainId();
@@ -83,7 +83,7 @@ export class ContractTxCreator extends TxCreator {
         }
 
         // Extract deployer public key
-        const deployerPubKey = params.publickey as string;
+        const deployerPubKey = params.signer;
 
         // Create path-based CID (enables upgrades while keeping same CID)
         const contractAddress = createContractAddress(filePath, deployerPubKey, chainid);
@@ -136,10 +136,7 @@ export class ContractTxCreator extends TxCreator {
         (transaction as any).filePath = filePath;
 
         // Sign the transaction
-        const signParam: TxSignParam = {
-            publickey: params.publickey as string,
-            privatekey: params.privatekey as string
-        };
+        const signParam: TxSignParam = params.signer;
 
         const signedTx = await this.signTransaction(transaction, [signParam]) as ContractTx;
 

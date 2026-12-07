@@ -21,7 +21,7 @@ import * as storage from '../../storage/index';
 import { logger } from '../../common/util/logger';
 import { getBalance } from '../account/Account';
 import { dec } from '../../common/services/decimal';
-import { verify, isBitcoinAddress, publicKeyOwnsAddress, createUserAddress, type BitcoinNetwork } from 'streembit-bc-sdk';
+import { verify, isPublicKey, encodePublicKey, isBitcoinAddress, publicKeyOwnsAddress, createUserAddress, type BitcoinNetwork } from 'streembit-bc-sdk';
 import { encodeDeterministicJSON, decodeDeterministic } from 'streembit-bc-sdk';
 import { blake2b256, bytesToHex } from 'streembit-bc-sdk';
 import { verifyANSignature, accountableNodeIdOfAddress, accountableNodeKeyOfAddress, activeValidatorKeys, validatorKeyOfAddress, isActiveAccountableNodeKey } from '../../common/services/registry';
@@ -41,6 +41,8 @@ import type {
     ContractRegistryValidatorKeyOfAddressPayload,
     ContractRegistryIsActiveAccountableNodeKeyPayload,
     ContractAddressOfPublicKeyPayload,
+    ContractCryptoIsPublicKeyPayload,
+    ContractCryptoPublicKeyStringPayload,
     ContractRegistryAccountableNodeKeyOfAddressPayload,
     ContractRegistryActiveValidatorKeysPayload
 } from 'streembit-bc-events';
@@ -206,7 +208,8 @@ export function initializeContractServiceHandlers(): void {
     // Crypto handlers
     eventBus.on(EVENTS.CONTRACT_CRYPTO_VERIFY, async ({ requestId, data, signature, publicKey }: ContractCryptoVerifyPayload) => {
         try {
-            const result = verify(data, signature, publicKey);
+            // The envelope the SDK verifies: the contract's key and signatures, both carried themselves
+            const result = verify(data, { keysource: publicKey.keysource, publickey: publicKey.publickey, scheme: publicKey.scheme, signature, signaturesource: 'signature' });
             eventBus.emit(`response.${requestId}`, { success: true, data: result });
         } catch (error: any) {
             eventBus.emit(`response.${requestId}`, {
@@ -466,6 +469,26 @@ export function initializeContractServiceHandlers(): void {
     eventBus.on(EVENTS.CONTRACT_ADDRESS_OFPUBLICKEY, async ({ requestId, publicKey }: ContractAddressOfPublicKeyPayload) => {
         try {
             const result = createUserAddress(publicKey);
+            eventBus.emit(`response.${requestId}`, { success: true, data: result });
+        } catch (error) {
+            eventBus.emit(`response.${requestId}`, { success: false, error: error instanceof Error ? error.message : String(error) });
+        }
+    });
+
+    // A public key is carried itself and well formed for its scheme, answered by the SDK
+    eventBus.on(EVENTS.CONTRACT_CRYPTO_ISPUBLICKEY, async ({ requestId, publicKey }: ContractCryptoIsPublicKeyPayload) => {
+        try {
+            const result = isPublicKey(publicKey);
+            eventBus.emit(`response.${requestId}`, { success: true, data: result });
+        } catch (error) {
+            eventBus.emit(`response.${requestId}`, { success: false, error: error instanceof Error ? error.message : String(error) });
+        }
+    });
+
+    // The one string of a public key, answered by the SDK; a key that is not well formed fails
+    eventBus.on(EVENTS.CONTRACT_CRYPTO_PUBLICKEYSTRING, async ({ requestId, publicKey }: ContractCryptoPublicKeyStringPayload) => {
+        try {
+            const result = encodePublicKey(publicKey);
             eventBus.emit(`response.${requestId}`, { success: true, data: result });
         } catch (error) {
             eventBus.emit(`response.${requestId}`, { success: false, error: error instanceof Error ? error.message : String(error) });

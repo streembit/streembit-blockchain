@@ -9,12 +9,12 @@ import * as Store from '../../../../../node/src/storage/index';
 import { StateBuilder } from '../../../../../node/src/consensus/engine/StateBuilder';
 import { encodeDeterministic, decodeDeterministic, computeTxId } from 'streembit-bc-sdk';
 import { createUserAddress } from 'streembit-bc-sdk';
-import { generateKeyPair } from 'streembit-bc-sdk';
-import { NSkey, AssetId, SBRIT_FEE_AMOUNT } from 'streembit-bc-types';
+import { createKeyPair } from 'streembit-bc-sdk';
+import { NSkey, AssetId, SBRIT_FEE_AMOUNT, SCHEME_SECP256K1 } from 'streembit-bc-types';
 import type { BatchOp } from 'streembit-bc-types';
 
-const ATTESTOR = createUserAddress(Buffer.from(generateKeyPair().publicKey, 'hex'));
-const OTHER = createUserAddress(Buffer.from(generateKeyPair().publicKey, 'hex'));
+const ATTESTOR = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+const OTHER = createUserAddress(createKeyPair(SCHEME_SECP256K1));
 const ATTESTOR_KEY = NSkey.accountBalance(ATTESTOR, AssetId.SBRIT);
 
 function valueOf(op: BatchOp): string {

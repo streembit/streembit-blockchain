@@ -24,11 +24,11 @@
 
 import eventBus, { EVENTS } from 'streembit-bc-events';
 import { NSkey, TxType, AssetId } from 'streembit-bc-types';
-import type { LookupRequest, ExternalPaymentObservation, NodeIdentity } from 'streembit-bc-types';
+import type { LookupRequest, ExternalPaymentObservation, TxSignParam } from 'streembit-bc-types';
 import { createUserAddress, decodeDeterministic } from 'streembit-bc-sdk';
 import { logger } from '../common/util/logger';
 import { Lookup, type LookupConfig } from '../common/services/config';
-import { getCurrentNodeIdentity } from '../common/services/registry';
+import { getCurrentNodeIdentity, getCurrentNodeKey } from '../common/services/registry';
 import * as Store from '../storage/index';
 import { createTransaction, SubmitSignedTx } from '../core/transaction/Transaction';
 
@@ -87,7 +87,8 @@ export class LookupClient {
     private readonly pollMs: number;
     private readonly resyncEvery: number;
     private polls = 0;
-    private identity: NodeIdentity | null = null;
+    // The node's key pair: it signs the callback calls
+    private key: TxSignParam | null = null;
     private from = '';
     private readonly known = new Map<string, KnownRequest>();
     private timer: NodeJS.Timeout | null = null;
@@ -115,11 +116,10 @@ export class LookupClient {
     }
 
     async start(): Promise<void> {
-        this.identity = await getCurrentNodeIdentity();
-        if (!this.identity.privateKey) {
-            throw new Error('Lookup client needs the node identity private key to sign callback calls');
-        }
-        this.from = this.identity.address ?? createUserAddress(this.identity.publicKey);
+        const identity = await getCurrentNodeIdentity();
+        // getCurrentNodeKey refuses an identity without a secret: the lookup client needs it to sign callback calls
+        this.key = await getCurrentNodeKey();
+        this.from = identity.address ?? createUserAddress(identity.publicKey);
         eventBus.on(EVENTS.BLOCK_FINALIZED, this.onBlockFinalized);
         await this.sync();
         // unref: the timer never keeps a process alive on its own; in the node the servers do
@@ -306,7 +306,6 @@ export class LookupClient {
             return;
         }
         const request = JSON.parse(decodeDeterministic(raw)) as LookupRequest;
-        const identity = this.identity!;
         const data = { ...request.callback.params, observation: result.observation };
         const tx = await createTransaction({
             type: TxType.CONTRACT_CALL,
@@ -316,8 +315,7 @@ export class LookupClient {
             asset: AssetId.SBRIT,
             method: request.callback.method,
             data,
-            publickey: identity.publicKey,
-            privatekey: identity.privateKey
+            signer: this.key!
         });
         const submitted = await SubmitSignedTx(tx);
         this.lastCallbackAt = Date.now();

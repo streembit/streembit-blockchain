@@ -32,10 +32,10 @@ export class TransferTxCreator extends TxCreator {
         this.validateTransferParams(params);
 
         // Validate key pair
-        this.validateKeyPair(params.publickey as string, params.privatekey as string);
+        this.validateKeyPair(params.signer);
 
         // Validate signer owns from address (fail fast before expensive operations)
-        this.validatePublicKeyOwnsFromAddress(params.from, params.publickey as string);
+        this.validatePublicKeyOwnsFromAddress(params.from, params.signer);
 
         // Fetch current sequence from blockchain state and increment
         const currentSequence = await getSequence(params.from);
@@ -52,10 +52,7 @@ export class TransferTxCreator extends TxCreator {
             salt: this.generateSalt(params.from)
         });
 
-        const signParam: TxSignParam = {
-            publickey: params.publickey as string,
-            privatekey: params.privatekey as string
-        };
+        const signParam: TxSignParam = params.signer;
         // Sign the transaction and return it
         const signedTx = await this.signTransaction(transaction, [signParam]) as TransferTransaction;
 

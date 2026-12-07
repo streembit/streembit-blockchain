@@ -13,7 +13,8 @@ import {
     ContractUpgradeTx,
     BootstrapDeployTx,
     BootstrapCallTx,
-    NSkey
+    NSkey,
+    type TxSignParam
 } from 'streembit-bc-types';
 
 import eventBus, { BlockchainEvents, EVENTS } from 'streembit-bc-events';
@@ -345,11 +346,10 @@ export async function SendTx(
     to: string,
     asset: string,
     amount: string,
-    publickey: string,
-    privatekey: string): Promise<string> {
+    signer: TxSignParam): Promise<string> {
 
-    if (!from || !to || !asset || !amount || !publickey || !privatekey) {
-        throw new Error('Missing required parameters: from, to, asset, amount, publickey, privatekey');
+    if (!from || !to || !asset || !amount || !signer) {
+        throw new Error('Missing required parameters: from, to, asset, amount, signer');
     }
 
     const params = {
@@ -358,8 +358,7 @@ export async function SendTx(
         to: to,
         asset: asset,
         amount: amount,
-        publickey: publickey,
-        privatekey: privatekey
+        signer
     };
 
     // call the Transaction layer to create the transaction
@@ -378,12 +377,11 @@ export async function SendTx(
 export async function DeployContractTx(
     from: string,
     to: string,
-    publickey: string,
-    privatekey: string,
+    signer: TxSignParam,
     contractCodePath: string
 ): Promise<string> {
 
-    if (!from || !to || !publickey || !privatekey || !contractCodePath) {
+    if (!from || !to || !signer || !contractCodePath) {
         throw new Error('Missing required deployment parameters');
     }
 
@@ -391,8 +389,7 @@ export async function DeployContractTx(
         type: TxType.CONTRACT,
         from,
         to,
-        publickey,
-        privatekey,
+        signer,
         contractCodePath
     } as const;
 
@@ -412,12 +409,11 @@ export async function SendContractCallTx(
     asset: string,
     method: string,
     data: any,
-    publickey: string,
-    privatekey: string
+    signer: TxSignParam
 ): Promise<string> {
 
-    if (!from || !to || !asset || !method || !publickey || !privatekey) {
-        throw new Error('Missing required parameters: from, to, asset, method, publickey, privatekey');
+    if (!from || !to || !asset || !method || !signer) {
+        throw new Error('Missing required parameters: from, to, asset, method, signer');
     }
 
     const transaction = await createTransaction({
@@ -428,8 +424,7 @@ export async function SendContractCallTx(
         asset: asset,
         method: method,
         data: data,
-        publickey: publickey,
-        privatekey: privatekey
+        signer
     });
 
     const txId = computeTxId(transaction);
@@ -483,7 +478,7 @@ export async function CreateUnsignedMultisigTx(
  * @param rules - The mint rules from governance
  * @returns Response message indicating success or failure
  */
-export async function SendMintTx(publickey: string, privatekey: string): Promise<string> {
+export async function SendMintTx(signer: TxSignParam): Promise<string> {
 
     try {
 
@@ -495,8 +490,7 @@ export async function SendMintTx(publickey: string, privatekey: string): Promise
             from: SYSTEM_MINT_ADDRESS,
             to: SYSTEM_MINT_ADDRESS,
             amount: '0',
-            publickey: publickey,
-            privatekey: privatekey
+            signer
         };
         const transaction = await createTransaction(params);
 

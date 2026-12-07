@@ -6,8 +6,10 @@
  * over known data, a signed transfer and a signed contract call with their signing preimage and txid,
  * and a wallet payload encrypted by the node with the CLI wallet's Argon2id and AES-256-GCM parameters.
  *
- * Every value comes from the node's own functions (encoding, hashing, cryptosrvc, transaction utilities)
- * or from the CLI wallet's libraries (bip39, bip32, tiny-secp256k1). The output file is committed to the
+ * Every value comes from streembit-bc-sdk, the one implementation the node and the wallets share (encoding,
+ * hashing, key derivation, signing, transaction utilities). The vectors are of one signature scheme, named in
+ * the file; a signature is made with fresh randomness, so a wallet verifies it and does not reproduce it.
+ * The output file is committed to the
  * repository of each wallet implementation (the Foundation's web wallet in streembit-bc-web) together with
  * the node version it came from; the wallet's tests check against it. Regenerate after any change to the
  * signing preimage, the txid, the address format or the wallet file format, then update the wallets.
@@ -20,40 +22,42 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { mnemonicToSeedSync } from 'bip39';
-import { BIP32Factory } from 'bip32';
-import * as ecc from 'tiny-secp256k1';
-import { ADDRESS_PREFIX_USER, AssetId, ContractLocation, SBRIT_FEE_AMOUNT, TxType } from 'streembit-bc-types';
-import type { Transaction } from 'streembit-bc-types';
+import { AssetId, ContractLocation, SBRIT_FEE_AMOUNT, TxType, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import type { Transaction, TxSignParam } from 'streembit-bc-types';
 
 import { encodeDeterministicJSON } from 'streembit-bc-sdk';
 import { blake2b256, sha256, ripemd160, hash160, doubleHash256, createSalt } from 'streembit-bc-sdk';
-import { base58checkEncode, encodeContractAddress } from 'streembit-bc-sdk';
-import { sign, getPublicKey } from 'streembit-bc-sdk';
+import { encodeContractAddress } from 'streembit-bc-sdk';
+import { sign, deriveAccount, encodePublicKey, encodeSecret, getTxSignatures } from 'streembit-bc-sdk';
 import { serializeForSigning } from 'streembit-bc-sdk';
 import { computeTxId } from 'streembit-bc-sdk';
 
-/** The BIP39 reference mnemonic; a public test value. */
-const TEST_MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
-const COIN_TYPE = 19640701;
+/** The BIP39 reference mnemonic of 24 words; a public test value. */
+const TEST_MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art';
+/** The signature scheme of these vectors */
+const SCHEME = SCHEME_SECP256K1;
 const CHAIN_ID = 1337;
 const VERSION = 1;
 
 const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString('hex');
 
-function deriveAccount(seed: Buffer, accountIndex: number, addressIndex: number): { path: string; privateKey: string; publicKey: string; address: string } {
-    const derivationPath = `m/44'/${COIN_TYPE}'/${accountIndex}'/0/${addressIndex}`;
-    const node = BIP32Factory(ecc).fromSeed(seed).derivePath(derivationPath);
-    if (!node.privateKey) throw new Error(`[wallet-vectors] No private key at ${derivationPath}`);
-    const privateKey = Buffer.from(node.privateKey).toString('hex');
-    const publicKey = getPublicKey(privateKey);
-    const address = base58checkEncode(ADDRESS_PREFIX_USER, hash160(Buffer.from(publicKey, 'hex')));
-    return { path: derivationPath, privateKey, publicKey, address };
+interface VectorAccount {
+    accountIndex: number;
+    addressIndex: number;
+    key: TxSignParam;           // the key pair as the software holds it
+    secretString: string;       // the secret as the one string a person keeps
+    publicKeyString: string;    // the public key as the one string a person handles
+    address: string;
 }
 
-function signedTransaction(tx: Transaction, privateKey: string, publicKey: string): { tx: Transaction; preimageHex: string; txid: string } {
+function vectorAccount(accountIndex: number, addressIndex: number): VectorAccount {
+    const { address, ...key } = deriveAccount(TEST_MNEMONIC, SCHEME, accountIndex, addressIndex);
+    return { accountIndex, addressIndex, key, secretString: encodeSecret(key), publicKeyString: encodePublicKey(key), address };
+}
+
+async function signedTransaction(tx: Transaction, key: TxSignParam): Promise<{ tx: Transaction; preimageHex: string; txid: string }> {
     const preimageHex = serializeForSigning(tx);
-    tx.signature = [{ publickey: publicKey, signature: sign(preimageHex, privateKey) }];
+    tx.signature = await getTxSignatures(tx, [key]);
     return { tx, preimageHex, txid: computeTxId(tx) };
 }
 
@@ -61,8 +65,7 @@ async function main(): Promise<void> {
     const outputPath = path.resolve(process.cwd(), process.argv[2] ?? path.join('scripts', 'wallet-vectors', 'wallet-vectors.json'));
     const rootPackage = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')) as { version: string };
 
-    const seed = mnemonicToSeedSync(TEST_MNEMONIC, '');
-    const accounts = [deriveAccount(seed, 0, 0), deriveAccount(seed, 0, 1), deriveAccount(seed, 1, 0)];
+    const accounts = [vectorAccount(0, 0), vectorAccount(0, 1), vectorAccount(1, 0)];
     const sender = accounts[0];
     const recipient = accounts[1];
     // The contract call targets a contract ('C') address, as the node's ContractCallTxValidator requires; the cid32 is a test value.
@@ -74,7 +77,7 @@ async function main(): Promise<void> {
 
     const signatureDataHex = Buffer.from('{"a":1}', 'utf8').toString('hex');
 
-    const transfer = signedTransaction({
+    const transfer = await signedTransaction({
         version: VERSION,
         chainId: CHAIN_ID,
         type: TxType.TRANSFER,
@@ -87,9 +90,9 @@ async function main(): Promise<void> {
         salt: createSalt('wallet-vectors transfer'),
         fee: { amount: SBRIT_FEE_AMOUNT, asset: AssetId.SBRIT },
         signature: []
-    } as unknown as Transaction, sender.privateKey, sender.publicKey);
+    } as unknown as Transaction, sender.key);
 
-    const contractCall = signedTransaction({
+    const contractCall = await signedTransaction({
         version: VERSION,
         chainId: CHAIN_ID,
         type: TxType.CONTRACT_CALL,
@@ -108,7 +111,7 @@ async function main(): Promise<void> {
         sandboxHash: 'cd'.repeat(32),
         cid: contract,
         location: ContractLocation.FS
-    } as unknown as Transaction, sender.privateKey, sender.publicKey);
+    } as unknown as Transaction, sender.key);
 
     // Encrypted exactly as the CLI wallet writes wallet.json: the node's Argon2id defaults and AES-256-GCM.
 
@@ -116,6 +119,7 @@ async function main(): Promise<void> {
         generatedBy: { repository: 'streembit-blockchain', version: rootPackage.version, generatedAt: new Date().toISOString() },
         chainId: CHAIN_ID,
         version: VERSION,
+        scheme: SCHEME,
         mnemonic: TEST_MNEMONIC,
         accounts,
         encoding: { input: { z: 1, a: { d: 'x', c: [3, { b: 2, a: 1 }] }, big: '10n' }, note: 'input.big is the BigInt 10n and input.u is undefined in the encoder call', json: encodeDeterministicJSON(encodingInput, { asString: true }) },
@@ -128,7 +132,7 @@ async function main(): Promise<void> {
             doubleSha256: hex(doubleHash256(hashBytes))
         },
         salt: { input: 'wallet-vectors salt', salt: createSalt('wallet-vectors salt') },
-        signature: { dataHex: signatureDataHex, privateKey: sender.privateKey, publicKey: sender.publicKey, signature: sign(signatureDataHex, sender.privateKey) },
+        signature: { dataHex: signatureDataHex, envelope: await sign(signatureDataHex, sender.key) },
         transfer,
         contractCall
     };

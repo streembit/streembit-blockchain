@@ -12,6 +12,7 @@ import type {
     PendingMultisigSignature,
     PendingMultisigStatus,
     TransactionSignature,
+    SignerPublicKey,
     BatchOp,
     AccountableNodeKeyChangeParams,
     ValidatorKeyChangeParams
@@ -19,7 +20,7 @@ import type {
 import * as Store from '../storage/index';
 import { serializeForSigning } from 'streembit-bc-sdk';
 import { pendingTxId } from 'streembit-bc-sdk';
-import { verify, publicKeyOwnsAddress } from 'streembit-bc-sdk';
+import { verify, publicKeyOwnsAddress, samePublicKey } from 'streembit-bc-sdk';
 import { encodeDeterministic, decodeDeterministic, encodeDeterministicJSON, decodeDeterministicJSON } from 'streembit-bc-sdk';
 import { AppError, ErrorCode } from '../common/errors';
 import { logger } from '../common/util/logger';
@@ -42,7 +43,17 @@ export function isPendingExpired(record: PendingMultisigTx, now: number = Date.n
  * sent from the approval sender's address, so its signature must be present for the submission to be valid
  */
 export function isThresholdReached(record: PendingMultisigTx): boolean {
-    return record.signatures.length >= record.thresholdM && record.signatures.some(s => publicKeyOwnsAddress(record.unsignedTx.from, s.publickey));
+    return record.signatures.length >= record.thresholdM && record.signatures.some(s => publicKeyOwnsAddress(record.unsignedTx.from, s));
+}
+
+/** The signature envelope alone, its five fields in their order: what is verified and what a transaction carries */
+function envelopeOf(signature: TransactionSignature): TransactionSignature {
+    return { keysource: signature.keysource, publickey: signature.publickey, scheme: signature.scheme, signature: signature.signature, signaturesource: signature.signaturesource };
+}
+
+/** True when the value has the lists of an envelope: a public key and a signature */
+function hasKeyAndSignature(signature: TransactionSignature): boolean {
+    return !!signature && Array.isArray(signature.publickey) && signature.publickey.length > 0 && Array.isArray(signature.signature) && signature.signature.length > 0;
 }
 
 // Updates of one record (signatures, status transitions) run one at a time, per record id
@@ -79,13 +90,13 @@ export async function createPending(unsignedTx: ContractCallTransaction | Bootst
  */
 export async function createPendingSigned(unsignedTx: ContractCallTransaction, signature: TransactionSignature, now: number = Date.now()): Promise<PendingMultisigTx> {
     validateUnsignedTx(unsignedTx);
-    if (!signature || typeof signature.publickey !== 'string' || typeof signature.signature !== 'string' || !signature.publickey || !signature.signature) {
+    if (!hasKeyAndSignature(signature)) {
         throw new AppError(ErrorCode.ERR_INVALID_SIGNATURE, 'Signature requires publickey and signature', { field: 'signature' });
     }
-    if (!publicKeyOwnsAddress(unsignedTx.from, signature.publickey)) {
+    if (!publicKeyOwnsAddress(unsignedTx.from, signature)) {
         throw new AppError(ErrorCode.ERR_UNAUTHORIZED, `The request must carry the signature of its sender ${unsignedTx.from}`, { from: unsignedTx.from, publickey: signature.publickey });
     }
-    if (!verify(serializeForSigning({ ...unsignedTx, signature: [] }), signature.signature, signature.publickey)) {
+    if (!verify(serializeForSigning({ ...unsignedTx, signature: [] }), envelopeOf(signature))) {
         throw new AppError(ErrorCode.ERR_INVALID_SIGNATURE, `Signature from ${signature.publickey} does not verify over the unsigned transaction`, { publickey: signature.publickey });
     }
     return parkRecord(unsignedTx, signature, now);
@@ -103,7 +114,7 @@ async function parkRecord(unsignedTx: ContractCallTransaction | BootstrapCallTx,
     // The genesis approval is signed by the bootstrap policy validators; a key change of an Accountable Node by the
     // node's sending key and the ACTIVE validators; a key change of a validator by the validator's sending key and
     // an ACTIVE Accountable Node; any other contract call by the target contract's signers
-    let policy: { authorizedSigners: string[]; thresholdM: number };
+    let policy: { authorizedSigners: SignerPublicKey[]; thresholdM: number };
     if (unsignedTx.type === TxType.BOOTSTRAP_CALL) {
         policy = await readApprovalPolicy(unsignedTx);
     } else {
@@ -117,7 +128,7 @@ async function parkRecord(unsignedTx: ContractCallTransaction | BootstrapCallTx,
         }
     }
     const { authorizedSigners, thresholdM } = policy;
-    if (senderSignature && !authorizedSigners.includes(senderSignature.publickey)) {
+    if (senderSignature && !authorizedSigners.some(key => samePublicKey(key, senderSignature))) {
         throw new AppError(ErrorCode.ERR_UNAUTHORIZED, `Signer ${senderSignature.publickey} is not an authorised signer of ${unsignedTx.to}`, { publickey: senderSignature.publickey });
     }
 
@@ -139,7 +150,7 @@ async function parkRecord(unsignedTx: ContractCallTransaction | BootstrapCallTx,
         method: unsignedTx.method,
         thresholdM,
         authorizedSigners,
-        signatures: senderSignature ? [{ publickey: senderSignature.publickey, signature: senderSignature.signature, receivedAt: now }] : [],
+        signatures: senderSignature ? [{ ...envelopeOf(senderSignature), receivedAt: now }] : [],
         status: 'pending',
         createdAt: now,
         expiresAt
@@ -169,13 +180,13 @@ export async function getPending(id: string): Promise<PendingMultisigTx | null> 
 /**
  * List pending records, optionally filtered by status and by a public key that is an authorised signer of the record
  */
-export async function listPending(status?: PendingMultisigStatus, signer?: string): Promise<PendingMultisigTx[]> {
+export async function listPending(status?: PendingMultisigStatus, signer?: SignerPublicKey): Promise<PendingMultisigTx[]> {
     const prefix = NSkey.multisigPending('');
     const records: PendingMultisigTx[] = [];
     const iterator = await Store.iterate({ gte: prefix, lt: `${prefix}￿` });
     for await (const [, value] of iterator) {
         const record = decodeDeterministicJSON<PendingMultisigTx>(value);
-        if ((!status || record.status === status) && (!signer || record.authorizedSigners.includes(signer))) {
+        if ((!status || record.status === status) && (!signer || record.authorizedSigners.some(key => samePublicKey(key, signer)))) {
             records.push(record);
         }
     }
@@ -220,11 +231,11 @@ async function addSignatureNow(id: string, signature: TransactionSignature, now:
         throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, `Pending multisig transaction ${id} expired at ${new Date(record.expiresAt).toISOString()}`, { id, expiresAt: record.expiresAt });
     }
 
-    if (!signature || typeof signature.publickey !== 'string' || typeof signature.signature !== 'string' || !signature.publickey || !signature.signature) {
+    if (!hasKeyAndSignature(signature)) {
         throw new AppError(ErrorCode.ERR_INVALID_SIGNATURE, 'Signature requires publickey and signature', { id });
     }
 
-    if (!record.authorizedSigners.includes(signature.publickey)) {
+    if (!record.authorizedSigners.some(key => samePublicKey(key, signature))) {
         throw new AppError(ErrorCode.ERR_UNAUTHORIZED, `Signer ${signature.publickey} is not an authorised signer of ${record.contract}`, { id, publickey: signature.publickey });
     }
 
@@ -233,26 +244,22 @@ async function addSignatureNow(id: string, signature: TransactionSignature, now:
     if (isThresholdReached(record)) {
         throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, `Pending multisig transaction ${id} already holds its ${record.thresholdM} required signatures`, { id, thresholdM: record.thresholdM });
     }
-    const isSender = publicKeyOwnsAddress(record.unsignedTx.from, signature.publickey);
-    const senderSigned = record.signatures.some(s => publicKeyOwnsAddress(record.unsignedTx.from, s.publickey));
+    const isSender = publicKeyOwnsAddress(record.unsignedTx.from, signature);
+    const senderSigned = record.signatures.some(s => publicKeyOwnsAddress(record.unsignedTx.from, s));
     if (!isSender && !senderSigned && record.signatures.length >= record.thresholdM - 1) {
         throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, `Pending multisig transaction ${id}: the last signature is reserved for the approval sender`, { id, thresholdM: record.thresholdM });
     }
 
-    if (record.signatures.some(s => s.publickey === signature.publickey)) {
+    if (record.signatures.some(s => samePublicKey(s, signature))) {
         throw new AppError(ErrorCode.ERR_INVALID_SIGNATURE, `Signer ${signature.publickey} has already signed ${id}`, { id, publickey: signature.publickey });
     }
 
     const signingHex = serializeForSigning(record.unsignedTx);
-    if (!verify(signingHex, signature.signature, signature.publickey)) {
+    if (!verify(signingHex, envelopeOf(signature))) {
         throw new AppError(ErrorCode.ERR_INVALID_SIGNATURE, `Signature from ${signature.publickey} does not verify over pending multisig transaction ${id}`, { id, publickey: signature.publickey });
     }
 
-    const stored: PendingMultisigSignature = {
-        publickey: signature.publickey,
-        signature: signature.signature,
-        receivedAt: now
-    };
+    const stored: PendingMultisigSignature = { ...envelopeOf(signature), receivedAt: now };
     record.signatures.push(stored);
 
     await Store.put(NSkey.multisigPending(id), encodeDeterministicJSON(record));
@@ -264,7 +271,7 @@ async function addSignatureNow(id: string, signature: TransactionSignature, now:
  * Signatures of a record in the shape combineTxWithSigs expects
  */
 export function collectedSignatures(record: PendingMultisigTx): TransactionSignature[] {
-    return record.signatures.map(s => ({ publickey: s.publickey, signature: s.signature }));
+    return record.signatures.map(envelopeOf);
 }
 
 export async function markSubmitted(id: string, submittedTxId: string): Promise<PendingMultisigTx> {
@@ -297,7 +304,7 @@ function validateUnsignedTx(tx: ContractCallTransaction | BootstrapCallTx): void
 }
 
 /** A contract call's signers and threshold: policy/authorizedSigners and policy/thresholdM in the target contract's state */
-async function readContractPolicy(contract: string): Promise<{ authorizedSigners: string[]; thresholdM: number }> {
+async function readContractPolicy(contract: string): Promise<{ authorizedSigners: SignerPublicKey[]; thresholdM: number }> {
     const [signersRaw, thresholdRaw] = await Promise.all([
         Store.get(NSkey.contractState(contract, 'policy/authorizedSigners')),
         Store.get(NSkey.contractState(contract, 'policy/thresholdM'))
@@ -307,7 +314,7 @@ async function readContractPolicy(contract: string): Promise<{ authorizedSigners
         throw new AppError(ErrorCode.ERR_CONTRACT_NOT_FOUND, `Contract ${contract} has no multisig policy (authorizedSigners/thresholdM) in state`, { contract });
     }
 
-    const authorizedSigners = JSON.parse(decodeDeterministic(signersRaw)) as string[];
+    const authorizedSigners = JSON.parse(decodeDeterministic(signersRaw)) as SignerPublicKey[];
     const thresholdM = parseInt(decodeDeterministic(thresholdRaw), 10);
 
     if (!Array.isArray(authorizedSigners) || authorizedSigners.length === 0 || !Number.isInteger(thresholdM) || thresholdM < 1 || thresholdM > authorizedSigners.length) {
@@ -341,7 +348,7 @@ async function keyChangeContract(tx: ContractCallTransaction | BootstrapCallTx):
  * owns the sender address, and the ACTIVE validators; approvalThreshold (the bootstrap policy's) validator
  * signatures and the sender's. Refused when that is more signatures than a transaction may carry.
  */
-async function readKeyChangePolicy(tx: ContractCallTransaction | BootstrapCallTx): Promise<{ authorizedSigners: string[]; thresholdM: number }> {
+async function readKeyChangePolicy(tx: ContractCallTransaction | BootstrapCallTx): Promise<{ authorizedSigners: SignerPublicKey[]; thresholdM: number }> {
     const policy = await readBootstrapPolicy();
     if (!policy) {
         throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, 'No bootstrap policy is recorded', { method: tx.method });
@@ -376,7 +383,7 @@ async function readKeyChangePolicy(tx: ContractCallTransaction | BootstrapCallTx
  * that owns the sender address, and the registered keys of the ACTIVE Accountable Nodes; the sender's signature and
  * one Accountable Node signature.
  */
-async function readValidatorKeyChangePolicy(tx: ContractCallTransaction | BootstrapCallTx): Promise<{ authorizedSigners: string[]; thresholdM: number }> {
+async function readValidatorKeyChangePolicy(tx: ContractCallTransaction | BootstrapCallTx): Promise<{ authorizedSigners: SignerPublicKey[]; thresholdM: number }> {
     let params: Partial<ValidatorKeyChangeParams>;
     try {
         params = JSON.parse(Buffer.from(tx.data, 'hex').toString('utf-8')) as Partial<ValidatorKeyChangeParams>;
@@ -398,7 +405,7 @@ async function readValidatorKeyChangePolicy(tx: ContractCallTransaction | Bootst
 }
 
 /** The genesis approval's signers and threshold: the bootstrap policy's validators and approvalThreshold, while the bootstrap is open */
-async function readApprovalPolicy(tx: ContractCallTransaction | BootstrapCallTx): Promise<{ authorizedSigners: string[]; thresholdM: number }> {
+async function readApprovalPolicy(tx: ContractCallTransaction | BootstrapCallTx): Promise<{ authorizedSigners: SignerPublicKey[]; thresholdM: number }> {
     if (tx.type !== TxType.BOOTSTRAP_CALL) {
         throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, 'The coordinator collects signatures for the genesis approval only, a bootstrap call', { type: tx.type });
     }

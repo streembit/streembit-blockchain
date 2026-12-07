@@ -12,20 +12,21 @@ import { initializeContractServiceHandlers } from '../../../../node/src/core/con
 import * as governance from '../../../../node/smart-contracts/governance/governance_v1';
 import * as validators from '../../../../node/smart-contracts/validators/validator_v1';
 import * as acnode from '../../../../node/smart-contracts/consensus/accountable_node_v1';
-import { NSkey, ContractFiles, AccountableNodeStatus } from 'streembit-bc-types';
-import type { Transaction, ContractMethodResult, BootstrapPolicy, BootstrapCompletion, ValidatorData, ValidatorStatus } from 'streembit-bc-types';
-import { generateKeyPair, createUserAddress, createContractAddress, encodeDeterministic, decodeDeterministicJSON, buildContractCallTx, buildBootstrapCallTx, signTransaction, SoftwareSigner } from 'streembit-bc-sdk';
+import { NSkey, ContractFiles, AccountableNodeStatus, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import type { Transaction, ContractMethodResult, BootstrapPolicy, BootstrapCompletion, ValidatorData, ValidatorStatus, TxSignParam, SignerPublicKey } from 'streembit-bc-types';
+import { createKeyPair, createUserAddress, createContractAddress, encodeDeterministic, decodeDeterministicJSON, buildContractCallTx, buildBootstrapCallTx, signTransaction } from 'streembit-bc-sdk';
 import * as fs from 'fs';
 import * as path from 'path';
 
 const CHAIN_ID = 1337;
 const T0 = 1_700_000_000_000;
 
-interface Key { privateKey: string; publicKey: string; address: string }
+interface Key { pair: TxSignParam; publicKey: SignerPublicKey; address: string }
 
 function key(): Key {
-    const pair = generateKeyPair();
-    return { ...pair, address: createUserAddress(pair.publicKey) };
+    const pair = createKeyPair(SCHEME_SECP256K1);
+    const publicKey: SignerPublicKey = { keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme };
+    return { pair, publicKey, address: createUserAddress(publicKey) };
 }
 
 const an = key();
@@ -84,27 +85,27 @@ let sequence = 0;
 async function bootstrapCall(signers: Key[], to: string, method: string, data: Record<string, unknown>): Promise<Transaction> {
     sequence += 1;
     const tx = buildBootstrapCallTx({ chainId: CHAIN_ID, version: 1, from: signers[0].address, to, method, data, codeHash: 'ab'.repeat(32), sandboxHash: 'cd'.repeat(32), sequence, timestamp: T0 + sequence });
-    return signTransaction(tx, signers.map(s => new SoftwareSigner(s.privateKey)));
+    return signTransaction(tx, signers.map(s => s.pair));
 }
 
 /** An ordinary contract call signed with the given keys, from the first key's address */
 async function contractCall(signers: Key[], to: string, method: string, data: Record<string, unknown>): Promise<Transaction> {
     sequence += 1;
     const tx = buildContractCallTx({ chainId: CHAIN_ID, version: 1, from: signers[0].address, to, method, data, codeHash: 'ab'.repeat(32), sandboxHash: 'cd'.repeat(32), sequence, timestamp: T0 + sequence });
-    return signTransaction(tx, signers.map(s => new SoftwareSigner(s.privateKey)));
+    return signTransaction(tx, signers.map(s => s.pair));
 }
 
-async function putValidator(validatorId: string, publicKey: string, status: ValidatorStatus): Promise<void> {
-    const data: ValidatorData = { vid: validatorId, publicKeys: [publicKey.toLowerCase()], status, deposit: '0', joinedAt: T0 };
+async function putValidator(validatorId: string, publicKey: SignerPublicKey, status: ValidatorStatus): Promise<void> {
+    const data: ValidatorData = { vid: validatorId, publicKeys: [publicKey], status, deposit: '0', joinedAt: T0 };
     await putJSON(NSkey.validatorData(validatorId), data);
 }
 
-async function putNode(nodeId: string, owner: Key, status: AccountableNodeStatus, publicKeys: string[] = [owner.publicKey]): Promise<void> {
-    await putJSON(NSkey.accountableNodeData(nodeId), { nodeId, status, publicKeys: publicKeys.map(k => k.toLowerCase()), deposit: { amount: '0', depositFrom: owner.address }, lifecycle: { appliedAt: T0 } });
+async function putNode(nodeId: string, owner: Key, status: AccountableNodeStatus, publicKeys: SignerPublicKey[] = [owner.publicKey]): Promise<void> {
+    await putJSON(NSkey.accountableNodeData(nodeId), { nodeId, status, publicKeys, deposit: { amount: '0', depositFrom: owner.address }, lifecycle: { appliedAt: T0 } });
 }
 
 /** The node becomes ACTIVE and is listed, as approveApplication leaves it */
-async function activateNode(nodeId: string, owner: Key, publicKeys: string[] = [owner.publicKey]): Promise<void> {
+async function activateNode(nodeId: string, owner: Key, publicKeys: SignerPublicKey[] = [owner.publicKey]): Promise<void> {
     await putNode(nodeId, owner, AccountableNodeStatus.ACTIVE, publicKeys);
     const list = (await readJSON<string[]>(NSkey.accountableNodeList())) ?? [];
     if (!list.includes(nodeId)) {
@@ -202,7 +203,7 @@ describe('system contracts - Accountable Node methods during and after the boots
         const { rules } = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'contract_inputs/governance_rules.json'), 'utf8'));
         const application = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'contract_inputs/acnode_application.json'), 'utf8'));
 
-        async function register(publicKeys: string[] | undefined): Promise<ContractMethodResult> {
+        async function register(publicKeys: SignerPublicKey[] | undefined): Promise<ContractMethodResult> {
             const params = { ...application, publicKeys };
             return acnode.register(await bootstrapCall([an], ACNODE, 'register', params), params, ACNODE);
         }
@@ -212,11 +213,11 @@ describe('system contracts - Accountable Node methods during and after the boots
             await putJSON(NSkey.governanceRules(), rules);
         }
 
-        it('stores the public keys of the application, in lowercase', async () => {
+        it('stores the public keys of the application', async () => {
             await readyForRegistration();
-            await apply(await register([an.publicKey.toUpperCase(), outsider.publicKey]));
-            const node = await readJSON<{ status: string; publicKeys: string[]; deposit: { depositFrom: string } }>(NSkey.accountableNodeData('node1'));
-            expect(node!.publicKeys).toEqual([an.publicKey.toLowerCase(), outsider.publicKey.toLowerCase()]);
+            await apply(await register([an.publicKey, outsider.publicKey]));
+            const node = await readJSON<{ status: string; publicKeys: SignerPublicKey[]; deposit: { depositFrom: string } }>(NSkey.accountableNodeData('node1'));
+            expect(node!.publicKeys).toEqual([an.publicKey, outsider.publicKey]);
             expect(node!.status).toBe(AccountableNodeStatus.APPLICATION_PENDING);
             expect(node!.deposit.depositFrom).toBe(an.address);
         });
@@ -225,7 +226,7 @@ describe('system contracts - Accountable Node methods during and after the boots
             await readyForRegistration();
             await refused(await register(undefined), 'publicKeys must be a non-empty array');
             await refused(await register([]), 'publicKeys must be a non-empty array');
-            await refused(await register([an.publicKey, 'abcd']), '66-character hex compressed public key');
+            await refused(await register([an.publicKey, { ...outsider.publicKey, publickey: ['ABCD'] }]), 'must be a well-formed public key of its scheme');
         });
 
         it(`refuses a public key array without the sender's key`, async () => {
@@ -305,14 +306,14 @@ describe('system contracts - Accountable Node methods during and after the boots
     describe('accountable_node_v1.addKey and removeKey', () => {
         const newKey = key();
 
-        async function change(method: 'addKey' | 'removeKey', signers: Key[], publicKey: string): Promise<ContractMethodResult> {
+        async function change(method: 'addKey' | 'removeKey', signers: Key[], publicKey: SignerPublicKey): Promise<ContractMethodResult> {
             const params = { nodeId: 'node1', publicKey };
             const tx = await contractCall(signers, ACNODE, method, params);
             return method === 'addKey' ? acnode.addKey(tx, params, ACNODE) : acnode.removeKey(tx, params, ACNODE);
         }
 
-        async function registeredKeys(): Promise<string[]> {
-            return (await readJSON<{ publicKeys: string[] }>(NSkey.accountableNodeData('node1')))!.publicKeys;
+        async function registeredKeys(): Promise<SignerPublicKey[]> {
+            return (await readJSON<{ publicKeys: SignerPublicKey[] }>(NSkey.accountableNodeData('node1')))!.publicKeys;
         }
 
         /** The policy asks for two validator signatures; validator1 and validator2 are ACTIVE, validator3 is not */
@@ -334,16 +335,16 @@ describe('system contracts - Accountable Node methods during and after the boots
             await refused(await change('addKey', [outsider, v1, v2], newKey.publicKey), 'registered key of node node1');
             // Two validators alone, without the node: the sender is no registered key of the node
             await refused(await change('addKey', [v1, v2], newKey.publicKey), 'registered key of node node1');
-            expect(await registeredKeys()).toEqual([an.publicKey.toLowerCase()]);
+            expect(await registeredKeys()).toEqual([an.publicKey]);
         });
 
         it('adds a key with the node key and two ACTIVE validators; the added key then acts for the node', async () => {
             await readyForKeyChange();
-            await refused(await change('addKey', [an, v1, v2], 'abcd'), '66-character hex compressed public key');
+            await refused(await change('addKey', [an, v1, v2], { ...newKey.publicKey, publickey: ['ABCD'] }), 'must be a well-formed public key of its scheme');
             await refused(await change('addKey', [an, v1, v2], an.publicKey), 'already a registered key');
 
-            await apply(await change('addKey', [an, v1, v2], newKey.publicKey.toUpperCase()));
-            expect(await registeredKeys()).toEqual([an.publicKey.toLowerCase(), newKey.publicKey.toLowerCase()]);
+            await apply(await change('addKey', [an, v1, v2], newKey.publicKey));
+            expect(await registeredKeys()).toEqual([an.publicKey, newKey.publicKey]);
 
             // The added key is an Accountable Node key: it approves a validator and sends a key change itself
             await putValidator('newcomer', applicant.publicKey, 'APPROVAL_REQUESTED');
@@ -361,7 +362,7 @@ describe('system contracts - Accountable Node methods during and after the boots
 
             // The new key removes the old one
             await apply(await change('removeKey', [newKey, v1, v2], an.publicKey));
-            expect(await registeredKeys()).toEqual([newKey.publicKey.toLowerCase()]);
+            expect(await registeredKeys()).toEqual([newKey.publicKey]);
 
             await refused(await change('addKey', [an, v1, v2], outsider.publicKey), 'registered key of node node1');
             await putValidator('newcomer', applicant.publicKey, 'APPROVAL_REQUESTED');

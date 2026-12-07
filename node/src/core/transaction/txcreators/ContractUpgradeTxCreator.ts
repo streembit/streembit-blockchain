@@ -21,7 +21,7 @@ import { SBRIT_FEE_AMOUNT } from 'streembit-bc-types';
 
 // Import services
 import { ChainId } from '../../../common/services/config';
-import { bytesToHex, blake2b256 } from 'streembit-bc-sdk';
+import { bytesToHex, blake2b256, samePublicKey } from 'streembit-bc-sdk';
 import { encodeDeterministic } from 'streembit-bc-sdk';
 import { getSequence } from '../../account/Account';
 import { get as storageGet } from '../../../storage/index';
@@ -35,8 +35,7 @@ export interface ContractUpgradeParams extends CreateTxParams {
     contractCodePath: string;       // Path to new contract code file
     sandboxCodePath: string;        // Path to new sandbox code file
     version: number;                // New version number
-    publickeys: string[];           // The signers' public keys (M-of-N)
-    privatekeys: string[];          // The signers' private keys (M-of-N)
+    signers: TxSignParam[];         // The signers' key pairs (M-of-N)
 }
 
 export class ContractUpgradeTxCreator extends TxCreator {
@@ -50,15 +49,16 @@ export class ContractUpgradeTxCreator extends TxCreator {
         this.validateUpgradeParams(params);
 
         // Validate the signer keys
-        await this.validateSignerKeys(params.publickeys, params.privatekeys);
+        await this.validateSignerKeys(params.signers);
 
         // Validate at least one signer owns from address (any order allowed for multi-sig)
         let fromOwnerFound = false;
         const failedSigners: Array<{ publickey: string, derivedAddress?: string, error: string }> = [];
 
-        for (const publickey of params.publickeys) {
+        for (const signer of params.signers) {
+            const publickey = signer.publickey.join(',');
             try {
-                this.validatePublicKeyOwnsFromAddress(params.from, publickey);
+                this.validatePublicKeyOwnsFromAddress(params.from, signer);
                 fromOwnerFound = true;
                 break;
             } catch (e) {
@@ -73,7 +73,7 @@ export class ContractUpgradeTxCreator extends TxCreator {
         if (!fromOwnerFound) {
             const details = failedSigners.map(s => `  - Public key: ${s.publickey.substring(0, 16)}... (derived address: ${s.derivedAddress || 'unknown'})`).join('\n');
             throw new Error(
-                `None of the ${params.publickeys.length} signers control the from address: ${params.from}\n` +
+                `None of the ${params.signers.length} signers control the from address: ${params.from}\n` +
                 `Failed signers:\n${details}`
             );
         }
@@ -158,10 +158,7 @@ export class ContractUpgradeTxCreator extends TxCreator {
         } as any;  // Cast needed because version field shadows TransactionBase.version
 
         // Sign with the M-of-N signer keys
-        const signParams: TxSignParam[] = params.publickeys.map((pubkey, index) => ({
-            publickey: pubkey,
-            privatekey: params.privatekeys[index]
-        }));
+        const signParams: TxSignParam[] = params.signers;
 
         const signedTx = await this.signTransaction(transaction, signParams) as ContractUpgradeTx;
 
@@ -193,16 +190,8 @@ export class ContractUpgradeTxCreator extends TxCreator {
         }
 
         // Validate the signer key arrays
-        if (!params.publickeys || !Array.isArray(params.publickeys) || params.publickeys.length === 0) {
-            throw new Error('Public keys array is required');
-        }
-
-        if (!params.privatekeys || !Array.isArray(params.privatekeys) || params.privatekeys.length === 0) {
-            throw new Error('Private keys array is required');
-        }
-
-        if (params.publickeys.length !== params.privatekeys.length) {
-            throw new Error('Public keys and private keys arrays must have same length');
+        if (!params.signers || !Array.isArray(params.signers) || params.signers.length === 0) {
+            throw new Error('The signers array is required');
         }
 
         // Amount must be '0'
@@ -219,17 +208,16 @@ export class ContractUpgradeTxCreator extends TxCreator {
     /**
      * Validate the signer key pairs: no duplicates, and each public key matches its private key
      */
-    private async validateSignerKeys(publickeys: string[], privatekeys: string[]): Promise<void> {
+    private async validateSignerKeys(signers: TxSignParam[]): Promise<void> {
 
         // Check for duplicates
-        const uniqueKeys = new Set(publickeys);
-        if (uniqueKeys.size !== publickeys.length) {
+        if (signers.some((signer, index) => signers.findIndex(other => samePublicKey(other, signer)) !== index)) {
             throw new Error('Duplicate public keys provided');
         }
 
         // Verify key pairs match (basic check)
-        for (let i = 0; i < publickeys.length; i++) {
-            this.validateKeyPair(publickeys[i], privatekeys[i]);
+        for (const signer of signers) {
+            this.validateKeyPair(signer);
         }
     }
 

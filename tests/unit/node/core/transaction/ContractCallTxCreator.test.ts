@@ -11,31 +11,29 @@ import { ContractCallTxCreator } from '../../../../../node/src/core/transaction/
 import { ContractCallTxValidator } from '../../../../../node/src/core/transaction/validators/ContractCallTxValidator';
 import { validateTransactionAddressOwnership } from '../../../../../node/src/core/transaction/common/addressValidator';
 import { serializeForSigning } from 'streembit-bc-sdk';
-import { generateKeyPair } from 'streembit-bc-sdk';
-import { createUserAddress } from 'streembit-bc-sdk';
+import { createKeyPair } from 'streembit-bc-sdk';
+import { createUserAddress, createContractAddress } from 'streembit-bc-sdk';
 import { encodeDeterministicJSON } from 'streembit-bc-sdk';
-import { TxType, AssetId, ContractLocation, SBRIT_FEE_AMOUNT } from 'streembit-bc-types';
+import { TxType, AssetId, ContractLocation, SBRIT_FEE_AMOUNT, SCHEME_SECP256K1 } from 'streembit-bc-types';
 import type { ContractCallTransaction, TransactionSignature, TxSignParam } from 'streembit-bc-types';
 
-const CONTRACT_ADDRESS = 'CZvGL18QHNUtYDu89NVAgQCtKkjxGkXPCF';
+const CONTRACT_ADDRESS = createContractAddress('dist/node/smart-contracts/test/multisig_test_contract.js', createKeyPair(SCHEME_SECP256K1), 1337);
 
 interface Signer {
-    publickey: string;
-    privatekey: string;
+    pair: TxSignParam;
     address: string;
 }
 
 function makeSigner(): Signer {
-    const pair = generateKeyPair();
+    const pair = createKeyPair(SCHEME_SECP256K1);
     return {
-        publickey: pair.publicKey,
-        privatekey: pair.privateKey,
-        address: createUserAddress(Buffer.from(pair.publicKey, 'hex'))
+        pair,
+        address: createUserAddress(pair)
     };
 }
 
 function signParam(signer: Signer): TxSignParam {
-    return { publickey: signer.publickey, privatekey: signer.privatekey };
+    return signer.pair;
 }
 
 /**
@@ -85,8 +83,8 @@ describe('ContractCallTxCreator multisig signing and assembly', () => {
 
         const [sig1] = await creator.getRawTxSignatures(unsignedTx, [signParam(officer1)]);
         const [sig2] = await creator.getRawTxSignatures(unsignedTx, [signParam(officer2)]);
-        expect(sig1.publickey).toBe(officer1.publickey);
-        expect(sig2.publickey).toBe(officer2.publickey);
+        expect(sig1.publickey).toEqual(officer1.pair.publickey);
+        expect(sig2.publickey).toEqual(officer2.pair.publickey);
 
         const signedTx = await creator.combineTxWithSigs(unsignedTx, [sig1, sig2]);
         expect(signedTx.signature).toHaveLength(2);
@@ -104,7 +102,10 @@ describe('ContractCallTxCreator multisig signing and assembly', () => {
         const [sig3] = await creator.getRawTxSignatures(unsignedTx, [signParam(officer3)]);
 
         const signedTx = await creator.combineTxWithSigs(unsignedTx, [sig2, sig1, sig3]);
-        expect(signedTx.signature.map(s => s.publickey)).toEqual([officer2.publickey, officer1.publickey, officer3.publickey]);
+        // The assembled transaction holds the three signers in the one order of the envelopes, whatever order they arrived in
+        expect(signedTx.signature.map(s => s.publickey[0]).sort()).toEqual([officer1.pair.publickey[0], officer2.pair.publickey[0], officer3.pair.publickey[0]].sort());
+        const otherOrder = await creator.combineTxWithSigs(unsignedTx, [sig3, sig1, sig2]);
+        expect(otherOrder.signature).toEqual(signedTx.signature);
 
         expect(validator.validateSignatures(signedTx)).toBe(true);
         expect(validateTransactionAddressOwnership(signedTx)).toBe(true);
@@ -142,7 +143,7 @@ describe('ContractCallTxCreator multisig signing and assembly', () => {
 
     it('rejects a signature entry without a public key', async () => {
         const unsignedTx = makeUnsignedTx(officer1.address);
-        const bad = { publickey: '', signature: 'ff' } as TransactionSignature;
+        const bad: TransactionSignature = { keysource: 'key', publickey: [], scheme: SCHEME_SECP256K1, signature: ['FF'], signaturesource: 'signature' };
         await expect(creator.combineTxWithSigs(unsignedTx, [bad])).rejects.toThrow('missing or invalid publickey');
     });
 

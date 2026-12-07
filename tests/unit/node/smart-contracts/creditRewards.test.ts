@@ -6,25 +6,32 @@ import { describe, it, expect, beforeAll, afterAll } from '../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../setup/testEnv';
 import * as Store from '../../../../node/src/storage/index';
 import { initializeContractServiceHandlers } from '../../../../node/src/core/contract/ContractEngine';
-import { encodeDeterministic, encodeDeterministicJSON, decodeDeterministicJSON } from 'streembit-bc-sdk';
+import { encodeDeterministic, decodeDeterministicJSON } from 'streembit-bc-sdk';
 import { creditRewards as creditAccountableNodeRewards } from '../../../../node/smart-contracts/consensus/accountable_node_v1';
 import { creditRewards as creditValidatorRewards } from '../../../../node/smart-contracts/validators/validator_v1';
-import { NSkey, TxType, SYSTEM_MINT_ADDRESS, AssetId, AccountableNodeStatus, ContractFiles } from 'streembit-bc-types';
-import type { Transaction, AccountableNodeData, ValidatorData, BatchOp } from 'streembit-bc-types';
+import { NSkey, TxType, SYSTEM_MINT_ADDRESS, AssetId, AccountableNodeStatus, ContractFiles, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import type { Transaction, AccountableNodeData, ValidatorData, BatchOp, SignerPublicKey } from 'streembit-bc-types';
 import { createUserAddress, createContractAddress } from 'streembit-bc-sdk';
-import { generateKeyPair } from 'streembit-bc-sdk';
+import { createKeyPair } from 'streembit-bc-sdk';
+
+/** The public key of a new key pair, alone */
+function newPublicKey(): SignerPublicKey {
+    const pair = createKeyPair(SCHEME_SECP256K1);
+    return { keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme };
+}
 
 // Real Base58Check addresses: the balance service rejects malformed addresses
-const DEPLOYER_PUBKEY = generateKeyPair().publicKey;
+const DEPLOYER_PUBKEY = newPublicKey();
 const AN_CONTRACT = createContractAddress(ContractFiles.ACCOUNTABLE_NODE, DEPLOYER_PUBKEY, 1337);
 const VALIDATOR_CONTRACT = createContractAddress(ContractFiles.VALIDATOR, DEPLOYER_PUBKEY, 1337);
-const FOUNDER_PUBKEY = generateKeyPair().publicKey;
-const FOUNDER_ADDRESS = createUserAddress(Buffer.from(FOUNDER_PUBKEY, 'hex'));
+const FOUNDER_PUBKEY = newPublicKey();
+const FOUNDER_ADDRESS = createUserAddress(FOUNDER_PUBKEY);
 // A second registered key of the node, a cold wallet key: its address is a valid reward address
-const COLD_PUBKEY = generateKeyPair().publicKey;
-const COLD_ADDRESS = createUserAddress(Buffer.from(COLD_PUBKEY, 'hex'));
-const VALIDATOR1_ADDRESS = createUserAddress(Buffer.from(generateKeyPair().publicKey, 'hex'));
-const VALIDATOR2_ADDRESS = createUserAddress(Buffer.from(generateKeyPair().publicKey, 'hex'));
+const COLD_PUBKEY = newPublicKey();
+const COLD_ADDRESS = createUserAddress(COLD_PUBKEY);
+const VALIDATOR_PUBKEY = newPublicKey();
+const VALIDATOR1_ADDRESS = createUserAddress(newPublicKey());
+const VALIDATOR2_ADDRESS = createUserAddress(newPublicKey());
 const TIMESTAMP = 1700003600000;
 
 function mintTx(): Transaction {
@@ -73,7 +80,7 @@ async function setFounderDeposit(amount: string): Promise<void> {
     const node: AccountableNodeData = {
         nodeId: 'node1',
         status: AccountableNodeStatus.ACTIVE,
-        publicKeys: [FOUNDER_PUBKEY.toLowerCase(), COLD_PUBKEY.toLowerCase()],
+        publicKeys: [FOUNDER_PUBKEY, COLD_PUBKEY],
         disclosure: {} as AccountableNodeData['disclosure'],
         verifications: [],
         deposit: { amount, depositFrom: FOUNDER_ADDRESS },
@@ -86,7 +93,7 @@ async function setFounderDeposit(amount: string): Promise<void> {
 async function setValidatorDeposit(vid: string, address: string, amount: string, status: ValidatorData['status'] = 'ACTIVE'): Promise<void> {
     const validator: ValidatorData = {
         vid,
-        publicKeys: ['02' + '11'.repeat(32)],
+        publicKeys: [VALIDATOR_PUBKEY],
         status,
         deposit: amount,
         joinedAt: TIMESTAMP - 1000

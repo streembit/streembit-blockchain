@@ -10,8 +10,8 @@ import '../../../../../node/src/core/transaction/Transaction';
 import * as Store from '../../../../../node/src/storage/index';
 import { buildExternalServer } from '../../../../../node/src/api/rest/external';
 import { createSignedRequestHeaders, verifySignedResponse } from '../../../../../node/src/api/rest/auth/peer-auth';
-import { initRegistry, getCurrentNodeIdentity } from '../../../../../node/src/common/services/registry';
-import { encodeDeterministicJSON, encodeDeterministic, generateKeyPair, createUserAddress, buildTransferTx, sign, sha256, utf8ToBytes, bytesToHex } from 'streembit-bc-sdk';
+import { initRegistry, getCurrentNodeIdentity, getCurrentNodeKey } from '../../../../../node/src/common/services/registry';
+import { encodeDeterministicJSON, createKeyPair, encodePublicKey, createUserAddress, buildTransferTx, sign, sha256, utf8ToBytes, bytesToHex } from 'streembit-bc-sdk';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
@@ -19,9 +19,17 @@ import { getPeerMesh } from '../../../../../node/src/api/rest/service/PeerMesh';
 import { StateBuilder } from '../../../../../node/src/consensus/engine/StateBuilder';
 import { computeBlockHash, createBlockIndex } from '../../../../../node/src/core/block/Block';
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
-import { NSkey, AssetId, GENESIS_PARENT_HASH } from 'streembit-bc-types';
-import type { Block, StateDiff } from 'streembit-bc-types';
+import { NSkey, AssetId, GENESIS_PARENT_HASH, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import type { Block, SignerPublicKey, StateDiff, TransactionSignature, TxSignParam } from 'streembit-bc-types';
 import type { FastifyInstance } from 'fastify';
+
+/** The public key of a pair, alone */
+function publicKeyOf(pair: TxSignParam): SignerPublicKey {
+    return { keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme };
+}
+
+/** A signature envelope without a key and without a signature, for a stored block that is only served */
+const NO_SIGNATURE: TransactionSignature = { keysource: 'key', publickey: [], scheme: SCHEME_SECP256K1, signature: [], signaturesource: 'signature' };
 
 const PORT = 19976;
 const baseUrl = `http://127.0.0.1:${PORT}`;
@@ -45,7 +53,7 @@ describe('P2P routes sign the transmitted response body', () => {
         await initRegistry();
         const identity = await getCurrentNodeIdentity();
         initTestConfig('p2p-routes', {
-            peers: [{ nodeId: SELF, name: 'self as creator peer', roles: ['creator'], baseUrl, publicKey: identity.publicKey }]
+            peers: [{ nodeId: SELF, name: 'self as creator peer', roles: ['creator'], baseUrl, publicKey: encodePublicKey(identity.publicKey) }]
         });
         await initRegistry();
 
@@ -102,8 +110,8 @@ describe('The routes of a validator', () => {
     const PORT3 = 19974;
     const baseUrl3 = `http://127.0.0.1:${PORT3}`;
     const CREATOR = 'creator-1';
-    const creator = generateKeyPair();
-    const CREATOR_PEER = { nodeId: CREATOR, name: 'the Accountable Node', roles: ['creator'], baseUrl: 'http://127.0.0.1:1', publicKey: creator.publicKey };
+    const creator = createKeyPair(SCHEME_SECP256K1);
+    const CREATOR_PEER = { nodeId: CREATOR, name: 'the Accountable Node', roles: ['creator'], baseUrl: 'http://127.0.0.1:1', publicKey: encodePublicKey(creator) };
     let server: FastifyInstance | null = null;
 
     /** A request signed by the Accountable Node, the validator's creator peer; the signing string is the one peer-auth builds */
@@ -113,7 +121,7 @@ describe('The routes of a validator', () => {
         const timestamp = Date.now().toString();
         const nonce = randomBytes(16).toString('base64');
         const signingHex = Buffer.from(`POST\n${path}\n${bodyHashHex}\n${CREATOR}\n${timestamp}\n${nonce}`, 'utf8').toString('hex');
-        const signature = Buffer.from(sign(signingHex, creator.privateKey), 'hex').toString('base64');
+        const signature = (await sign(signingHex, creator)).signature.join(',');
         const headers = { 'content-type': 'application/json', 'X-SB-NodeId': CREATOR, 'X-SB-Timestamp': timestamp, 'X-SB-Nonce': nonce, 'X-SB-Signature': signature };
         const response = await fetch(`${baseUrl3}${path}`, { method: 'POST', headers, body: canonical, signal: AbortSignal.timeout(5000) });
         return { status: response.status, text: await response.text(), headers: response.headers };
@@ -127,7 +135,7 @@ describe('The routes of a validator', () => {
         const identity = await getCurrentNodeIdentity();
         initTestConfig('p2p-validator', {
             role: 'validator',
-            peers: [CREATOR_PEER, { nodeId: SELF, name: 'this validator', roles: ['validator'], baseUrl: baseUrl3, publicKey: identity.publicKey }]
+            peers: [CREATOR_PEER, { nodeId: SELF, name: 'this validator', roles: ['validator'], baseUrl: baseUrl3, publicKey: encodePublicKey(identity.publicKey) }]
         });
         await initRegistry();
 
@@ -168,7 +176,7 @@ describe('The routes of a validator', () => {
         expect((await signedPostTo('/p2p/blocks', { start: 1, end: 5 })).status).toBe(404);
         expect((await signedPostTo('/p2p/statediffs', { start: 1, end: 5 })).status).toBe(404);
 
-        const address = createUserAddress(generateKeyPair().publicKey);
+        const address = createUserAddress(createKeyPair(SCHEME_SECP256K1));
         const account = await fetch(`${baseUrl3}/api/v1/accounts/${address}`, { signal: AbortSignal.timeout(5000) });
         expect(account.status).toBe(404);
 
@@ -184,20 +192,20 @@ describe('P2P state diffs and the mirror role', () => {
     const PORT2 = 19975;
     const baseUrl2 = `http://127.0.0.1:${PORT2}`;
     const MIRROR = 'mirror-1';
-    const mirror = generateKeyPair();
-    const ALICE = createUserAddress(generateKeyPair().publicKey);
-    const BOB = createUserAddress(generateKeyPair().publicKey);
+    const mirror = createKeyPair(SCHEME_SECP256K1);
+    const ALICE = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+    const BOB = createUserAddress(createKeyPair(SCHEME_SECP256K1));
     let server: FastifyInstance | null = null;
-    let creatorKey = '';
+    let creatorKey: TxSignParam;
 
     /** Signed request as any registered peer; the signing string is the one peer-auth builds */
-    async function signedAs(nodeId: string, privateKey: string, path: string, body: unknown): Promise<{ status: number; json: any }> {
+    async function signedAs(nodeId: string, key: TxSignParam, path: string, body: unknown): Promise<{ status: number; json: any }> {
         const canonical = encodeDeterministicJSON(body, { asString: true });
         const bodyHashHex = bytesToHex(sha256(utf8ToBytes(canonical)));
         const timestamp = Date.now().toString();
         const nonce = randomBytes(16).toString('base64');
         const signingHex = Buffer.from(`POST\n${path}\n${bodyHashHex}\n${nodeId}\n${timestamp}\n${nonce}`, 'utf8').toString('hex');
-        const signature = Buffer.from(sign(signingHex, privateKey), 'hex').toString('base64');
+        const signature = (await sign(signingHex, key)).signature.join(',');
         const headers = { 'content-type': 'application/json', 'X-SB-NodeId': nodeId, 'X-SB-Timestamp': timestamp, 'X-SB-Nonce': nonce, 'X-SB-Signature': signature };
         const response = await fetch(`${baseUrl2}${path}`, { method: 'POST', headers, body: canonical, signal: AbortSignal.timeout(5000) });
         const text = await response.text();
@@ -209,7 +217,7 @@ describe('P2P state diffs and the mirror role', () => {
     function blockAt(height: number): Block {
         const tx = buildTransferTx({ chainId: ChainId(), version: Version(), from: ALICE, to: BOB, amount: '1', asset: AssetId.SBRIT, sequence: height, timestamp: 1760700000000 + height });
         return {
-            header: { chainId: ChainId(), version: Version(), txRoot: 'ef'.repeat(32), timestamp: 1760700000000 + height, creatorApproval: { creatorId: SELF, creatorPubKey: '', signature: '' } } as Block['header'],
+            header: { chainId: ChainId(), version: Version(), txRoot: 'ef'.repeat(32), timestamp: 1760700000000 + height, creatorApproval: { creatorId: SELF, ...NO_SIGNATURE } } as Block['header'],
             transactions: [tx]
         };
     }
@@ -231,11 +239,11 @@ describe('P2P state diffs and the mirror role', () => {
         setupTests('p2p-mirror');
         await initRegistry();
         const identity = await getCurrentNodeIdentity();
-        creatorKey = identity.privateKey as string;
+        creatorKey = await getCurrentNodeKey();
         initTestConfig('p2p-mirror', {
             peers: [
-                { nodeId: SELF, name: 'self as creator peer', roles: ['creator'], baseUrl: baseUrl2, publicKey: identity.publicKey },
-                { nodeId: MIRROR, name: 'read mirror', roles: ['mirror'], baseUrl: 'http://127.0.0.1:1', publicKey: mirror.publicKey }
+                { nodeId: SELF, name: 'self as creator peer', roles: ['creator'], baseUrl: baseUrl2, publicKey: encodePublicKey(identity.publicKey) },
+                { nodeId: MIRROR, name: 'read mirror', roles: ['mirror'], baseUrl: 'http://127.0.0.1:1', publicKey: encodePublicKey(mirror) }
             ]
         });
         await initRegistry();
@@ -278,21 +286,21 @@ describe('P2P state diffs and the mirror role', () => {
     });
 
     it('a mirror peer may call latest, blocks and statediffs', async () => {
-        const latest = await signedAs(MIRROR, mirror.privateKey, '/p2p/latest', {});
+        const latest = await signedAs(MIRROR, mirror, '/p2p/latest', {});
         expect(latest.status).toBe(200);
         expect(latest.json.height).toBe(3);
 
-        const blocks = await signedAs(MIRROR, mirror.privateKey, '/p2p/blocks', { start: 1, end: 3 });
+        const blocks = await signedAs(MIRROR, mirror, '/p2p/blocks', { start: 1, end: 3 });
         expect(blocks.status).toBe(200);
         expect(blocks.json.blocks.length).toBe(3);
 
-        const diffs = await signedAs(MIRROR, mirror.privateKey, '/p2p/statediffs', { start: 1, end: 3 });
+        const diffs = await signedAs(MIRROR, mirror, '/p2p/statediffs', { start: 1, end: 3 });
         expect(diffs.status).toBe(200);
         expect(diffs.json.diffs.length).toBe(2);
     });
 
     it('a mirror peer is refused on publish', async () => {
-        const publish = await signedAs(MIRROR, mirror.privateKey, '/p2p/stream/publish', { cursor: { height: 4, hash: 'ff' } });
+        const publish = await signedAs(MIRROR, mirror, '/p2p/stream/publish', { cursor: { height: 4, hash: 'ff' } });
         expect(publish.status).toBe(403);
         expect(publish.json.error).toBe('ERR_FORBIDDEN');
     });
@@ -325,8 +333,8 @@ describe('P2P state diffs and the mirror role', () => {
         try {
             const mesh = getPeerMesh();
             mesh.initPeers([
-                { nodeId: 'validator-1', name: 'validator', roles: ['validator'], baseUrl: validatorStub.url, publicKey: generateKeyPair().publicKey },
-                { nodeId: MIRROR, name: 'read mirror', roles: ['mirror'], baseUrl: mirrorStub.url, publicKey: mirror.publicKey }
+                { nodeId: 'validator-1', name: 'validator', roles: ['validator'], baseUrl: validatorStub.url, publicKey: publicKeyOf(createKeyPair(SCHEME_SECP256K1)) },
+                { nodeId: MIRROR, name: 'read mirror', roles: ['mirror'], baseUrl: mirrorStub.url, publicKey: publicKeyOf(mirror) }
             ], SELF);
 
             const block = blockAt(3);

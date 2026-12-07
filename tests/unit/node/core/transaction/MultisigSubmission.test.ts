@@ -12,26 +12,26 @@ import { ContractCallTxValidator } from '../../../../../node/src/core/transactio
 import { serializeForSigning } from 'streembit-bc-sdk';
 import { pendingTxId } from 'streembit-bc-sdk';
 import { createPending, addSignature, isThresholdReached, collectedSignatures } from '../../../../../node/src/coordinator/pendingstore';
-import { generateKeyPair } from 'streembit-bc-sdk';
+import { createKeyPair } from 'streembit-bc-sdk';
 import { createUserAddress, createContractAddress } from 'streembit-bc-sdk';
 import { encodeDeterministic, decodeDeterministicJSON } from 'streembit-bc-sdk';
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
-import { NSkey, TxType, AssetId, ContractLocation, SBRIT_FEE_AMOUNT } from 'streembit-bc-types';
-import type { TxSignParam } from 'streembit-bc-types';
+import { NSkey, TxType, AssetId, ContractLocation, SBRIT_FEE_AMOUNT, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import type { TxSignParam, SignerPublicKey } from 'streembit-bc-types';
 
 interface Signer {
-    publickey: string;
-    privatekey: string;
+    pair: TxSignParam;
+    publickey: SignerPublicKey;
     address: string;
 }
 
 function makeSigner(): Signer {
-    const pair = generateKeyPair();
-    return { publickey: pair.publicKey, privatekey: pair.privateKey, address: createUserAddress(Buffer.from(pair.publicKey, 'hex')) };
+    const pair = createKeyPair(SCHEME_SECP256K1);
+    return { pair, publickey: { keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme }, address: createUserAddress(pair) };
 }
 
 function signParam(s: Signer): TxSignParam {
-    return { publickey: s.publickey, privatekey: s.privatekey };
+    return s.pair;
 }
 
 const signer1 = makeSigner();
@@ -120,7 +120,7 @@ describe('Multisig submission path', () => {
         // Assemble exactly as the coordinator's submitRecord does, stopping before the submission
         const signedTx = await creator.combineTxWithSigs(complete.unsignedTx, collectedSignatures(complete));
         expect(serializeForSigning(signedTx)).toBe(signedBytes);
-        expect(signedTx.signature.map(s => s.publickey)).toEqual([signer2.publickey, signer1.publickey]);
+        expect(signedTx.signature.map(s => s.publickey[0]).sort()).toEqual([signer2.pair.publickey[0], signer1.pair.publickey[0]].sort());
 
         // The transaction carries the fixed protocol fee; the recipient is the attester named in the block header
         signedTx.fee = { amount: SBRIT_FEE_AMOUNT, asset: AssetId.SBRIT };

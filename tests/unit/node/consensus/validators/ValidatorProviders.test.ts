@@ -19,16 +19,21 @@ import { initRegistry } from '../../../../../node/src/common/services/registry';
 import * as Store from '../../../../../node/src/storage/index';
 import { setTimeout as sleep } from 'node:timers/promises';
 import eventBus, { EVENTS } from 'streembit-bc-events';
-import { generateKeyPair, createUserAddress, buildTransferTx, computeTxId } from 'streembit-bc-sdk';
-import { AssetId, NSkey, TxType } from 'streembit-bc-types';
-import type { SetAttestation, Transaction } from 'streembit-bc-types';
+import { createKeyPair, createUserAddress, buildTransferTx, computeTxId, encodePublicKey } from 'streembit-bc-sdk';
+import { AssetId, NSkey, TxType, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import type { SetAttestation, SignerPublicKey, Transaction, TxSignParam } from 'streembit-bc-types';
 import type { LatestReply } from '../../../../../node/src/api/rest/messages/p2p';
 
-const SENDER = createUserAddress(generateKeyPair().publicKey);
-const RECEIVER = createUserAddress(generateKeyPair().publicKey);
+const SENDER = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+const RECEIVER = createUserAddress(createKeyPair(SCHEME_SECP256K1));
 const PARENT = 'ab'.repeat(32);
 const EMPTY_SETS = { attested: 0, failed: 0 };
-const KEY = '02' + 'ab'.repeat(32);
+/** The public key of a pair, alone */
+function publicKeyOf(pair: TxSignParam): SignerPublicKey {
+    return { keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme };
+}
+
+const KEY = publicKeyOf(createKeyPair(SCHEME_SECP256K1));
 
 function tx(sequence: number): Transaction {
     return buildTransferTx({ chainId: 1337, version: 1, from: SENDER, to: RECEIVER, amount: '1', asset: AssetId.SBRIT, sequence, timestamp: 1760700000000 + sequence });
@@ -61,7 +66,7 @@ function scripted(id: string, answer: (setNumber: number) => SetAttestation | Er
 }
 
 function attestationBy(id: string, setNumber: number): SetAttestation {
-    return { setNumber, parentHash: PARENT, validatorId: id, attestorPubKey: KEY, verdicts: [], signature: 'sig' };
+    return { setNumber, parentHash: PARENT, validatorId: id, ...KEY, verdicts: [], signature: ['sig'], signaturesource: 'signature' };
 }
 
 /** The candidate the manager selects for a set whose first transaction is txs[0], over the sorted ids */
@@ -89,22 +94,22 @@ describe('NetworkValidatorProvider - availability transitions', () => {
         expect(p.disagreed).toBe(false);
     });
 
-    it('checkAttestation refuses an attestation signed with a key other than the registered one', () => {
-        const keys = generateKeyPair();
-        const registered = new NetworkValidatorProvider({ id: 'v1', publicKeys: [keys.publicKey.toUpperCase()] }, 'http://127.0.0.1:11');
-        const validator = new Validator('v1', keys.publicKey, keys.privateKey);
+    it('checkAttestation refuses an attestation signed with a key other than the registered one', async () => {
+        const keys = createKeyPair(SCHEME_SECP256K1);
+        const registered = new NetworkValidatorProvider({ id: 'v1', publicKeys: [publicKeyOf(keys)] }, 'http://127.0.0.1:11');
+        const validator = new Validator('v1', keys);
         const set = [tx(1)];
         const request = { setNumber: 3, parentHash: PARENT, transactions: set, creatorId: 'creator', validatorId: 'v1' };
-        const good = validator.signSet(3, PARENT, [{ txid: computeTxId(set[0]), valid: true }]);
+        const good = await validator.signSet(3, PARENT, [{ txid: computeTxId(set[0]), valid: true }]);
         expect(registered.checkAttestation(request, good)).toEqual(good);
 
-        const other = generateKeyPair();
-        const otherKey = new Validator('v1', other.publicKey, other.privateKey).signSet(3, PARENT, [{ txid: computeTxId(set[0]), valid: true }]);
+        const other = createKeyPair(SCHEME_SECP256K1);
+        const otherKey = await new Validator('v1', other).signSet(3, PARENT, [{ txid: computeTxId(set[0]), valid: true }]);
         expect(() => registered.checkAttestation(request, otherKey)).toThrow('key other than its registered one');
         expect(() => registered.checkAttestation(request, { ...good, validatorId: 'v2' })).toThrow('names validator v2');
         expect(() => registered.checkAttestation(request, { ...good, parentHash: 'cd'.repeat(32) })).toThrow('on parent');
         expect(() => registered.checkAttestation(request, { ...good, verdicts: [] })).toThrow('carries 0 verdicts');
-        expect(() => registered.checkAttestation(request, { ...good, signature: 'ff' + good.signature.slice(2) })).toThrow('does not verify');
+        expect(() => registered.checkAttestation(request, { ...good, signature: [(good.signature[0][0] === 'A' ? 'B' : 'A') + good.signature[0].slice(1)] })).toThrow('does not verify');
         expect(() => registered.checkAttestation(request, undefined)).toThrow('names validator nobody');
     });
 });
@@ -183,7 +188,7 @@ describe('ValidatorManager - probing sets availability', () => {
         let requests = 0;
         let release: () => void = () => undefined;
         const gate = new Promise<void>((resolve) => { release = resolve; });
-        (p as unknown as { fetchLatest: () => Promise<LatestResponse | null> }).fetchLatest = async () => { requests += 1; await gate; return { height: 1, hash: 'ff'.repeat(32) }; };
+        (p as unknown as { fetchLatest: () => Promise<LatestReply | null> }).fetchLatest = async () => { requests += 1; await gate; return { height: 1, hash: 'ff'.repeat(32) }; };
 
         const first = p.probe();
         const second = p.probe();
@@ -390,13 +395,13 @@ describe('ValidatorManager - an excluded validator returns once a probe shows it
 
 describe('ValidatorService - a refresh requested during a refresh runs once more', () => {
     const SUITE = 'validator-service-refresh';
-    const keys = ['v1', 'v2', 'v3'].map(() => generateKeyPair());
+    const keys = ['v1', 'v2', 'v3'].map(() => createKeyPair(SCHEME_SECP256K1));
     const ids = ['v1', 'v2', 'v3'];
 
     async function registerActive(count: number): Promise<void> {
         await Store.put(NSkey.validatorList(), Buffer.from(JSON.stringify(ids.slice(0, count))));
         for (let i = 0; i < count; i++) {
-            await Store.put(NSkey.validatorData(ids[i]), Buffer.from(JSON.stringify({ status: 'ACTIVE', publicKeys: [keys[i].publicKey] })));
+            await Store.put(NSkey.validatorData(ids[i]), Buffer.from(JSON.stringify({ status: 'ACTIVE', publicKeys: [publicKeyOf(keys[i])] })));
         }
     }
 
@@ -405,7 +410,7 @@ describe('ValidatorService - a refresh requested during a refresh runs once more
     }
 
     beforeAll(async () => {
-        setupTests(SUITE, { peers: ids.map((id, i) => ({ nodeId: id, name: id, roles: ['validator'], baseUrl: `http://127.0.0.1:2${i}`, publicKey: keys[i].publicKey })) });
+        setupTests(SUITE, { peers: ids.map((id, i) => ({ nodeId: id, name: id, roles: ['validator'], baseUrl: `http://127.0.0.1:2${i}`, publicKey: encodePublicKey(keys[i]) })) });
         await initRegistry();
         Store.configureStorage(await Store.makeStorage('memory', { type: 'memory' }));
         await registerActive(1);

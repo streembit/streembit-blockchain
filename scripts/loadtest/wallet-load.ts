@@ -39,7 +39,8 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import Decimal from 'decimal.js';
 import { AssetId } from 'streembit-bc-types';
-import { buildTransferTx, signTransaction, txToString, computeTxId, generateKeyPair, createUserAddress, SoftwareSigner } from 'streembit-bc-sdk';
+import type { TxSignParam, SignatureScheme } from 'streembit-bc-types';
+import { buildTransferTx, signTransaction, txToString, computeTxId, createKeyPair, keyPairOf, decodeSecret, createUserAddress } from 'streembit-bc-sdk';
 import { configureApi, fetchStatus, fetchAccount, submitTransaction, ApiError } from 'streembit-bc-sdk/api';
 
 // ---------------------------------------------------------------------------------------------------
@@ -244,7 +245,7 @@ async function resolveBlocks(api: string, rows: Row[]): Promise<void> {
 
 interface Wallet {
     id: number;
-    signer: SoftwareSigner;
+    signer: TxSignParam;
     address: string;
     recipients: string[];
     next: number;             // which recipient is next
@@ -269,14 +270,22 @@ interface Row {
     txid: string;
 }
 
-function makeWallets(count: number, recipientsPer: number, pool: string[]): Wallet[] {
+/** The key pair of a devnet secret string in .env, and its address */
+function envKey(name: string): { signer: TxSignParam; address: string } {
+    const text = process.env[name];
+    if (!text) throw new Error(`${name} is not set in .env`);
+    const secret = decodeSecret(text);
+    const signer = keyPairOf(secret.keysecret, secret.scheme);
+    return { signer, address: createUserAddress(signer) };
+}
+
+function makeWallets(count: number, recipientsPer: number, pool: string[], scheme: SignatureScheme): Wallet[] {
     const wallets: Wallet[] = [];
     for (let i = 0; i < count; i++) {
-        const kp = generateKeyPair();
-        const signer = new SoftwareSigner(kp.privateKey);
+        const signer = createKeyPair(scheme);
         const recipients: string[] = [];
         for (let k = 0; k < recipientsPer; k++) recipients.push(pool[(i + k) % pool.length]);
-        wallets.push({ id: i, signer, address: signer.address, recipients, next: 0, sequence: 0, startSequence: 0, startBalance: '0', included: 0 });
+        wallets.push({ id: i, signer, address: createUserAddress(signer), recipients, next: 0, sequence: 0, startSequence: 0, startBalance: '0', included: 0 });
     }
     return wallets;
 }
@@ -366,9 +375,7 @@ function plannedTransfers(o: Options, walletIndex: number): number {
 
 /** Funds every wallet from the accountable node identity address, one transfer after the other. amounts[i] is wallet i's funding. */
 async function fundWallets(wallets: Wallet[], amounts: string[]): Promise<string> {
-    const key = process.env.PRIVKEY_NODE_001;
-    if (!key) throw new Error('PRIVKEY_NODE_001 is not set in .env');
-    const funder = new SoftwareSigner(key);
+    const funder = envKey('PRIVKEY_NODE_001');
     const need = amounts.reduce((sum, a) => sum.plus(a).plus(FEE), new Decimal(0));
     // Payouts to the identity address start once the locked deposit reached the devnet target, at mint slot 3.
     // The per-transfer rule (deposit at least twice the amount) holds from then on for these amounts.
@@ -384,7 +391,7 @@ async function fundWallets(wallets: Wallet[], amounts: string[]): Promise<string
     let sequence = (await fetchAccount(funder.address)).sequence;
     for (const w of wallets) {
         sequence++;
-        const tx = await signTransaction(buildTransferTx({ chainId: CHAIN_ID, version: VERSION, from: funder.address, to: w.address, amount: amounts[w.id], asset: ASSET, sequence, timestamp: Date.now() }), [funder]);
+        const tx = await signTransaction(buildTransferTx({ chainId: CHAIN_ID, version: VERSION, from: funder.address, to: w.address, amount: amounts[w.id], asset: ASSET, sequence, timestamp: Date.now() }), [funder.signer]);
         const r = await submitTransaction(txToString(tx));
         if (r.status === 'pending' && !(await waitForSequence(funder.address, sequence, INCLUSION_WAIT_MS))) {
             throw new Error(`funding transfer to wallet ${w.id} not included in 30 s`);
@@ -691,17 +698,15 @@ async function main(): Promise<void> {
     if (!(await validatorsAvailable(NODES[0].api))) throw new Error('the creator reports a validator unavailable');
 
     // Validator fee addresses, from the devnet keys in .env (the fee goes to the attester named in each block header)
-    const validatorAddrs = ['PRIVKEY_VALIDATOR_0001', 'PRIVKEY_VALIDATOR_0002'].map(k => {
-        const v = process.env[k];
-        if (!v) throw new Error(`${k} is not set in .env`);
-        return new SoftwareSigner(v).address;
-    });
+    const validatorAddrs = ['PRIVKEY_VALIDATOR_0001', 'PRIVKEY_VALIDATOR_0002'].map(k => envKey(k).address);
 
     // Wallets and recipients
     const walletCount = o.phase === 3 ? Math.max(o.wallets, PHASE3_RATES[PHASE3_RATES.length - 1]) : o.wallets;
     const pool: string[] = [];
-    for (let i = 0; i < o.pool; i++) pool.push(createUserAddress(generateKeyPair().publicKey));
-    const wallets = makeWallets(walletCount, o.recipients, pool);
+    // The test wallets use the signature scheme of the node's own key
+    const scheme = envKey('PRIVKEY_NODE_001').signer.scheme;
+    for (let i = 0; i < o.pool; i++) pool.push(createUserAddress(createKeyPair(scheme)));
+    const wallets = makeWallets(walletCount, o.recipients, pool, scheme);
     const amounts = wallets.map(w => fundingFor(plannedTransfers(o, w.id)));
     const total = amounts.reduce((sum, a) => sum.plus(a), new Decimal(0));
     const distinct = [...new Set(amounts)].join(', ');

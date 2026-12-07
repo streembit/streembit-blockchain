@@ -21,24 +21,25 @@ import { computeBlockHash, createApprovedBlock } from '../../../../../node/src/c
 import { attesterFeeAddress } from '../../../../../node/src/consensus/validators/ValidatorService';
 import { ChainId, Version, GetBootstrapPolicy } from '../../../../../node/src/common/services/config';
 import { dec } from '../../../../../node/src/common/services/decimal';
-import { generateKeyPair, createUserAddress, createContractAddress, buildTransferTx, computeTxId, encodeDeterministic, decodeDeterministic, decodeDeterministicJSON, signTransaction, SoftwareSigner } from 'streembit-bc-sdk';
-import { NSkey, AssetId, TxType, AccountableNodeStatus, SBRIT_FEE_AMOUNT, SYSTEM_MINT_ADDRESS, MintReward, ContractLocation, ContractFiles, GENESIS_PARENT_HASH } from 'streembit-bc-types';
-import type { Block, BatchOp, StateDiff, StateDiffAccount, Transaction, TransferTransaction, MintTx, ContractCallTransaction, BalanceChange, SetAttestation, NodeIdentity } from 'streembit-bc-types';
+import { createKeyPair, decodeSecret, createUserAddress, createContractAddress, buildTransferTx, computeTxId, encodeDeterministic, decodeDeterministic, decodeDeterministicJSON, signTransaction } from 'streembit-bc-sdk';
+import { NSkey, AssetId, TxType, AccountableNodeStatus, SBRIT_FEE_AMOUNT, SYSTEM_MINT_ADDRESS, MintReward, ContractLocation, ContractFiles, GENESIS_PARENT_HASH, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import type { Block, BatchOp, StateDiff, StateDiffAccount, Transaction, TransferTransaction, MintTx, ContractCallTransaction, BalanceChange, SetAttestation, SignerPublicKey, TxSignParam } from 'streembit-bc-types';
 
 const TIMESTAMP = 1760700000000;
-const creator = generateKeyPair();
-const CREATOR = createUserAddress(creator.publicKey);
-const attestor = generateKeyPair();
-const ATTESTOR = createUserAddress(attestor.publicKey);
-const CONTRACT = createContractAddress(ContractFiles.VALIDATOR, creator.publicKey, 1337);
+const creator = createKeyPair(SCHEME_SECP256K1);
+const CREATOR = createUserAddress(creator);
+const attestor = createKeyPair(SCHEME_SECP256K1);
+const ATTESTOR = createUserAddress(attestor);
+const publicKeyOf = (pair: TxSignParam): SignerPublicKey => ({ keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme });
+const CONTRACT = createContractAddress(ContractFiles.VALIDATOR, publicKeyOf(creator), 1337);
 
 function newAddress(): string {
-    return createUserAddress(generateKeyPair().publicKey);
+    return createUserAddress(createKeyPair(SCHEME_SECP256K1));
 }
 
 /** The attestation a block header names its attester with; the signature is not checked by SubmitBlock */
-function attestationOf(attesterPubKey: string, txs: Transaction[]): SetAttestation {
-    return { setNumber: 1, parentHash: 'ef'.repeat(32), validatorId: 'validator1', attestorPubKey: attesterPubKey, verdicts: txs.map(t => ({ txid: computeTxId(t), valid: true })), signature: 'sig' };
+function attestationOf(attesterPubKey: SignerPublicKey, txs: Transaction[]): SetAttestation {
+    return { setNumber: 1, parentHash: 'ef'.repeat(32), validatorId: 'validator1', ...attesterPubKey, verdicts: txs.map(t => ({ txid: computeTxId(t), valid: true })), signature: ['sig'], signaturesource: 'signature' };
 }
 
 async function setBalance(address: string, amount: string): Promise<void> {
@@ -46,7 +47,7 @@ async function setBalance(address: string, amount: string): Promise<void> {
 }
 
 /** The chain's Foundation keys: the treasury contract's signer policy */
-async function writeFoundationKeys(publicKeys: string[]): Promise<void> {
+async function writeFoundationKeys(publicKeys: SignerPublicKey[]): Promise<void> {
     await Store.put(NSkey.treasuryCID(), encodeDeterministic(CONTRACT));
     await Store.put(NSkey.contractState(CONTRACT, 'policy/authorizedSigners'), encodeDeterministic(JSON.stringify(publicKeys)));
     await Store.put(NSkey.contractState(CONTRACT, 'policy/thresholdM'), encodeDeterministic('1'));
@@ -63,9 +64,9 @@ async function readDiff(height: number): Promise<StateDiff | null> {
 }
 
 /** The block hash covers the header only, so each block gets its own timestamp; the header names the attester the fees go to */
-function blockOf(tx: Transaction, height: number, attesterPubKey: string = attestor.publicKey): Block {
+function blockOf(tx: Transaction, height: number, attesterPubKey: SignerPublicKey = publicKeyOf(attestor)): Block {
     return {
-        header: { chainId: ChainId(), version: Version(), txRoot: 'ef'.repeat(32), timestamp: TIMESTAMP + height, parentHash: 'ef'.repeat(32), attestation: attestationOf(attesterPubKey, [tx]), creatorApproval: { creatorId: 'test-node', creatorPubKey: '', signature: '' } } as Block['header'],
+        header: { chainId: ChainId(), version: Version(), txRoot: 'ef'.repeat(32), timestamp: TIMESTAMP + height, parentHash: 'ef'.repeat(32), attestation: attestationOf(attesterPubKey, [tx]), creatorApproval: { creatorId: 'test-node', keysource: 'key', publickey: [], scheme: SCHEME_SECP256K1, signature: [], signaturesource: 'signature' } } as Block['header'],
         transactions: [tx]
     };
 }
@@ -96,7 +97,7 @@ async function expectMatchesState(diff: StateDiff, before: Map<string, string>):
  * Run one transaction's state build in a savepoint of a fresh block view, credit the fees to the attester the
  * header names, build the diff from the log, commit the view in one batch; return the diff and the balances before
  */
-async function commitWithDiff(height: number, tx: Transaction, build: () => Promise<void>, addresses: string[], attesterPubKey: string = attestor.publicKey): Promise<{ diff: StateDiff; before: Map<string, string> }> {
+async function commitWithDiff(height: number, tx: Transaction, build: () => Promise<void>, addresses: string[], attesterPubKey: SignerPublicKey = publicKeyOf(attestor)): Promise<{ diff: StateDiff; before: Map<string, string> }> {
     const before = new Map<string, string>();
     for (const address of addresses) {
         before.set(address, await balance(address));
@@ -143,7 +144,7 @@ describe('StateBuilder.addStateDiff - built from the pass, equal to the change i
     beforeAll(async () => {
         setupTests('state-diff');
         Store.configureStorage(await Store.makeStorage('memory', { type: 'memory' }));
-        await writeFoundationKeys([generateKeyPair().publicKey]);
+        await writeFoundationKeys([publicKeyOf(createKeyPair(SCHEME_SECP256K1))]);
     });
 
     afterAll(() => {
@@ -168,12 +169,12 @@ describe('StateBuilder.addStateDiff - built from the pass, equal to the change i
 
     it('validator fee: a recipient who is also the attestor gets two entries, the transfer it received and the fee (the mirror keys history by address, asset, transaction and role)', async () => {
         const alice = newAddress();
-        const bobKeys = generateKeyPair();
-        const bob = createUserAddress(bobKeys.publicKey);
+        const bobKeys = createKeyPair(SCHEME_SECP256K1);
+        const bob = createUserAddress(bobKeys);
         await setBalance(alice, '20');
         const tx = transferTx(alice, bob, '5', 1);
 
-        const { diff, before } = await commitWithDiff(3, tx, () => processTransfer(tx), [alice, bob], bobKeys.publicKey);
+        const { diff, before } = await commitWithDiff(3, tx, () => processTransfer(tx), [alice, bob], publicKeyOf(bobKeys));
         const txid = computeTxId(tx);
 
         expect(diff.accounts.length).toBe(2);
@@ -182,13 +183,13 @@ describe('StateBuilder.addStateDiff - built from the pass, equal to the change i
     });
 
     it('validator fee: a sender who is also the attestor gets two entries, the amount and fee it paid and the fee it earned', async () => {
-        const aliceKeys = generateKeyPair();
-        const alice = createUserAddress(aliceKeys.publicKey);
+        const aliceKeys = createKeyPair(SCHEME_SECP256K1);
+        const alice = createUserAddress(aliceKeys);
         const bob = newAddress();
         await setBalance(alice, '100');
         const tx = transferTx(alice, bob, '5', 1);
 
-        const { diff, before } = await commitWithDiff(8, tx, () => processTransfer(tx), [alice, bob], aliceKeys.publicKey);
+        const { diff, before } = await commitWithDiff(8, tx, () => processTransfer(tx), [alice, bob], publicKeyOf(aliceKeys));
         const txid = computeTxId(tx);
 
         expect(diff.accounts.length).toBe(2);
@@ -198,8 +199,8 @@ describe('StateBuilder.addStateDiff - built from the pass, equal to the change i
     });
 
     it('contract call by the attester: a sent entry with the amount and the fee it paid, and a fee entry for the fee it earned', async () => {
-        const callerKeys = generateKeyPair();
-        const caller = createUserAddress(callerKeys.publicKey);
+        const callerKeys = createKeyPair(SCHEME_SECP256K1);
+        const caller = createUserAddress(callerKeys);
         await setBalance(caller, '100');
         const contractBefore = await balance(CONTRACT);
         const callTx: ContractCallTransaction = {
@@ -219,7 +220,7 @@ describe('StateBuilder.addStateDiff - built from the pass, equal to the change i
             view.addFee(AssetId.SBRIT, SBRIT_FEE_AMOUNT);
         };
 
-        const { diff, before } = await commitWithDiff(9, callTx, build, [caller, CONTRACT], callerKeys.publicKey);
+        const { diff, before } = await commitWithDiff(9, callTx, build, [caller, CONTRACT], publicKeyOf(callerKeys));
         const txid = computeTxId(callTx);
 
         expect(entryOf(diff, caller)).toEqual({ address: caller, asset: AssetId.SBRIT, balance: '90', sequence: 1, transactions: [{ txid, role: 'sent', change: '-10.01' }, { txid, role: 'fee', change: '0.01' }] });
@@ -228,8 +229,8 @@ describe('StateBuilder.addStateDiff - built from the pass, equal to the change i
     });
 
     it('contract call crediting the attester: a contract entry for what the contract paid and a fee entry for the fee, never a fee role from the call\'s own writes', async () => {
-        const attesterKeys = generateKeyPair();
-        const attester = createUserAddress(attesterKeys.publicKey);
+        const attesterKeys = createKeyPair(SCHEME_SECP256K1);
+        const attester = createUserAddress(attesterKeys);
         const caller = newAddress();
         await setBalance(caller, '100');
         const callTx: ContractCallTransaction = {
@@ -250,7 +251,7 @@ describe('StateBuilder.addStateDiff - built from the pass, equal to the change i
             view.addFee(AssetId.SBRIT, SBRIT_FEE_AMOUNT);
         };
 
-        const { diff, before } = await commitWithDiff(7, callTx, build, [caller, attester], attesterKeys.publicKey);
+        const { diff, before } = await commitWithDiff(7, callTx, build, [caller, attester], publicKeyOf(attesterKeys));
         const txid = computeTxId(callTx);
 
         expect(entryOf(diff, attester)).toEqual({ address: attester, asset: AssetId.SBRIT, balance: '10.01', transactions: [{ txid, role: 'contract', change: '10' }, { txid, role: 'fee', change: '0.01' }] });
@@ -259,12 +260,12 @@ describe('StateBuilder.addStateDiff - built from the pass, equal to the change i
     });
 
     it('mint attested by a validator it pays: its allocation is one entry, and no fee is paid', async () => {
-        const attesterKeys = generateKeyPair();
-        const attester = createUserAddress(attesterKeys.publicKey);
+        const attesterKeys = createKeyPair(SCHEME_SECP256K1);
+        const attester = createUserAddress(attesterKeys);
         await setBalance(CREATOR, '50');
         const mintTx: MintTx = {
             version: Version(), chainId: ChainId(), type: TxType.SBRIT_MINT, from: SYSTEM_MINT_ADDRESS, to: SYSTEM_MINT_ADDRESS, amount: '0', asset: AssetId.SBRIT,
-            sequence: 0, timestamp: TIMESTAMP, salt: 'ab'.repeat(16), signature: [{ publickey: creator.publicKey, signature: '' }],
+            sequence: 0, timestamp: TIMESTAMP, salt: 'ab'.repeat(16), signature: [{ ...publicKeyOf(creator), signature: [], signaturesource: 'signature' }],
             fee: null,
             policyVersion: 1, epochId: 2, issuedTotal: '250', allocations: [{ address: attester, amount: '250', reason: MintReward.VALIDATOR }]
         };
@@ -274,7 +275,7 @@ describe('StateBuilder.addStateDiff - built from the pass, equal to the change i
             await view.put(NSkey.accountBalance(attester, AssetId.SBRIT), encodeDeterministic('250'));
         };
 
-        const { diff, before } = await commitWithDiff(6, mintTx, build, [attester, CREATOR], attesterKeys.publicKey);
+        const { diff, before } = await commitWithDiff(6, mintTx, build, [attester, CREATOR], publicKeyOf(attesterKeys));
         const txid = computeTxId(mintTx);
 
         expect(entryOf(diff, attester)).toEqual({ address: attester, asset: AssetId.SBRIT, balance: '250', transactions: [{ txid, role: 'received', change: '250' }] });
@@ -284,12 +285,12 @@ describe('StateBuilder.addStateDiff - built from the pass, equal to the change i
     });
 
     it('mint paying its own signer: the signer\'s reward address is received with the payout, never sent', async () => {
-        const signerKeys = generateKeyPair();
-        const signer = createUserAddress(signerKeys.publicKey);
+        const signerKeys = createKeyPair(SCHEME_SECP256K1);
+        const signer = createUserAddress(signerKeys);
         const contractBefore = await balance(CONTRACT);
         const mintTx: MintTx = {
             version: Version(), chainId: ChainId(), type: TxType.SBRIT_MINT, from: SYSTEM_MINT_ADDRESS, to: SYSTEM_MINT_ADDRESS, amount: '0', asset: AssetId.SBRIT,
-            sequence: 0, timestamp: TIMESTAMP, salt: '34'.repeat(16), signature: [{ publickey: signerKeys.publicKey, signature: '' }],
+            sequence: 0, timestamp: TIMESTAMP, salt: '34'.repeat(16), signature: [{ ...publicKeyOf(signerKeys), signature: [], signaturesource: 'signature' }],
             fee: null,
             policyVersion: 1, epochId: 3, issuedTotal: '10', allocations: [{ address: signer, amount: '10', reason: MintReward.CREATOR }]
         };
@@ -317,7 +318,7 @@ describe('StateBuilder.addStateDiff - built from the pass, equal to the change i
         await setBalance(CREATOR, '50');
         const mintTx: MintTx = {
             version: Version(), chainId: ChainId(), type: TxType.SBRIT_MINT, from: SYSTEM_MINT_ADDRESS, to: SYSTEM_MINT_ADDRESS, amount: '0', asset: AssetId.SBRIT,
-            sequence: 0, timestamp: TIMESTAMP, salt: 'ab'.repeat(16), signature: [{ publickey: creator.publicKey, signature: '' }],
+            sequence: 0, timestamp: TIMESTAMP, salt: 'ab'.repeat(16), signature: [{ ...publicKeyOf(creator), signature: [], signaturesource: 'signature' }],
             fee: null,
             policyVersion: 1, epochId: 1, issuedTotal: '5', allocations: [{ address: validator, amount: '5', reason: MintReward.VALIDATOR }]
         };
@@ -485,15 +486,14 @@ describe('StateBuilder.addStateDiff - two transactions of one block writing the 
 
 describe('A received block - the diff is in the block batch', () => {
     const engine = new EngineValidator();
-    const aliceKeys = generateKeyPair();
-    const alice = createUserAddress(aliceKeys.publicKey);
+    const aliceKeys = createKeyPair(SCHEME_SECP256K1);
+    const alice = createUserAddress(aliceKeys);
     const bob = newAddress();
     const PARENT = 'ef'.repeat(32);
     // The creator of every received block: the ACTIVE Accountable Node 'test-node', signing with its registered key
-    const nodeKeys = generateKeyPair();
-    const node = { nodeId: 'test-node', role: 'creator', publicKey: nodeKeys.publicKey, privateKey: nodeKeys.privateKey } as NodeIdentity;
+    const nodeKeys = createKeyPair(SCHEME_SECP256K1);
     // The attester of every block: validator1, ACTIVE in the chain state
-    const signer = new Validator('validator1', attestor.publicKey, attestor.privateKey);
+    const signer = new Validator('validator1', attestor);
     let db: KVDatabase;
 
     /**
@@ -503,7 +503,7 @@ describe('A received block - the diff is in the block batch', () => {
     async function nextBlock(tx: Transaction): Promise<{ block: Block; stateHash: string }> {
         const parent = await Store.getTipHash();
         const txid = computeTxId(tx);
-        const block = createApprovedBlock([tx], node, parent, signer.signSet(1, parent, [{ txid, valid: true }]));
+        const block = await createApprovedBlock([tx], 'test-node', nodeKeys, parent, await signer.signSet(1, parent, [{ txid, valid: true }]));
         const view = Store.newBlockView();
         const stateHash = await Store.runPass(view, async () => {
             await checkAndApply(view, [tx], [txid], 'test-node', { allOrNothing: true, signaturesVerified: true, label: 'expected' });
@@ -515,7 +515,7 @@ describe('A received block - the diff is in the block batch', () => {
 
     /** The engine's pass checks the transaction as a receiving node does: signed by the sender */
     async function signedTransfer(amount: string, sequence: number): Promise<TransferTransaction> {
-        return signTransaction(transferTx(alice, bob, amount, sequence), [new SoftwareSigner(aliceKeys.privateKey)]);
+        return signTransaction(transferTx(alice, bob, amount, sequence), [aliceKeys]);
     }
 
     beforeAll(async () => {
@@ -523,14 +523,14 @@ describe('A received block - the diff is in the block batch', () => {
         db = await Store.makeStorage('memory', { type: 'memory' });
         Store.configureStorage(db);
         // The creator is an ACTIVE Accountable Node with its registered key and a deposit covering the transfers (D >= 2 x TV)
-        await Store.put(NSkey.accountableNodeData('test-node'), Buffer.from(JSON.stringify({ nodeId: 'test-node', status: AccountableNodeStatus.ACTIVE, publicKeys: [nodeKeys.publicKey.toLowerCase()], deposit: { amount: '1000000', depositFrom: '' } })));
+        await Store.put(NSkey.accountableNodeData('test-node'), Buffer.from(JSON.stringify({ nodeId: 'test-node', status: AccountableNodeStatus.ACTIVE, publicKeys: [publicKeyOf(nodeKeys)], deposit: { amount: '1000000', depositFrom: '' } })));
         // The attester is an ACTIVE validator of the chain state
-        await Store.put(NSkey.validatorData('validator1'), Buffer.from(JSON.stringify({ vid: 'validator1', publicKeys: [attestor.publicKey.toLowerCase()], status: 'ACTIVE' })));
+        await Store.put(NSkey.validatorData('validator1'), Buffer.from(JSON.stringify({ vid: 'validator1', publicKeys: [publicKeyOf(attestor)], status: 'ACTIVE' })));
         // A chain of one block at the tip PARENT, so the next block is an ordinary one-transaction block
         await Store.put(NSkey.metaBlockCount(), encodeDeterministic('1'));
         await Store.put(NSkey.metaTip(), encodeDeterministic(PARENT));
         await Store.put(NSkey.genesisTimestamp(), encodeDeterministic(String(TIMESTAMP - 1000)));
-        await writeFoundationKeys([generateKeyPair().publicKey]);
+        await writeFoundationKeys([publicKeyOf(createKeyPair(SCHEME_SECP256K1))]);
         await setBalance(alice, '100');
     });
 
@@ -583,8 +583,8 @@ describe('A received block - the diff is in the block batch', () => {
 });
 
 describe('Block 1 - an ordinary block on an empty chain, under the bootstrap policy', () => {
-    const aliceKeys = generateKeyPair();
-    const alice = createUserAddress(aliceKeys.publicKey);
+    const aliceKeys = createKeyPair(SCHEME_SECP256K1);
+    const alice = createUserAddress(aliceKeys);
     const bob = newAddress();
     let tx: TransferTransaction;
     let block: Block;
@@ -603,10 +603,10 @@ describe('Block 1 - an ordinary block on an empty chain, under the bootstrap pol
     }
 
     /** Block 1 on GENESIS_PARENT_HASH, attested by the policy's first validator and signed by the given creator */
-    function blockOne(creator: NodeIdentity): Block {
+    async function blockOne(creatorId: string, creatorKey: TxSignParam): Promise<Block> {
         const policyValidator = GetBootstrapPolicy().validators[0];
-        const validator = new Validator(policyValidator.validatorId, policyValidator.publicKey, process.env.PRIVKEY_VALIDATOR_0001!);
-        return createApprovedBlock([tx], creator, GENESIS_PARENT_HASH, validator.signSet(1, GENESIS_PARENT_HASH, [{ txid: computeTxId(tx), valid: true }]));
+        const validator = new Validator(policyValidator.validatorId, { ...policyValidator.publicKey, keysecret: decodeSecret(process.env.PRIVKEY_VALIDATOR_0001!).keysecret });
+        return createApprovedBlock([tx], creatorId, creatorKey, GENESIS_PARENT_HASH, await validator.signSet(1, GENESIS_PARENT_HASH, [{ txid: computeTxId(tx), valid: true }]));
     }
 
     /** The state hash the creator sends with block 1: the pass on the empty chain, the fee credit, the hash of the writes */
@@ -622,9 +622,9 @@ describe('Block 1 - an ordinary block on an empty chain, under the bootstrap pol
     beforeAll(async () => {
         setupTests('state-diff-block1');
         const policy = GetBootstrapPolicy();
-        tx = await signTransaction(transferTx(alice, bob, '7', 1), [new SoftwareSigner(aliceKeys.privateKey)]);
-        block = blockOne({ nodeId: policy.accountableNode.nodeId, role: 'creator', publicKey: policy.accountableNode.publicKey, privateKey: process.env.PRIVKEY_NODE_001! } as NodeIdentity);
-        feeTo = createUserAddress(Buffer.from(policy.validators[0].publicKey, 'hex'));
+        tx = await signTransaction(transferTx(alice, bob, '7', 1), [aliceKeys]);
+        block = await blockOne(policy.accountableNode.nodeId, { ...policy.accountableNode.publicKey, keysecret: decodeSecret(process.env.PRIVKEY_NODE_001!).keysecret });
+        feeTo = createUserAddress(policy.validators[0].publicKey);
     });
 
     afterAll(() => {
@@ -667,8 +667,8 @@ describe('Block 1 - an ordinary block on an empty chain, under the bootstrap pol
 
     it('a receiving node refuses a block 1 whose creator is not the bootstrap policy Accountable Node', async () => {
         await emptyChain();
-        const stranger = generateKeyPair();
-        const forged = blockOne({ nodeId: 'test-node', role: 'creator', publicKey: stranger.publicKey, privateKey: stranger.privateKey } as NodeIdentity);
+        const stranger = createKeyPair(SCHEME_SECP256K1);
+        const forged = await blockOne('test-node', stranger);
 
         await expect(new EngineValidator().ApplyInboundBlock(inboundEnvelope(forged, 1, '00'.repeat(32)))).rejects.toThrow('nor the bootstrap policy Accountable Node');
         expect(await Store.getBlocksCount()).toBe(0);

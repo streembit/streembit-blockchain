@@ -22,7 +22,7 @@ import { AssetId } from 'streembit-bc-types';
 // Import services - all verified to exist
 import { dec } from '../../../common/services/decimal';
 import { ChainId, Version } from '../../../common/services/config';
-import { buildContractCallTx, combineTxWithSigs as sdkCombineTxWithSigs, getPublicKey } from 'streembit-bc-sdk';
+import { buildContractCallTx, combineTxWithSigs as sdkCombineTxWithSigs } from 'streembit-bc-sdk';
 import { getSequence, getAccountMeta } from '../../account/Account';
 import { AccountType } from 'streembit-bc-types';
 
@@ -39,7 +39,7 @@ export class ContractCallTxCreator extends TxCreator {
     /**
      * Create an unsigned ContractCallTransaction and its signature
      * Returns both the unsigned transaction and the signature separately
-     * @param params - Transaction parameters including mandatory privatekey
+     * @param params - Transaction parameters including the mandatory signing key pair
      * @returns Object containing unsigned transaction and signature
      */
     async createTxAndSig(params: {
@@ -48,7 +48,7 @@ export class ContractCallTxCreator extends TxCreator {
         method: string;
         data: any;  
         amount?: string;
-        privatekey: string; 
+        signer: TxSignParam;
     }): Promise<{
         tx: Omit<ContractCallTransaction, 'signature'>;
         signature: TransactionSignature;
@@ -57,7 +57,7 @@ export class ContractCallTxCreator extends TxCreator {
         if (!params.from || !params.to) {
             throw new Error('From and to addresses are required');
         }
-        if (!params.privatekey) {
+        if (!params.signer || !params.signer.keysecret) {
             throw new Error('Private key is required');
         }
         if (!params.data || (typeof params.data === 'object' && Object.keys(params.data).length === 0)) {
@@ -67,8 +67,6 @@ export class ContractCallTxCreator extends TxCreator {
         // Validate contract call specific fields - pass as CreateTxParams for type compatibility
         const validateParams = {
             ...params,
-            publickey: '',
-            privatekey: params.privatekey,
             asset: AssetId.SBRIT,
             type: TxType.CONTRACT_CALL
         } as CreateTxParams;
@@ -108,8 +106,7 @@ export class ContractCallTxCreator extends TxCreator {
         });
 
         // Sign: the preimage of the object without fee, signature and attestations is the same signing preimage
-        const publicKey = getPublicKey(params.privatekey);
-        const [signature] = await this.getTxSignatures(unsignedTx as ContractCallTransaction, [{ publickey: publicKey, privatekey: params.privatekey }]);
+        const [signature] = await this.getTxSignatures(unsignedTx as ContractCallTransaction, [params.signer]);
 
         return { tx: unsignedTx, signature };
     }
@@ -188,7 +185,7 @@ export class ContractCallTxCreator extends TxCreator {
         if (params.signers && params.signers.length > 0) {
             // Multi-sig case with explicit signer list - validate all signers
             for (const signer of params.signers) {
-                this.validateKeyPair(signer.publickey, signer.privatekey);
+                this.validateKeyPair(signer);
             }
             // Validate at least one signer owns from address (any order allowed)
             let fromOwnerFound = false;
@@ -196,13 +193,13 @@ export class ContractCallTxCreator extends TxCreator {
 
             for (const signer of params.signers) {
                 try {
-                    this.validatePublicKeyOwnsFromAddress(params.from, signer.publickey);
+                    this.validatePublicKeyOwnsFromAddress(params.from, signer);
                     fromOwnerFound = true;
                     break;
                 } catch (e) {
                     const error = e as Error;
                     failedSigners.push({
-                        publickey: signer.publickey,
+                        publickey: signer.publickey.join(','),
                         derivedAddress: (e as any).context?.derivedAddress || (e as any).context?.signerAddress,
                         error: error.message
                     });
@@ -217,9 +214,9 @@ export class ContractCallTxCreator extends TxCreator {
             }
         } else {
             // Single signer case
-            this.validateKeyPair(params.publickey as string, params.privatekey as string);
+            this.validateKeyPair(params.signer);
             // Validate signer owns from address
-            this.validatePublicKeyOwnsFromAddress(params.from, params.publickey as string);
+            this.validatePublicKeyOwnsFromAddress(params.from, params.signer);
         }
 
         // Get chain ID from config service
@@ -262,10 +259,8 @@ export class ContractCallTxCreator extends TxCreator {
             signers = params.signers;
         } else {
             // Single signer case (regular contract calls)
-            signers = [{
-                publickey: params.publickey as string,
-                privatekey: params.privatekey as string
-            }];
+            this.validateKeyPair(params.signer);
+            signers = [params.signer];
         }
 
         // Sign the transaction and return it

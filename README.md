@@ -40,7 +40,7 @@ The repository ships a three-node devnet in `node/config/`:
    ```
    node -e "import('streembit-bc-sdk').then(s => console.log(s.generateKeyPair()))"
    ```
-   Put each private key in `.env`. In all three config files, replace the matching public key everywhere it appears: `identity` and `peers`, and in the policy file `node/config/devnet-policy.json`. The three devnet configs use the published policy `devnet-1` (`policyMode` `registry`), which holds the devnet's own public keys; with your own keys, set `policyMode` to `local` and `policyFile` to `node/config/devnet-policy.json` in all three.
+   Put each private key in `.env`. In all three config files, replace the matching public key everywhere it appears: `identity` and `peers`, and in the policy file `node/config/devnet-policy.json`. The three devnet configs use the published policy `devnet-2` (`policyMode` `registry`), which holds the devnet's own public keys; with your own keys, set `policyMode` to `local` and `policyFile` to `node/config/devnet-policy.json` in all three.
 4. Create the chain, with no node running and one terminal per node. Each script starts its own node and does its side of the bootstrap with its own key only. See [scripts/bootstrap/README.md](scripts/bootstrap/README.md) for each step.
    - The Accountable Node, with `CONFIG_PATH` from `.env`. It deletes its own data directory, writes the bootstrap policy into its store and waits for a validator:
      ```
@@ -233,6 +233,18 @@ npm run type-check    # tsc --noEmit
 | `tests/unit/` | Unit tests |
 
 Signing, hashing, addresses, the wallet file and transaction building live in `streembit-bc-sdk`. Shared types and protocol constants live in `streembit-bc-types`.
+
+## Signature schemes and the network version
+
+Every signature in a block names its signature scheme, so anyone can see which scheme signed a transaction, an
+attestation or a block. Today the network is at version 1 and the only scheme in use is `secp256k1`.
+
+The version number of the network is intended to say which signature schemes its blocks accept. A later version
+adds schemes to the set and does not replace it, because an address belongs to the scheme of its key: for example
+version 2 could accept `secp256k1` and `secp256k1+ml-dsa-65`, and a later version a hash-based scheme as well.
+The table of versions and their schemes would be protocol constants in the source code, with the block height
+from which each version holds, so that every node judges a block by the version in force at that block's height.
+None of this is built yet: the node accepts one version, the one in its config.
 
 ## Further documentation
 

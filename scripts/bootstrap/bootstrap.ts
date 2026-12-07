@@ -57,8 +57,8 @@ import { initValidatorSrvc, getValidatorAvailability } from '../../node/src/cons
 import { ChainId, DataDir, GetNodeIdentity, GetBootstrapPolicy } from '../../node/src/common/services/config';
 import * as Store from '../../node/src/storage/index';
 import { NSkey, ContractFiles, TxType, AccountableNodeStatus } from 'streembit-bc-types';
-import type { BootstrapPolicy, BootstrapCompletion, ValidatorData, AccountableNodeData, Transaction } from 'streembit-bc-types';
-import { createUserAddress, createContractAddress } from 'streembit-bc-sdk';
+import type { BootstrapPolicy, BootstrapCompletion, ValidatorData, AccountableNodeData, Transaction, TxSignParam } from 'streembit-bc-types';
+import { createUserAddress, createContractAddress, decodeSecret, decodePublicKey, samePublicKey } from 'streembit-bc-sdk';
 
 // Contract inputs
 const GOVERNANCE_RULES_PATH = './contract_inputs/governance_rules.json';
@@ -81,8 +81,7 @@ const APPROVAL_CHECK_MS = 30_000;
 
 interface AccountableNodeKey {
     address: string;
-    publicKey: string;
-    privateKey: string;
+    signer: TxSignParam;    // the key pair: the public key of the identity and its secret
 }
 
 interface BootstrapState {
@@ -118,19 +117,19 @@ function validateFiles(): void {
     }
 }
 
-/** The Accountable Node's identity key: the config identity and its private key from the environment */
+/** The Accountable Node's identity key: the config identity and the secret string of its key from the environment */
 function getAccountableNodeKey(): AccountableNodeKey {
     const identity = GetNodeIdentity();
-    const privateKey = process.env[identity.privkeyEnv];
-    if (!privateKey) {
+    const secretText = process.env[identity.privkeyEnv];
+    if (!secretText) {
         throw new Error(`Private key environment variable ${identity.privkeyEnv} not set for node identity ${identity.nodeId}`);
     }
-    return { address: createUserAddress(Buffer.from(identity.publicKey, 'hex')), publicKey: identity.publicKey, privateKey };
+    return { address: createUserAddress(identity.publicKey), signer: { ...identity.publicKey, keysecret: decodeSecret(secretText).keysecret } };
 }
 
 /** The config's identity must be the bootstrap policy's Accountable Node */
 function verifyIdentityIsPolicyAccountableNode(key: AccountableNodeKey, policy: BootstrapPolicy): void {
-    if (GetNodeIdentity().role !== 'creator' || key.publicKey !== policy.accountableNode.publicKey) {
+    if (GetNodeIdentity().role !== 'creator' || !samePublicKey(key.signer, policy.accountableNode.publicKey)) {
         throw new Error(`This node (${GetNodeIdentity().nodeId}) is not the bootstrap policy Accountable Node ${policy.accountableNode.nodeId}`);
     }
 }
@@ -232,7 +231,7 @@ async function submit(tx: Transaction, operation: string): Promise<void> {
 
 /** A BOOTSTRAP_CALL signed by the Accountable Node */
 async function bootstrapCall(key: AccountableNodeKey, contract: string, method: string, data: unknown): Promise<void> {
-    const tx = await createTransaction({ type: TxType.BOOTSTRAP_CALL, from: key.address, to: contract, amount: '0', asset: 'SBRIT', method, data, publickey: key.publicKey, privatekey: key.privateKey });
+    const tx = await createTransaction({ type: TxType.BOOTSTRAP_CALL, from: key.address, to: contract, amount: '0', asset: 'SBRIT', method, data, signer: key.signer });
     await submit(tx, `${method} at ${contract}`);
 }
 
@@ -261,15 +260,15 @@ async function WaitForValidators(): Promise<void> {
 async function DeploySystemContracts(key: AccountableNodeKey): Promise<void> {
     for (const contract of SYSTEM_CONTRACTS) {
         console.log(`\nDeploying ${contract.name}...`);
-        const address = createContractAddress(contract.file, key.publicKey, ChainId());
-        const tx = await createTransaction({ type: TxType.BOOTSTRAP_DEPLOY, from: key.address, to: address, amount: '0', asset: 'SBRIT', publickey: key.publicKey, privatekey: key.privateKey, contractCodePath: contract.file });
+        const address = createContractAddress(contract.file, key.signer, ChainId());
+        const tx = await createTransaction({ type: TxType.BOOTSTRAP_DEPLOY, from: key.address, to: address, amount: '0', asset: 'SBRIT', signer: key.signer, contractCodePath: contract.file });
         await submit(tx, `Deploy ${contract.name}`);
         await waitUntil(`${contract.name} in the contract registry`, async () => (await Store.get(NSkey.contractByName(contract.name))) !== undefined, TX_WAIT_MS);
         console.log(`${contract.name} deployed at ${address}`);
     }
-    state.governance = createContractAddress(ContractFiles.GOVERNANCE, key.publicKey, ChainId());
-    state.accountableNode = createContractAddress(ContractFiles.ACCOUNTABLE_NODE, key.publicKey, ChainId());
-    state.validator = createContractAddress(ContractFiles.VALIDATOR, key.publicKey, ChainId());
+    state.governance = createContractAddress(ContractFiles.GOVERNANCE, key.signer, ChainId());
+    state.accountableNode = createContractAddress(ContractFiles.ACCOUNTABLE_NODE, key.signer, ChainId());
+    state.validator = createContractAddress(ContractFiles.VALIDATOR, key.signer, ChainId());
 }
 
 /** The three contracts' initialize, once each */
@@ -304,6 +303,8 @@ async function RegisterAccountableNode(key: AccountableNodeKey, policy: Bootstra
         throw new Error(`The application nodeId ${applicationData.nodeId} is not the bootstrap policy Accountable Node ${policy.accountableNode.nodeId}`);
     }
     state.nodeId = applicationData.nodeId;
+    // The application file writes each public key as its key string; the contract takes the key object
+    applicationData.publicKeys = (applicationData.publicKeys ?? []).map((text: string) => decodePublicKey(text));
     await bootstrapCall(key, requireAddress(state.accountableNode, 'accountable node contract'), 'register', applicationData);
     await waitUntil('the Accountable Node application', async () => (await Store.get(NSkey.accountableNodeData(applicationData.nodeId))) !== undefined, TX_WAIT_MS);
 }
@@ -339,7 +340,7 @@ async function RequestAccountableNodeApproval(policy: BootstrapPolicy): Promise<
         throw new Error(`The approval sender ${policy.approvalSender} is not a bootstrap policy validator`);
     }
     const nodeId = requireAddress(state.nodeId, 'Accountable Node id');
-    const unsignedTx = await new BootstrapCallTxCreator().createUnsignedTx({ type: TxType.BOOTSTRAP_CALL, from: createUserAddress(Buffer.from(sender.publicKey, 'hex')), to: requireAddress(state.accountableNode, 'accountable node contract'), amount: '0', asset: 'SBRIT', method: 'approveApplication', data: { nodeId } });
+    const unsignedTx = await new BootstrapCallTxCreator().createUnsignedTx({ type: TxType.BOOTSTRAP_CALL, from: createUserAddress(sender.publicKey), to: requireAddress(state.accountableNode, 'accountable node contract'), amount: '0', asset: 'SBRIT', method: 'approveApplication', data: { nodeId } });
     const record = await createPending(unsignedTx);
     state.approvalId = record.id;
     console.log(`\nGenesis approval ${record.id} parked: ${record.thresholdM} of ${record.authorizedSigners.length} validator signatures needed, the approval sender ${policy.approvalSender} among them`);

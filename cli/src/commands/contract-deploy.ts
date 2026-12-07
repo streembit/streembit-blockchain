@@ -10,7 +10,7 @@ import { CommandDef } from './index';
 import { parseArgs } from '../utils/args';
 import { printLine, printError, toErrorMessage } from '../utils/output';
 import { ChainId } from '../../../node/src/common/services/config';
-import { createContractAddress } from 'streembit-bc-sdk';
+import { createContractAddress, decodePublicKey, decodeSecret } from 'streembit-bc-sdk';
 import { DeployContractTx } from '../../../node/src/core/transaction/Transaction';
 
 function ensurePrefixedPath(codePath: string): void {
@@ -25,7 +25,7 @@ function ensurePrefixedPath(codePath: string): void {
 export const contractDeployCommand: CommandDef = {
     name: 'contract-deploy',
     summary: 'Deploy a compiled smart contract (TxType.CONTRACT).',
-    usage: 'contract-deploy --from <address> --public-key <hex> --private-key <hex> --code <dist/...js>',
+    usage: 'contract-deploy --from <address> --public-key <public key string> --private-key <secret string> --code <dist/...js>',
     handler: async (args: string[]) => {
         try {
             const { options } = parseArgs(args);
@@ -48,16 +48,18 @@ export const contractDeployCommand: CommandDef = {
 
             ensurePrefixedPath(codePath!);
 
+            // The key strings a person gives, read once into the key pair; the transaction creator checks the pair
+            const signer = { ...decodePublicKey(publicKey!), keysecret: decodeSecret(privateKey!).keysecret };
+
             const chainId = ChainId();
-            const contractAddress = createContractAddress(codePath!, publicKey!, chainId);
+            const contractAddress = createContractAddress(codePath!, signer, chainId);
 
             printLine(`Derived contract address: ${contractAddress}`);
 
             const deployResult = await DeployContractTx(
                 from!,
                 contractAddress,
-                publicKey!,
-                privateKey!,
+                signer,
                 codePath!
             );
 

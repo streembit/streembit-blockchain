@@ -20,27 +20,27 @@ import type { BlockNotApplied } from '../../../../../node/src/common/types/nodeT
 import { Validator } from '../../../../../node/src/consensus/validators/Validator';
 import { computeBlockHash, createApprovedBlock } from '../../../../../node/src/core/block/Block';
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
-import { generateKeyPair, createUserAddress, buildTransferTx, computeTxId, signTransaction, SoftwareSigner, encodeDeterministic, decodeDeterministic } from 'streembit-bc-sdk';
-import { NSkey, AssetId, AccountableNodeStatus } from 'streembit-bc-types';
-import type { Transaction, NodeIdentity } from 'streembit-bc-types';
+import { createKeyPair, createUserAddress, buildTransferTx, computeTxId, signTransaction, encodeDeterministic, decodeDeterministic } from 'streembit-bc-sdk';
+import { NSkey, AssetId, AccountableNodeStatus, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import type { Transaction, SignerPublicKey, TxSignParam } from 'streembit-bc-types';
 
 const TIMESTAMP = 1760700000000;
 const PARENT = 'ef'.repeat(32);
-const attestor = generateKeyPair();
-const ATTESTOR = createUserAddress(attestor.publicKey);
-const alice = generateKeyPair();
-const ALICE = createUserAddress(alice.publicKey);
-const bob = generateKeyPair();
-const BOB = createUserAddress(bob.publicKey);
-const CAROL = createUserAddress(generateKeyPair().publicKey);
+const attestor = createKeyPair(SCHEME_SECP256K1);
+const ATTESTOR = createUserAddress(attestor);
+const alice = createKeyPair(SCHEME_SECP256K1);
+const ALICE = createUserAddress(alice);
+const bob = createKeyPair(SCHEME_SECP256K1);
+const BOB = createUserAddress(bob);
+const CAROL = createUserAddress(createKeyPair(SCHEME_SECP256K1));
 // The creator of every received block: the ACTIVE Accountable Node 'creator', signing with its registered key
-const creatorKeys = generateKeyPair();
-const creator = { nodeId: 'creator', role: 'creator', publicKey: creatorKeys.publicKey, privateKey: creatorKeys.privateKey } as NodeIdentity;
+const creatorKeys = createKeyPair(SCHEME_SECP256K1);
+const publicKeyOf = (pair: TxSignParam): SignerPublicKey => ({ keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme });
 
-async function transfer(keys: { publicKey: string; privateKey: string }, to: string, amount: string, sequence: number): Promise<Transaction> {
-    const from = createUserAddress(keys.publicKey);
+async function transfer(keys: TxSignParam, to: string, amount: string, sequence: number): Promise<Transaction> {
+    const from = createUserAddress(keys);
     const unsigned = buildTransferTx({ chainId: ChainId(), version: Version(), from, to, amount, asset: AssetId.SBRIT, sequence, timestamp: TIMESTAMP + sequence });
-    return signTransaction(unsigned, [new SoftwareSigner(keys.privateKey)]);
+    return signTransaction(unsigned, [keys]);
 }
 
 async function balance(address: string): Promise<string> {
@@ -55,9 +55,9 @@ async function freshState(): Promise<void> {
     await Store.put(NSkey.metaTip(), encodeDeterministic(PARENT));
     await Store.put(NSkey.genesisTimestamp(), encodeDeterministic(String(TIMESTAMP - 1000)));
     // The creator is an admitted Accountable Node with a deposit covering the transfers (D >= 2 x TV)
-    await Store.put(NSkey.accountableNodeData('creator'), Buffer.from(JSON.stringify({ nodeId: 'creator', status: AccountableNodeStatus.ACTIVE, publicKeys: [creatorKeys.publicKey.toLowerCase()], deposit: { amount: '1000000', depositFrom: '' } })));
+    await Store.put(NSkey.accountableNodeData('creator'), Buffer.from(JSON.stringify({ nodeId: 'creator', status: AccountableNodeStatus.ACTIVE, publicKeys: [publicKeyOf(creatorKeys)], deposit: { amount: '1000000', depositFrom: '' } })));
     // The attester of every block: an ACTIVE validator of the chain state
-    await Store.put(NSkey.validatorData('validator1'), Buffer.from(JSON.stringify({ vid: 'validator1', publicKeys: [attestor.publicKey.toLowerCase()], status: 'ACTIVE' })));
+    await Store.put(NSkey.validatorData('validator1'), Buffer.from(JSON.stringify({ vid: 'validator1', publicKeys: [publicKeyOf(attestor)], status: 'ACTIVE' })));
     await Store.put(NSkey.accountBalance(ALICE, AssetId.SBRIT), encodeDeterministic('100'));
 }
 
@@ -110,13 +110,13 @@ describe('BlockPass.checkAndApply - one pass on every node', () => {
         ]));
 
         // The validator: verifies the signatures itself, same verdicts, keeps nothing
-        const validator = new Validator('validator1', attestor.publicKey, attestor.privateKey);
+        const validator = new Validator('validator1', attestor);
         const attestation = await validator.validateSet(1, PARENT, txs, 'creator');
         expect(attestation.verdicts).toEqual([{ txid: txids[0], valid: true }]);
         expect(await balance(ALICE)).toBe('100');
 
         // The receiver: applies the creator's signed block through the same pass and commits it
-        const block = createApprovedBlock(txs, creator, PARENT, attestation);
+        const block = await createApprovedBlock(txs, 'creator', creatorKeys, PARENT, attestation);
         await new EngineValidator().ApplyInboundBlock(inboundEnvelope(block, 2, await expectedStateHash(txs, ATTESTOR)));
         expect(await balance(ALICE)).toBe('94.99');
         expect(await balance(BOB)).toBe('5');
@@ -164,8 +164,8 @@ describe('BlockPass.checkAndApply - one pass on every node', () => {
     it('a receiving node rejects a block with one failing transaction and writes nothing', async () => {
         await freshState();
         const txs = [await transfer(alice, BOB, '500', 1)];
-        const chainKey = new Validator('validator1', attestor.publicKey, attestor.privateKey);
-        const block = createApprovedBlock(txs, creator, PARENT, chainKey.signSet(1, PARENT, txs.map(t => ({ txid: computeTxId(t), valid: true }))));
+        const chainKey = new Validator('validator1', attestor);
+        const block = await createApprovedBlock(txs, 'creator', creatorKeys, PARENT, await chainKey.signSet(1, PARENT, txs.map(t => ({ txid: computeTxId(t), valid: true }))));
 
         await expect(new EngineValidator().ApplyInboundBlock(inboundEnvelope(block, 2, '00'.repeat(32)))).rejects.toThrow('Insufficient balance');
 
@@ -180,8 +180,8 @@ describe('BlockPass.checkAndApply - one pass on every node', () => {
 
         // Attested by validator1, ACTIVE in the chain state
         const txs = [await transfer(alice, BOB, '5', 1)];
-        const chainKey = new Validator('validator1', attestor.publicKey, attestor.privateKey);
-        const attested = createApprovedBlock(txs, creator, PARENT, chainKey.signSet(1, PARENT, txs.map(t => ({ txid: computeTxId(t), valid: true }))));
+        const chainKey = new Validator('validator1', attestor);
+        const attested = await createApprovedBlock(txs, 'creator', creatorKeys, PARENT, await chainKey.signSet(1, PARENT, txs.map(t => ({ txid: computeTxId(t), valid: true }))));
 
         // A block without the hash of its state writes is never applied
         await expect(new EngineValidator().ApplyInboundBlock(inboundEnvelope(attested, 2))).rejects.toThrow('carries no state hash');
@@ -196,9 +196,9 @@ describe('BlockPass.checkAndApply - one pass on every node', () => {
 
         // Attested by a key no ACTIVE validator holds, with no bootstrap policy recorded: ineligible
         await freshState();
-        const stranger = generateKeyPair();
-        const strangerSigner = new Validator('validator9', stranger.publicKey, stranger.privateKey);
-        const refused = createApprovedBlock(txs, creator, PARENT, strangerSigner.signSet(1, PARENT, txs.map(t => ({ txid: computeTxId(t), valid: true }))));
+        const stranger = createKeyPair(SCHEME_SECP256K1);
+        const strangerSigner = new Validator('validator9', stranger);
+        const refused = await createApprovedBlock(txs, 'creator', creatorKeys, PARENT, await strangerSigner.signSet(1, PARENT, txs.map(t => ({ txid: computeTxId(t), valid: true }))));
 
         await expect(new EngineValidator().ApplyInboundBlock(inboundEnvelope(refused, 2, '00'.repeat(32)))).rejects.toThrow('not an ACTIVE validator');
         expect(await Store.getBlocksCount()).toBe(1);
@@ -207,8 +207,8 @@ describe('BlockPass.checkAndApply - one pass on every node', () => {
     it('the state hash: the same block gives the same hash on the creator and the receiver, a different one rejects the block', async () => {
         await freshState();
         const txs = [await transfer(alice, BOB, '5', 1)];
-        const chainKey = new Validator('validator1', attestor.publicKey, attestor.privateKey);
-        const block = createApprovedBlock(txs, creator, PARENT, chainKey.signSet(1, PARENT, txs.map(t => ({ txid: computeTxId(t), valid: true }))));
+        const chainKey = new Validator('validator1', attestor);
+        const block = await createApprovedBlock(txs, 'creator', creatorKeys, PARENT, await chainKey.signSet(1, PARENT, txs.map(t => ({ txid: computeTxId(t), valid: true }))));
         const hash = computeBlockHash(block);
 
         // The creator's pass gives the hash over the block's state writes, which it sends with the block
@@ -230,7 +230,7 @@ describe('BlockPass.checkAndApply - one pass on every node', () => {
 
     it('a receiving node announces every block it cannot apply with its height, hash and reason, keeps no state about it, and applies a good block afterwards', async () => {
         await freshState();
-        const chainKey = new Validator('validator1', attestor.publicKey, attestor.privateKey);
+        const chainKey = new Validator('validator1', attestor);
         const sign = (txs: Transaction[]) => chainKey.signSet(1, PARENT, txs.map(t => ({ txid: computeTxId(t), valid: true })));
         const engine = new EngineValidator();
         const failures: BlockNotApplied[] = [];
@@ -241,7 +241,7 @@ describe('BlockPass.checkAndApply - one pass on every node', () => {
             // A forged signature: the block is not applied and that is announced
             const good = await transfer(alice, BOB, '5', 1);
             const forged = { ...good, amount: '6' } as Transaction;
-            const badSignature = createApprovedBlock([forged], creator, PARENT, sign([forged]));
+            const badSignature = await createApprovedBlock([forged], 'creator', creatorKeys, PARENT, await sign([forged]));
             await expect(engine.ApplyInboundBlock(inboundEnvelope(badSignature, 2, '00'.repeat(32)))).rejects.toThrow('Invalid signature');
             expect(failures.length).toBe(1);
             expect(failures[0]).toMatchObject({ height: 2, hash: computeBlockHash(badSignature) });
@@ -249,7 +249,7 @@ describe('BlockPass.checkAndApply - one pass on every node', () => {
 
             // The pass rejects a block, and rejects it again when it arrives again: announced at every try
             const tooMuch = [await transfer(alice, BOB, '500', 1)];
-            const rejected = createApprovedBlock(tooMuch, creator, PARENT, sign(tooMuch));
+            const rejected = await createApprovedBlock(tooMuch, 'creator', creatorKeys, PARENT, await sign(tooMuch));
             await expect(engine.ApplyInboundBlock(inboundEnvelope(rejected, 2, '00'.repeat(32)))).rejects.toThrow('Insufficient balance');
             await expect(engine.ApplyInboundBlock(inboundEnvelope(rejected, 2, '00'.repeat(32)))).rejects.toThrow('Insufficient balance');
             expect(failures.length).toBe(3);
@@ -260,7 +260,7 @@ describe('BlockPass.checkAndApply - one pass on every node', () => {
 
             // The engine remembers nothing of it: a block that applies is applied, and nothing is announced
             const fine = [await transfer(alice, BOB, '5', 1)];
-            const applicable = createApprovedBlock(fine, creator, PARENT, sign(fine));
+            const applicable = await createApprovedBlock(fine, 'creator', creatorKeys, PARENT, await sign(fine));
             await engine.ApplyInboundBlock(inboundEnvelope(applicable, 2, await expectedStateHash(fine, ATTESTOR)));
             expect(failures.length).toBe(3);
             expect(await Store.getBlocksCount()).toBe(2);
@@ -273,18 +273,17 @@ describe('BlockPass.checkAndApply - one pass on every node', () => {
     it('a receiving node refuses a block whose creator key is not registered for the Accountable Node, and a block without a creator signature', async () => {
         await freshState();
         const txs = [await transfer(alice, BOB, '5', 1)];
-        const chainKey = new Validator('validator1', attestor.publicKey, attestor.privateKey);
-        const attestation = chainKey.signSet(1, PARENT, txs.map(t => ({ txid: computeTxId(t), valid: true })));
+        const chainKey = new Validator('validator1', attestor);
+        const attestation = await chainKey.signSet(1, PARENT, txs.map(t => ({ txid: computeTxId(t), valid: true })));
 
         // Signed by a key the Accountable Node 'creator' never registered: the signature verifies, the key is not the node's
-        const strangerKeys = generateKeyPair();
-        const stranger = { nodeId: 'creator', role: 'creator', publicKey: strangerKeys.publicKey, privateKey: strangerKeys.privateKey } as NodeIdentity;
-        const forged = createApprovedBlock(txs, stranger, PARENT, attestation);
+        const strangerKeys = createKeyPair(SCHEME_SECP256K1);
+        const forged = await createApprovedBlock(txs, 'creator', strangerKeys, PARENT, attestation);
         await expect(new EngineValidator().ApplyInboundBlock(inboundEnvelope(forged, 2, '00'.repeat(32)))).rejects.toThrow('not an ACTIVE Accountable Node signing with a registered key');
 
         // The registered key in the header, no signature
-        const unsigned = createApprovedBlock(txs, creator, PARENT, attestation);
-        unsigned.header.creatorApproval.signature = '';
+        const unsigned = await createApprovedBlock(txs, 'creator', creatorKeys, PARENT, attestation);
+        unsigned.header.creatorApproval.signature = [];
         await expect(new EngineValidator().ApplyInboundBlock(inboundEnvelope(unsigned, 2, '00'.repeat(32)))).rejects.toThrow('carries no creator signature');
         expect(await Store.getBlocksCount()).toBe(1);
     });
@@ -292,21 +291,21 @@ describe('BlockPass.checkAndApply - one pass on every node', () => {
     it('while the bootstrap is open a receiving node accepts the bootstrap policy Accountable Node as the creator, and nobody else', async () => {
         await freshState();
         // The Accountable Node is registered but not ACTIVE yet; the policy names it with its key
-        await Store.put(NSkey.accountableNodeData('creator'), Buffer.from(JSON.stringify({ nodeId: 'creator', status: AccountableNodeStatus.APPLICATION_PENDING, publicKeys: [creatorKeys.publicKey.toLowerCase()], deposit: { amount: '1000000', depositFrom: '' } })));
+        await Store.put(NSkey.accountableNodeData('creator'), Buffer.from(JSON.stringify({ nodeId: 'creator', status: AccountableNodeStatus.APPLICATION_PENDING, publicKeys: [publicKeyOf(creatorKeys)], deposit: { amount: '1000000', depositFrom: '' } })));
         const txs = [await transfer(alice, BOB, '5', 1)];
-        const chainKey = new Validator('validator1', attestor.publicKey, attestor.privateKey);
-        const block = createApprovedBlock(txs, creator, PARENT, chainKey.signSet(1, PARENT, txs.map(t => ({ txid: computeTxId(t), valid: true }))));
+        const chainKey = new Validator('validator1', attestor);
+        const block = await createApprovedBlock(txs, 'creator', creatorKeys, PARENT, await chainKey.signSet(1, PARENT, txs.map(t => ({ txid: computeTxId(t), valid: true }))));
 
         // No policy recorded and the node not ACTIVE: refused
         await expect(new EngineValidator().ApplyInboundBlock(inboundEnvelope(block, 2, '00'.repeat(32)))).rejects.toThrow('not an ACTIVE Accountable Node signing with a registered key');
 
         // The policy names another key for the node: refused
-        const policy = { accountableNode: { nodeId: 'creator', publicKey: generateKeyPair().publicKey }, validators: [{ validatorId: 'validator1', publicKey: attestor.publicKey }], approvalThreshold: 1, approvalSender: 'validator1' };
+        const policy = { accountableNode: { nodeId: 'creator', publicKey: publicKeyOf(createKeyPair(SCHEME_SECP256K1)) }, validators: [{ validatorId: 'validator1', publicKey: publicKeyOf(attestor) }], approvalThreshold: 1, approvalSender: 'validator1' };
         await Store.put(NSkey.bootstrapPolicy(), Buffer.from(JSON.stringify(policy)));
         await expect(new EngineValidator().ApplyInboundBlock(inboundEnvelope(block, 2, '00'.repeat(32)))).rejects.toThrow('not an ACTIVE Accountable Node signing with a registered key');
 
         // The policy names the node with its key: accepted
-        policy.accountableNode.publicKey = creatorKeys.publicKey;
+        policy.accountableNode.publicKey = publicKeyOf(creatorKeys);
         await Store.put(NSkey.bootstrapPolicy(), Buffer.from(JSON.stringify(policy)));
         await new EngineValidator().ApplyInboundBlock(inboundEnvelope(block, 2, await expectedStateHash(txs, ATTESTOR)));
         expect(await Store.getBlocksCount()).toBe(2);

@@ -18,12 +18,12 @@ import { createSignedRequestHeaders } from '../../../../../node/src/api/rest/aut
 import { ContractCallTxCreator } from '../../../../../node/src/core/transaction/txcreators/ContractCallTxCreator';
 import { ContractCallTxValidator } from '../../../../../node/src/core/transaction/validators/ContractCallTxValidator';
 import { isThresholdReached, collectedSignatures } from '../../../../../node/src/coordinator/pendingstore';
-import { initRegistry, getCurrentNodeIdentity } from '../../../../../node/src/common/services/registry';
-import { generateKeyPair } from 'streembit-bc-sdk';
+import { initRegistry, getCurrentNodeIdentity, getCurrentNodeKey } from '../../../../../node/src/common/services/registry';
+import { createKeyPair, encodePublicKey } from 'streembit-bc-sdk';
 import { createUserAddress, createContractAddress } from 'streembit-bc-sdk';
 import { encodeDeterministic, encodeDeterministicJSON } from 'streembit-bc-sdk';
-import { NSkey, ContractLocation } from 'streembit-bc-types';
-import type { ContractCallTransaction, TxSignParam, NodeIdentity, PendingMultisigTx, TransactionSignature, MultisigCreateRequest, MultisigSignatureUpload, MultisigSubmission } from 'streembit-bc-types';
+import { NSkey, ContractLocation, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import type { ContractCallTransaction, TxSignParam, SignerPublicKey, NodeIdentity, PendingMultisigTx, TransactionSignature, MultisigCreateRequest, MultisigSignatureUpload, MultisigSubmission } from 'streembit-bc-types';
 import type { FastifyInstance } from 'fastify';
 
 const PORT = 19977;
@@ -43,12 +43,16 @@ interface PublicAnswer {
 }
 
 function makeSigner(): TxSignParam {
-    const pair = generateKeyPair();
-    return { publickey: pair.publicKey, privatekey: pair.privateKey };
+    return createKeyPair(SCHEME_SECP256K1);
+}
+
+/** The public key of a pair, alone */
+function publicKeyOf(pair: TxSignParam): SignerPublicKey {
+    return { keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme };
 }
 
 /** A contract that records its own signer policy: the given signers, threshold two */
-async function seedContract(contract: string, signers: string[], from: string): Promise<void> {
+async function seedContract(contract: string, signers: SignerPublicKey[], from: string): Promise<void> {
     await Store.put(NSkey.genesisTimestamp(), encodeDeterministic((Date.now() - 60_000).toString()));
     await Store.put(NSkey.accountMeta(contract), encodeDeterministic(JSON.stringify({
         type: 'contract', cid: contract, codeHash: CODE_HASH, sandboxHash: SANDBOX_HASH, location: ContractLocation.FS, version: 1
@@ -106,21 +110,21 @@ describe('Multisig routes', () => {
         await initRegistry();
         identity = await getCurrentNodeIdentity();
         initTestConfig('multisig-routes', {
-            peers: [{ nodeId: SELF, name: 'Signer and Accountable Node', roles: ['creator'], baseUrl, publicKey: identity.publicKey }]
+            peers: [{ nodeId: SELF, name: 'Signer and Accountable Node', roles: ['creator'], baseUrl, publicKey: encodePublicKey(identity.publicKey) }]
         });
         await initRegistry();
         // The multisig write routes ask the cluster service whether this machine is the active one
         await initCluster();
         await joinCluster();
         identity = await getCurrentNodeIdentity();
-        sender = { publickey: identity.publicKey, privatekey: identity.privateKey as string };
+        sender = await getCurrentNodeKey();
 
         const db = await Store.makeStorage('memory', { type: 'memory' });
         Store.configureStorage(db);
 
-        senderAddress = createUserAddress(Buffer.from(identity.publicKey, 'hex'));
+        senderAddress = createUserAddress(identity.publicKey);
         contract = createContractAddress('dist/node/smart-contracts/test/multisig_test_contract.js', identity.publicKey, 1337);
-        await seedContract(contract, [sender.publickey, signer2.publickey, signer3.publickey], senderAddress);
+        await seedContract(contract, [publicKeyOf(sender), publicKeyOf(signer2), publicKeyOf(signer3)], senderAddress);
 
         server = buildExternalServer();
         await server.listen({ port: PORT, host: '127.0.0.1' });
@@ -149,7 +153,7 @@ describe('Multisig routes', () => {
         expect(wrongBytes.text).toContain('does not verify');
 
         // Nothing was parked: the sender's slot is free
-        const listed = await publicCall('GET', `/api/v1/multisig?signer=${sender.publickey}`);
+        const listed = await publicCall('GET', `/api/v1/multisig?signer=${encodePublicKey(sender)}`);
         expect(listed.records).toHaveLength(0);
     });
 
@@ -162,7 +166,7 @@ describe('Multisig routes', () => {
         expect(record.status).toBe('pending');
         expect(record.contract).toBe(contract);
         expect(record.thresholdM).toBe(2);
-        expect(record.authorizedSigners).toEqual([sender.publickey, signer2.publickey, signer3.publickey]);
+        expect(record.authorizedSigners).toEqual([publicKeyOf(sender), publicKeyOf(signer2), publicKeyOf(signer3)]);
         expect(record.signatures.map(s => s.publickey)).toEqual([sender.publickey]);
         expect(record.unsignedTx.from).toBe(senderAddress);
         expect(created.submission).toBeUndefined();
@@ -174,15 +178,15 @@ describe('Multisig routes', () => {
     });
 
     it('lists the records of a signer key and fetches one by id', async () => {
-        const forSigner = await publicCall('GET', `/api/v1/multisig?signer=${signer2.publickey}&status=pending`);
+        const forSigner = await publicCall('GET', `/api/v1/multisig?signer=${encodePublicKey(signer2)}&status=pending`);
         expect(forSigner.status).toBe(200);
         expect(forSigner.records!.map(r => r.id)).toEqual([recordId]);
 
-        const forOutsider = await publicCall('GET', `/api/v1/multisig?signer=${outsider.publickey}`);
+        const forOutsider = await publicCall('GET', `/api/v1/multisig?signer=${encodePublicKey(outsider)}`);
         expect(forOutsider.records).toHaveLength(0);
 
-        expect((await publicCall('GET', '/api/v1/multisig')).text).toContain('signer must be a compressed public key');
-        expect((await publicCall('GET', `/api/v1/multisig?signer=${signer2.publickey}&status=open`)).text).toContain('Invalid status filter');
+        expect((await publicCall('GET', '/api/v1/multisig')).text).toContain('signer must be a public key string');
+        expect((await publicCall('GET', `/api/v1/multisig?signer=${encodePublicKey(signer2)}&status=open`)).text).toContain('Invalid status filter');
 
         const fetched = await publicCall('GET', `/api/v1/multisig/${recordId}`);
         expect(fetched.record!.id).toBe(recordId);
@@ -213,7 +217,7 @@ describe('Multisig routes', () => {
 
         // The assembled transaction carries both signatures, the sender's among them, so ownership holds
         const signedTx = await creator.combineTxWithSigs(complete.unsignedTx, collectedSignatures(complete));
-        expect(signedTx.signature.map(s => s.publickey)).toEqual([sender.publickey, signer2.publickey]);
+        expect(signedTx.signature.map(s => s.publickey[0])).toEqual([sender.publickey[0], signer2.publickey[0]].sort());
         expect(await new ContractCallTxValidator().ValidateTx(signedTx)).toBe(true);
 
         // A submitted record takes no more signatures and is not submitted again
@@ -223,7 +227,7 @@ describe('Multisig routes', () => {
 
     it('refuses to submit below the threshold and marks a record stale when the sender sequence moved', async () => {
         // A second record for another sender, with the sender's signature only
-        const secondSender = createUserAddress(Buffer.from(signer3.publickey, 'hex'));
+        const secondSender = createUserAddress(signer3);
         await Store.put(NSkey.accountSequence(secondSender), encodeDeterministic('0'));
         const secondTx = await CreateUnsignedMultisigTx(secondSender, contract, 'SBRIT', 'transfer', { to: senderAddress, amount: '2' });
         const second = await publicCall('POST', '/api/v1/multisig', { unsignedTx: secondTx, signature: await signatureOf(secondTx, signer3) });
@@ -240,7 +244,7 @@ describe('Multisig routes', () => {
         expect(auto.submission?.reason).toContain('sequence moved');
 
         // The stale record is out of the pending list and cannot be submitted
-        const pending = await publicCall('GET', `/api/v1/multisig?signer=${signer2.publickey}&status=pending`);
+        const pending = await publicCall('GET', `/api/v1/multisig?signer=${encodePublicKey(signer2)}&status=pending`);
         expect(pending.records!.map(r => r.id)).not.toContain(third.record!.id);
         expect((await publicCall('POST', `/api/v1/multisig/${third.record!.id}/submit`, {})).text).toContain('is stale');
     });
@@ -280,7 +284,7 @@ describe('Multisig routes', () => {
         await server!.close();
         baseUrl = `http://127.0.0.1:${ROLE_TEST_PORT}`;
         initTestConfig('multisig-routes', {
-            peers: [{ nodeId: SELF, name: 'Public only', roles: ['public'], baseUrl, publicKey: identity.publicKey }]
+            peers: [{ nodeId: SELF, name: 'Public only', roles: ['public'], baseUrl, publicKey: encodePublicKey(identity.publicKey) }]
         });
         await initRegistry();
         server = buildExternalServer();

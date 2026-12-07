@@ -5,6 +5,7 @@
 
 import eventBus from 'streembit-bc-events';
 import { NSkey } from 'streembit-bc-types';
+import type { SignerPublicKey } from 'streembit-bc-types';
 
 /**
  * Core service caller - handles all event-based communication
@@ -56,12 +57,19 @@ export const storage = {
 
 /**
  * Crypto service facade
- * Smart contracts can verify signatures and hash data, but cannot sign (no private keys in contracts)
+ * Smart contracts can verify signatures and hash data, but cannot sign (no private keys in contracts).
+ * A public key is the key object (the scheme and its keys); a signature is the list of the scheme's signatures.
  */
 export const crypto = {
-    verify: (data: any, signature: any, publicKey: string): Promise<boolean> =>
+    verify: (data: any, signature: string[], publicKey: SignerPublicKey): Promise<boolean> =>
         callService('crypto', 'verify', { data, signature, publicKey }),
-    hash: (data: any): Promise<string> => callService('crypto', 'hash', { data })
+    hash: (data: any): Promise<string> => callService('crypto', 'hash', { data }),
+    /** True when the public key is carried itself and is well formed for its scheme */
+    isPublicKey: (publicKey: SignerPublicKey): Promise<boolean> =>
+        callService('crypto', 'isPublicKey', { publicKey }),
+    /** The public key as its one string, which carries its scheme: equal strings are the same key. Fails for a key that is not well formed. */
+    publicKeyString: (publicKey: SignerPublicKey): Promise<string> =>
+        callService('crypto', 'publicKeyString', { publicKey })
 };
 
 /**
@@ -113,10 +121,10 @@ export const transaction = {
 export const address = {
     isBitcoinAddress: (value: string, network: string): Promise<boolean> =>
         callService('address', 'isBitcoinAddress', { address: value, network }),
-    ownsAddress: (value: string, publicKey: string): Promise<boolean> =>
+    ownsAddress: (value: string, publicKey: SignerPublicKey): Promise<boolean> =>
         callService('address', 'ownsAddress', { address: value, publicKey }),
     /** The SBRIT address of a public key */
-    ofPublicKey: (publicKey: string): Promise<string> =>
+    ofPublicKey: (publicKey: SignerPublicKey): Promise<string> =>
         callService('address', 'ofPublicKey', { publicKey })
 };
 
@@ -157,15 +165,15 @@ export const registry = {
     accountableNodeIdOfAddress: (address: string): Promise<string | null> =>
         callService('registry', 'accountableNodeIdOfAddress', { address }),
     /** The registered key of the Accountable Node that owns the address; null when the node or such a key does not exist */
-    accountableNodeKeyOfAddress: (nodeId: string, address: string): Promise<string | null> =>
+    accountableNodeKeyOfAddress: (nodeId: string, address: string): Promise<SignerPublicKey | null> =>
         callService('registry', 'accountableNodeKeyOfAddress', { nodeId, address }),
-    /** The public keys of the ACTIVE validators, in lowercase */
-    activeValidatorKeys: (): Promise<string[]> =>
+    /** The public keys of the ACTIVE validators */
+    activeValidatorKeys: (): Promise<SignerPublicKey[]> =>
         callService('registry', 'activeValidatorKeys', {}),
     /** The registered key of the validator that owns the address; null when the validator or such a key does not exist */
-    validatorKeyOfAddress: (validatorId: string, address: string): Promise<string | null> =>
+    validatorKeyOfAddress: (validatorId: string, address: string): Promise<SignerPublicKey | null> =>
         callService('registry', 'validatorKeyOfAddress', { validatorId, address }),
     /** True when the public key is a registered key of an ACTIVE Accountable Node */
-    isActiveAccountableNodeKey: (publicKey: string): Promise<boolean> =>
+    isActiveAccountableNodeKey: (publicKey: SignerPublicKey): Promise<boolean> =>
         callService('registry', 'isActiveAccountableNodeKey', { publicKey })
 };

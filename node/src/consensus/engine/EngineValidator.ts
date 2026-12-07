@@ -87,14 +87,14 @@ export class EngineValidator extends Engine {
         }
         // validateBlock verified the creator signature under the key the header carries; here that key is bound to the state
         const creator = block.header.creatorApproval;
-        if (!creator.signature) {
+        if (!Array.isArray(creator.signature) || creator.signature.length === 0) {
             throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, 'Block carries no creator signature', { creatorId: creator.creatorId });
         }
-        if (!(await isEligibleCreator(creator.creatorId, creator.creatorPubKey))) {
+        if (!(await isEligibleCreator(creator.creatorId, creator))) {
             throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, 'Block creator is not an ACTIVE Accountable Node signing with a registered key, nor the bootstrap policy Accountable Node', { creatorId: creator.creatorId });
         }
         const attestation = block.header.attestation;
-        if (!(await isEligibleAttester(attestation.validatorId, attestation.attestorPubKey))) {
+        if (!(await isEligibleAttester(attestation.validatorId, attestation))) {
             throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, 'Block attester is not an ACTIVE validator or a bootstrap policy validator', { validatorId: attestation.validatorId });
         }
 

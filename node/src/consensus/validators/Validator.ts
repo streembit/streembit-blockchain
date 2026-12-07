@@ -5,7 +5,7 @@
  * Used by the validator node (ValidatorNode).
  */
 
-import { Transaction, IValidator, SetAttestation, SetVerdict } from "streembit-bc-types";
+import { Transaction, IValidator, SetAttestation, SetVerdict, SignerPublicKey, TxSignParam } from "streembit-bc-types";
 import { createUserAddress, sign, computeTxId } from 'streembit-bc-sdk';
 import { computeSetAttestationHash } from '../../core/block/Block';
 import { newBlockView } from '../../storage';
@@ -18,19 +18,20 @@ import { createHash } from "crypto";
  */
 export class Validator implements IValidator {
     validatorId: string;
-    publicKey: string;
-    privateKey: string;
+    publicKey: SignerPublicKey;
+    keysecret: string;
     address: string;
     idHash: Buffer;
 
-    constructor(id: string, pubkey: string, privkey: string) {
-        if (!id || !pubkey) {
-            throw new Error(`Invalid parameters at Validator() constructor - id and pubkey required`);
+    /** key: the validator's key pair, its public key and the secret of it */
+    constructor(id: string, key: TxSignParam) {
+        if (!id || !key || !Array.isArray(key.publickey)) {
+            throw new Error(`Invalid parameters at Validator() constructor - id and key required`);
         }
         this.validatorId = id;
-        this.publicKey = pubkey;
-        this.privateKey = privkey;
-        this.address = createUserAddress(Buffer.from(pubkey, 'hex'));
+        this.publicKey = { keysource: key.keysource, publickey: key.publickey, scheme: key.scheme };
+        this.keysecret = key.keysecret;
+        this.address = createUserAddress(this.publicKey);
         this.idHash = createHash("md5").update(id).digest();
     }
 
@@ -38,18 +39,17 @@ export class Validator implements IValidator {
      * One signature per set over the set number, the parent block hash and the ordered verdicts; the
      * attestation the block header carries.
      */
-    public signSet(setNumber: number, parentHash: string, verdicts: SetVerdict[]): SetAttestation {
-        if (!this.privateKey || this.privateKey.length === 0) {
-            throw new Error('Cannot sign - no private key available for this validator');
+    public async signSet(setNumber: number, parentHash: string, verdicts: SetVerdict[]): Promise<SetAttestation> {
+        if (!this.keysecret || this.keysecret.length === 0) {
+            throw new Error('Cannot sign - no secret of the key available for this validator');
         }
-        const signature = sign(computeSetAttestationHash(setNumber, parentHash, verdicts), this.privateKey);
+        const envelope = await sign(computeSetAttestationHash(setNumber, parentHash, verdicts), { ...this.publicKey, keysecret: this.keysecret });
         return {
+            ...envelope,
             setNumber,
             parentHash,
             validatorId: this.validatorId,
-            attestorPubKey: this.publicKey,
-            verdicts,
-            signature
+            verdicts
         };
     }
 
@@ -71,7 +71,7 @@ export class Validator implements IValidator {
                 reasons[verdict.txid] = verdict.reason;
             }
         }
-        return { attestation: this.signSet(setNumber, parentHash, result.verdicts.map(v => ({ txid: v.txid, valid: v.valid }))), reasons };
+        return { attestation: await this.signSet(setNumber, parentHash, result.verdicts.map(v => ({ txid: v.txid, valid: v.valid }))), reasons };
     }
 
     /** The signed attestation of the set alone (IValidator) */

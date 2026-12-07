@@ -7,7 +7,7 @@ import { computeBlockHash, createApprovedBlock } from "../../core/block/Block";
 import eventBus, { EVENTS } from 'streembit-bc-events';
 import { AppError, ErrorCode } from '../../common/errors';
 import { logger } from '../../common/util/logger';
-import { getCurrentNodeIdentity } from '../../common/services/registry';
+import { getCurrentNodeIdentity, getCurrentNodeKey } from '../../common/services/registry';
 import { getTipHash, getBlocksCount, newBlockView, runPass } from '../../storage';
 import type { StateView, StateLogEntry } from '../../storage';
 import { attestSet, recordDisagreement, attesterFeeAddress } from '../validators/ValidatorService';
@@ -142,7 +142,7 @@ export class EngineActiveCreator extends Engine {
         requireActive();
 
         try {
-            const block = createApprovedBlock(pass.included, identity, parentHash, attestation);
+            const block = await createApprovedBlock(pass.included, identity.nodeId, await getCurrentNodeKey(), parentHash, attestation);
             await this.CommitBlock(block, view, pass.includedIds, pass.txLogs, pass.fees);
             for (const txid of pass.includedIds) {
                 this.respond(answered, txid, true);

@@ -2,11 +2,10 @@
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
 import * as Store from '../../../../../node/src/storage/index';
-import { validateAddress, isUserAddress, isContractAddress, createUserAddress, createContractAddress } from 'streembit-bc-sdk';
+import { createUserAddress, createKeyPair } from 'streembit-bc-sdk';
 import { getBalance, setBalance, hasBalance, credit, debit, getSequence, setSequence, incrementSequence, verifyNewSequence, transfer, getAccountMeta, setAccountMeta, accountExists, isContract, getAllBalances } from '../../../../../node/src/core/account/Account';
-import { AssetId } from 'streembit-bc-types';
+import { AssetId, SCHEME_SECP256K1 } from 'streembit-bc-types';
 import { AccountMeta, AccountType } from 'streembit-bc-types';
-import { ChainId } from '../../../../../node/src/common/services/config';
 
 describe('Account', () => {
     beforeAll(async () => {
@@ -20,7 +19,7 @@ describe('Account', () => {
     });
 
     describe('Balance Operations', () => {
-        const pubKey = new Uint8Array(33).fill(3);
+        const pubKey = createKeyPair(SCHEME_SECP256K1);
         const testAddress = createUserAddress(pubKey);
 
         it('getBalance returns "0" for non-existent account', async () => {
@@ -67,7 +66,7 @@ describe('Account', () => {
     });
 
     describe('Sequence Operations', () => {
-        const pubKey = new Uint8Array(33).fill(4);
+        const pubKey = createKeyPair(SCHEME_SECP256K1);
         const testAddress = createUserAddress(pubKey);
 
         it('getSequence returns 0 for new account', async () => {
@@ -100,8 +99,8 @@ describe('Account', () => {
     });
 
     describe('Transfer Operations', () => {
-        const fromPubKey = new Uint8Array(33).fill(5);
-        const toPubKey = new Uint8Array(33).fill(6);
+        const fromPubKey = createKeyPair(SCHEME_SECP256K1);
+        const toPubKey = createKeyPair(SCHEME_SECP256K1);
         const fromAddress = createUserAddress(fromPubKey);
         const toAddress = createUserAddress(toPubKey);
 
@@ -127,7 +126,7 @@ describe('Account', () => {
     });
 
     describe('Metadata Operations', () => {
-        const pubKey = new Uint8Array(33).fill(7);
+        const pubKey = createKeyPair(SCHEME_SECP256K1);
         const testAddress = createUserAddress(pubKey);
 
         it('getAccountMeta returns null for non-existent account', async () => {
@@ -150,7 +149,7 @@ describe('Account', () => {
 
         it('accountExists checks existence', async () => {
             // Use a fresh address not used in other tests
-            const freshPubKey = new Uint8Array(33).fill(99);
+            const freshPubKey = createKeyPair(SCHEME_SECP256K1);
             const freshAddress = createUserAddress(freshPubKey);
 
             expect(await accountExists(freshAddress)).toBe(false);
@@ -183,7 +182,7 @@ describe('Account', () => {
     });
 
     describe('Utility Functions', () => {
-        const pubKey = new Uint8Array(33).fill(8);
+        const pubKey = createKeyPair(SCHEME_SECP256K1);
         const testAddress = createUserAddress(pubKey);
 
         it('getAllBalances returns Map of all balances', async () => {
@@ -197,7 +196,7 @@ describe('Account', () => {
 
         it('getAllBalances returns empty Map for account with no balances', async () => {
             // Use a fresh address not used in other tests
-            const freshPubKey = new Uint8Array(33).fill(100);
+            const freshPubKey = createKeyPair(SCHEME_SECP256K1);
             const freshAddress = createUserAddress(freshPubKey);
 
             const balances = await getAllBalances(freshAddress);

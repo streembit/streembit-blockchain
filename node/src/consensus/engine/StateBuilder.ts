@@ -18,14 +18,6 @@ import { get, requireView } from '../../storage';
 import type { StateLogEntry } from '../../storage';
 import { encodeDeterministic, decodeDeterministic } from 'streembit-bc-sdk';
 
-// The log of the replication to the standby machines of the Accountable Node: batch/<height> holds the batch entry
-// of that block. TEMPORARY: a local key for the prototype; before the pull request it moves to streembit-bc-types
-// as NS.BLOCK_BATCH and NSkey.blockBatch(height), where all storage keys live.
-export const BLOCK_BATCH_PREFIX = 'batch/';
-export function blockBatchKey(height: number): string {
-    return `${BLOCK_BATCH_PREFIX}${height}`;
-}
-
 // Account keys are acct/<address>/balance/<asset> and acct/<address>/sequence
 const ACCOUNT_KEY_PREFIX = NSkey.accountMeta('').replace(/\/meta$/, '');
 
@@ -292,7 +284,7 @@ export class StateBuilder {
     public static addBlockBatch(entry: BlockBatchEntry): BatchOp {
         return {
             type: 'put',
-            key: blockBatchKey(entry.height),
+            key: NSkey.blockBatch(entry.height),
             value: encodeDeterministicJSON(entry)
         };
     }

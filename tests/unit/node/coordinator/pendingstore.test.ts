@@ -10,24 +10,25 @@ import { setupTests, cleanupTestEnvironment } from '../../../setup/testEnv';
 import '../../../../node/src/core/transaction/Transaction';
 import * as Store from '../../../../node/src/storage/index';
 import { ContractCallTxCreator } from '../../../../node/src/core/transaction/txcreators/ContractCallTxCreator';
-import { serializeForSigning, generateKeyPair, createUserAddress, createContractAddress, encodeDeterministicJSON, blake2b256, bytesToHex, hexToBytes, pendingTxId } from 'streembit-bc-sdk';
+import { serializeForSigning, createKeyPair, samePublicKey, createUserAddress, createContractAddress, encodeDeterministicJSON, blake2b256, bytesToHex, hexToBytes, pendingTxId } from 'streembit-bc-sdk';
 import { createPending, createPendingSigned, getPending, listPending, addSignature, isThresholdReached, isPendingExpired, collectedSignatures, markSubmitted, markStale, expireOverduePending, PENDING_MULTISIG_TTL_MS } from '../../../../node/src/coordinator/pendingstore';
-import { NSkey, TxType, AssetId, ContractLocation, ContractFiles, SBRIT_FEE_AMOUNT } from 'streembit-bc-types';
-import type { BootstrapCallTx, BootstrapPolicy, ContractCallTransaction, TxSignParam } from 'streembit-bc-types';
+import { NSkey, TxType, AssetId, ContractLocation, ContractFiles, SBRIT_FEE_AMOUNT, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import type { BootstrapCallTx, BootstrapPolicy, ContractCallTransaction, TxSignParam, SignerPublicKey } from 'streembit-bc-types';
 
 interface Signer {
-    publickey: string;
-    privatekey: string;
+    key: SignerPublicKey;
+    pair: TxSignParam;
     address: string;
 }
 
 function makeSigner(): Signer {
-    const pair = generateKeyPair();
-    return { publickey: pair.publicKey, privatekey: pair.privateKey, address: createUserAddress(Buffer.from(pair.publicKey, 'hex')) };
+    const pair = createKeyPair(SCHEME_SECP256K1);
+    const key: SignerPublicKey = { keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme };
+    return { key, pair, address: createUserAddress(key) };
 }
 
 function signParam(s: Signer): TxSignParam {
-    return { publickey: s.publickey, privatekey: s.privatekey };
+    return s.pair;
 }
 
 const NOW = 1700000000000;
@@ -38,15 +39,15 @@ const v2 = makeSigner();
 const v3 = makeSigner();
 const v4 = makeSigner();
 const outsider = makeSigner();
-const AN_CONTRACT = createContractAddress(ContractFiles.ACCOUNTABLE_NODE, an.publickey, 1337);
+const AN_CONTRACT = createContractAddress(ContractFiles.ACCOUNTABLE_NODE, an.key, 1337);
 
 const POLICY: BootstrapPolicy = {
-    accountableNode: { nodeId: 'test-node', publicKey: an.publickey },
+    accountableNode: { nodeId: 'test-node', publicKey: an.key },
     validators: [
-        { validatorId: 'v1', publicKey: v1.publickey },
-        { validatorId: 'v2', publicKey: v2.publickey },
-        { validatorId: 'v3', publicKey: v3.publickey },
-        { validatorId: 'v4', publicKey: v4.publickey }
+        { validatorId: 'v1', publicKey: v1.key },
+        { validatorId: 'v2', publicKey: v2.key },
+        { validatorId: 'v3', publicKey: v3.key },
+        { validatorId: 'v4', publicKey: v4.key }
     ],
     approvalThreshold: 3,
     approvalSender: 'v1'
@@ -109,7 +110,7 @@ describe('Pending store of the genesis approval', () => {
         expect(record.contract).toBe(AN_CONTRACT);
         expect(record.method).toBe('approveApplication');
         expect(record.thresholdM).toBe(3);
-        expect(record.authorizedSigners).toEqual([v1.publickey, v2.publickey, v3.publickey, v4.publickey]);
+        expect(record.authorizedSigners).toEqual([v1.key, v2.key, v3.key, v4.key]);
         expect(record.signatures).toHaveLength(0);
         expect(record.expiresAt).toBe(NOW + PENDING_MULTISIG_TTL_MS);
         expect(isPendingExpired(record, NOW)).toBe(false);
@@ -146,7 +147,7 @@ describe('Pending store of the genesis approval', () => {
         const [sig2] = await creator.getRawTxSignatures(tx, [signParam(v2)]);
         let record = await addSignature(id, sig2, NOW + 1000);
         expect(record.signatures).toHaveLength(1);
-        expect(record.signatures[0].publickey).toBe(v2.publickey);
+        expect(samePublicKey(record.signatures[0], v2.key)).toBe(true);
         expect(record.signatures[0].receivedAt).toBe(NOW + 1000);
 
         const [sigOutsider] = await creator.getRawTxSignatures(tx, [signParam(outsider)]);
@@ -172,12 +173,13 @@ describe('Pending store of the genesis approval', () => {
 
         const signedTx = await creator.combineTxWithSigs(record.unsignedTx, collectedSignatures(record));
         expect(serializeForSigning(signedTx)).toBe(serializeForSigning(tx));
-        expect(signedTx.signature.map(s => s.publickey)).toEqual([v2.publickey, v3.publickey, v1.publickey]);
+        // The envelopes of a transaction are in ascending order of their public key, whatever the order of collection
+        expect(signedTx.signature.map(s => s.publickey[0])).toEqual([v2.key.publickey[0], v3.key.publickey[0], v1.key.publickey[0]].sort());
     });
 
     it('the threshold requires the sender\'s signature, not only the count', async () => {
         const record = (await getPending(pendingTxId(approvalTx(v1.address, 1))))!;
-        const withoutSender = { ...record, signatures: record.signatures.filter(s => s.publickey !== v1.publickey).concat([{ publickey: v4.publickey, signature: 'ff', receivedAt: NOW }]) };
+        const withoutSender = { ...record, signatures: record.signatures.filter(s => !samePublicKey(s, v1.key)).concat([{ ...v4.key, signature: ['FF'], signaturesource: 'signature', receivedAt: NOW }]) };
         expect(withoutSender.signatures).toHaveLength(3);
         expect(isThresholdReached(withoutSender)).toBe(false);
     });
@@ -188,7 +190,7 @@ describe('Pending store of the genesis approval', () => {
         expect(record.status).toBe('submitted');
         expect(record.submittedTxId).toBe('f'.repeat(64));
 
-        await expect(addSignature(id, { publickey: v4.publickey, signature: 'ff' }, NOW + 6000)).rejects.toThrow('is submitted');
+        await expect(addSignature(id, { ...v4.key, signature: ['FF'], signaturesource: 'signature' }, NOW + 6000)).rejects.toThrow('is submitted');
         await expect(markStale(id)).rejects.toThrow('already submitted');
 
         const next = await createPending(approvalTx(v1.address, 2), NOW + 6000);
@@ -203,7 +205,7 @@ describe('Pending store of the genesis approval', () => {
         const results = await Promise.all(sigs.map(sig => addSignature(id, sig, NOW + 7000)));
         expect(results.map(r => r.signatures.length).sort()).toEqual([1, 2, 3]);
         const record = (await getPending(id))!;
-        expect(record.signatures.map(s => s.publickey).sort()).toEqual([v1.publickey, v2.publickey, v3.publickey].sort());
+        expect(record.signatures.map(s => s.publickey.join(',')).sort()).toEqual([v1.key, v2.key, v3.key].map(k => k.publickey.join(',')).sort());
         expect(isThresholdReached(record)).toBe(true);
         await markSubmitted(id, 'e'.repeat(64));
     });
@@ -251,15 +253,15 @@ describe('Pending store of the genesis approval', () => {
     it('parks a key change of an Accountable Node with the node sending key and the ACTIVE validators as signers, and refuses it when it needs more signatures than a transaction may carry', async () => {
         const now = NOW + 10 * PENDING_MULTISIG_TTL_MS;
         const keyChange = (from: string, method: string, data: object): ContractCallTransaction => ({ ...approvalTx(from, 1, now, data), type: TxType.CONTRACT_CALL, method, fee: { amount: SBRIT_FEE_AMOUNT, asset: AssetId.SBRIT } }) as ContractCallTransaction;
-        const params = { nodeId: 'test-node', publicKey: outsider.publickey };
+        const params = { nodeId: 'test-node', publicKey: outsider.key };
 
         // The Accountable Node contract by its registry name, the node with one registered key, two ACTIVE validators and one that is not
         await Store.put(NSkey.contractByName('accountable_node_v1'), Buffer.from(AN_CONTRACT));
-        await Store.put(NSkey.accountableNodeData('test-node'), Buffer.from(JSON.stringify({ nodeId: 'test-node', status: 'active', publicKeys: [an.publickey.toLowerCase()], deposit: { amount: '0', depositFrom: an.address } })));
+        await Store.put(NSkey.accountableNodeData('test-node'), Buffer.from(JSON.stringify({ nodeId: 'test-node', status: 'active', publicKeys: [an.key], deposit: { amount: '0', depositFrom: an.address } })));
         await Store.put(NSkey.validatorList(), Buffer.from(JSON.stringify(['v1', 'v2', 'v3'])));
-        await Store.put(NSkey.validatorData('v1'), Buffer.from(JSON.stringify({ vid: 'v1', publicKeys: [v1.publickey], status: 'ACTIVE' })));
-        await Store.put(NSkey.validatorData('v2'), Buffer.from(JSON.stringify({ vid: 'v2', publicKeys: [v2.publickey], status: 'ACTIVE' })));
-        await Store.put(NSkey.validatorData('v3'), Buffer.from(JSON.stringify({ vid: 'v3', publicKeys: [v3.publickey], status: 'APPROVAL_REQUESTED' })));
+        await Store.put(NSkey.validatorData('v1'), Buffer.from(JSON.stringify({ vid: 'v1', publicKeys: [v1.key], status: 'ACTIVE' })));
+        await Store.put(NSkey.validatorData('v2'), Buffer.from(JSON.stringify({ vid: 'v2', publicKeys: [v2.key], status: 'ACTIVE' })));
+        await Store.put(NSkey.validatorData('v3'), Buffer.from(JSON.stringify({ vid: 'v3', publicKeys: [v3.key], status: 'APPROVAL_REQUESTED' })));
 
         // The policy of this file asks for three validator signatures: with the sender's that is four, above the limit
         await expect(createPending(keyChange(an.address, 'addKey', params), now)).rejects.toThrow('above the 3 a transaction may carry');
@@ -274,7 +276,7 @@ describe('Pending store of the genesis approval', () => {
             const record = await createPending(tx, now);
             expect(record.method).toBe('removeKey');
             expect(record.thresholdM).toBe(3);
-            expect(record.authorizedSigners).toEqual([an.publickey.toLowerCase(), v1.publickey, v2.publickey]);
+            expect(record.authorizedSigners).toEqual([an.key, v1.key, v2.key]);
 
             // Two validators sign, then the node: the threshold is reached with the sender's signature
             const [sig1] = await creator.getRawTxSignatures(tx, [signParam(v1)]);
@@ -296,13 +298,13 @@ describe('Pending store of the genesis approval', () => {
             expect(await getPending(pendingTxId(signedTx))).toBeNull();
 
             const parked = await createPendingSigned(signedTx, senderSig, later);
-            expect(parked.signatures).toEqual([{ publickey: an.publickey, signature: senderSig.signature, receivedAt: later }]);
+            expect(parked.signatures).toEqual([{ ...an.key, signature: senderSig.signature, signaturesource: senderSig.signaturesource, receivedAt: later }]);
             expect(isThresholdReached(parked)).toBe(false);
             await expect(addSignature(parked.id, senderSig, later + 1000)).rejects.toThrow('already signed');
 
             // The list by signer key: a validator of the record finds it, a key that is no signer does not
-            expect((await listPending('pending', v2.publickey)).map(r => r.id)).toEqual([parked.id]);
-            expect(await listPending('pending', outsider.publickey)).toHaveLength(0);
+            expect((await listPending('pending', v2.key)).map(r => r.id)).toEqual([parked.id]);
+            expect(await listPending('pending', outsider.key)).toHaveLength(0);
 
             // With the sender's signature in place, two validators complete the threshold
             await addSignature(parked.id, validatorSig, later + 2000);

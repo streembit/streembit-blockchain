@@ -13,7 +13,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { createPendingSigned, listPending, getPending, addSignature, expireOverduePending, isThresholdReached, isPendingExpired, collectedSignatures, markSubmitted, markStale, markExpired } from '../../../../coordinator/pendingstore';
-import { computeTxId } from 'streembit-bc-sdk';
+import { computeTxId, decodePublicKey } from 'streembit-bc-sdk';
 import { SubmitSignedTx } from '../../../../core/transaction/Transaction';
 import { ContractCallTxCreator } from '../../../../core/transaction/txcreators/ContractCallTxCreator';
 import { getSequence } from '../../../../core/account/Account';
@@ -26,6 +26,7 @@ import type {
     PendingMultisigTx,
     PendingMultisigStatus,
     TransactionSignature,
+    SignerPublicKey,
     MultisigCreateRequest,
     MultisigListRequest,
     MultisigSignatureRequest,
@@ -50,7 +51,6 @@ export interface PublicMultisigSubmitContext { Params: MultisigIdParams; }
 
 const PENDING_STATUSES: readonly string[] = ['pending', 'submitted', 'expired', 'stale'];
 const RECORD_ID_PATTERN = /^[0-9a-f]{64}$/;
-const PUBLIC_KEY_PATTERN = /^[0-9a-fA-F]{66}$/;
 
 function callerId(request: FastifyRequest): string {
     return request.authContext?.peer.nodeId ?? 'a public client';
@@ -130,13 +130,15 @@ export async function handlePublicMultisigCreate(request: FastifyRequest<PublicM
 }
 
 /**
- * GET /api/v1/multisig?signer=<publicKey>&status=<status> - the records in which the public key is an authorised
- * signer, optionally by status
+ * GET /api/v1/multisig?signer=<public key string>&status=<status> - the records in which the public key is an
+ * authorised signer, optionally by status. The signer is the one string of a public key, which carries its scheme.
  */
 export async function handlePublicMultisigList(request: FastifyRequest<PublicMultisigListContext>, _reply: FastifyReply): Promise<MultisigListResponse> {
-    const signer = String(request.query?.signer ?? '');
-    if (!PUBLIC_KEY_PATTERN.test(signer)) {
-        throw new AppError(ErrorCode.ERR_INVALID_PUBLIC_KEY, 'signer must be a compressed public key of 66 hex characters', { field: 'signer' });
+    let signer: SignerPublicKey;
+    try {
+        signer = decodePublicKey(String(request.query?.signer ?? ''));
+    } catch {
+        throw new AppError(ErrorCode.ERR_INVALID_PUBLIC_KEY, 'signer must be a public key string', { field: 'signer' });
     }
     return listRecords(statusFilter(request.query?.status), signer);
 }
@@ -184,7 +186,7 @@ export async function handlePublicMultisigSubmit(request: FastifyRequest<PublicM
 
 // ============= shared by both sets of routes =============
 
-async function listRecords(status: PendingMultisigStatus | undefined, signer?: string): Promise<MultisigListResponse> {
+async function listRecords(status: PendingMultisigStatus | undefined, signer?: SignerPublicKey): Promise<MultisigListResponse> {
     // Lazy expiry: records past their validity window are marked before listing so a stale 'pending' never shows
     await expireOverduePending();
 

@@ -13,9 +13,9 @@ import { initializeContractServiceHandlers } from '../../../../node/src/core/con
 import { dec } from '../../../../node/src/common/services/decimal';
 import * as contract from '../../../../node/smart-contracts/sbritsell/external_payment_v1';
 import { attestIdentity, revokeIdentity } from '../../../../node/smart-contracts/governance/governance_v1';
-import { NSkey, TxType, AssetId, ContractFiles } from 'streembit-bc-types';
-import type { Transaction, BatchOp, BalanceChange, ContractMethodResult, SaleRecord, LookupRequest, ExternalPaymentLimits, ExternalPaymentObservation, ExternalPaymentOutput } from 'streembit-bc-types';
-import { generateKeyPair, createUserAddress, createContractAddress, encodeDeterministic, decodeDeterministic, decodeDeterministicJSON, buildContractCallTx, signTransaction, SoftwareSigner, base58checkEncode, signSaleAcceptance, verifySaleAcceptance } from 'streembit-bc-sdk';
+import { NSkey, TxType, AssetId, ContractFiles, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import type { Transaction, BatchOp, BalanceChange, ContractMethodResult, SaleRecord, LookupRequest, ExternalPaymentLimits, ExternalPaymentObservation, ExternalPaymentOutput, TxSignParam, SignerPublicKey, TransactionSignature } from 'streembit-bc-types';
+import { createKeyPair, createUserAddress, createContractAddress, encodeDeterministic, decodeDeterministic, decodeDeterministicJSON, buildContractCallTx, signTransaction, base58checkEncode, signSaleAcceptance, verifySaleAcceptance } from 'streembit-bc-sdk';
 
 const CHAIN_ID = 1337;
 const T0 = 1_700_000_000_000;
@@ -31,11 +31,12 @@ const LIMITS: ExternalPaymentLimits = {
     confirmations: 3
 };
 
-interface Key { privateKey: string; publicKey: string; address: string }
+interface Key { pair: TxSignParam; publicKey: SignerPublicKey; address: string }
 
 function key(): Key {
-    const pair = generateKeyPair();
-    return { ...pair, address: createUserAddress(pair.publicKey) };
+    const pair = createKeyPair(SCHEME_SECP256K1);
+    const publicKey: SignerPublicKey = { keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme };
+    return { pair, publicKey, address: createUserAddress(publicKey) };
 }
 
 const deployer = key();
@@ -169,7 +170,7 @@ function sellerTx(from: Key, timestamp: number): Transaction {
 async function signedTx(signers: Key[], method: string, data: Record<string, unknown>, timestamp: number, to: string = CID): Promise<Transaction> {
     sequence += 1;
     const tx = buildContractCallTx({ chainId: CHAIN_ID, version: 1, from: signers[0].address, to, method, data, codeHash: 'ab'.repeat(32), sandboxHash: 'cd'.repeat(32), sequence, timestamp });
-    return signTransaction(tx, signers.map(s => new SoftwareSigner(s.privateKey)));
+    return signTransaction(tx, signers.map(s => s.pair));
 }
 
 /** An Accountable Node attests a selling address through the governance contract */
@@ -187,8 +188,8 @@ async function revoke(who: Key, signers: Key[] = [accountableNode]): Promise<Con
  * The buyer's acceptance as the wallets make it: the SDK's signSaleAcceptance builds the canonical string and signs
  * it, deriving the credited address from the key. The contract's accept takes the fields and the signature apart.
  */
-function acceptanceFor(saleId: string, who: Key, refund: string): { acceptance: Record<string, string>; signature: string } {
-    const signed = signSaleAcceptance({ chainId: CHAIN_ID, cid: CID, saleId, btcRefundAddress: refund }, who.privateKey);
+async function acceptanceFor(saleId: string, who: Key, refund: string): Promise<{ acceptance: Record<string, string>; signature: TransactionSignature }> {
+    const signed = await signSaleAcceptance({ chainId: CHAIN_ID, cid: CID, saleId, btcRefundAddress: refund }, who.pair);
     expect(signed.buyerAddress).toBe(who.address);
     expect(verifySaleAcceptance(signed)).toBe(true);
     const { signature, buyerAddress, buyerPublicKey, btcRefundAddress } = signed;
@@ -204,7 +205,7 @@ async function createOffer(from: Key, overrides: Record<string, unknown> = {}, t
 async function acceptedSale(from: Key = seller, timestamp = T0): Promise<{ saleId: string; address: string; refund: string }> {
     const { saleId, address } = await createOffer(from, {}, timestamp);
     const refund = freshBtcAddress();
-    const signed = acceptanceFor(saleId, buyer, refund);
+    const signed = await acceptanceFor(saleId, buyer, refund);
     await apply(await contract.accept(sellerTx(from, timestamp + 1000), { saleId, ...signed }, CID));
     return { saleId, address, refund };
 }
@@ -232,8 +233,8 @@ describe('external_payment_v1', () => {
         // The Accountable Node registry: one ACTIVE node on the list, registered from its identity address, and
         // an applicant whose record exists but who is not on the list
         await putJSON(NSkey.accountableNodeList(), ['node1']);
-        await putJSON(NSkey.accountableNodeData('node1'), { nodeId: 'node1', status: 'active', publicKeys: [accountableNode.publicKey.toLowerCase()], deposit: { depositFrom: accountableNode.address } });
-        await putJSON(NSkey.accountableNodeData('node2'), { nodeId: 'node2', status: 'application_pending', publicKeys: [applicant.publicKey.toLowerCase()], deposit: { depositFrom: applicant.address } });
+        await putJSON(NSkey.accountableNodeData('node1'), { nodeId: 'node1', status: 'active', publicKeys: [accountableNode.publicKey], deposit: { depositFrom: accountableNode.address } });
+        await putJSON(NSkey.accountableNodeData('node2'), { nodeId: 'node2', status: 'application_pending', publicKeys: [applicant.publicKey], deposit: { depositFrom: applicant.address } });
         await setBalance(seller.address, '100000');
         await setBalance(otherSeller.address, '1000');
     });
@@ -374,7 +375,7 @@ describe('external_payment_v1', () => {
             await refused(await contract.createOffer(sellerTx(seller, T0), { ...base, btcAddress: freshBtcAddress(), contact: 42 }, CID), 'contact is required');
             await refused(await contract.createOffer(sellerTx(seller, T0), { ...base, btcAddress: freshBtcAddress(), contact: { email: 'a@b' } }, CID), 'contact is required');
             // the contact survives acceptance and settlement unchanged
-            const signed = acceptanceFor(withContact.saleId, buyer, freshBtcAddress());
+            const signed = await acceptanceFor(withContact.saleId, buyer, freshBtcAddress());
             await apply(await contract.accept(sellerTx(seller, T0 + 1000), { saleId: withContact.saleId, ...signed }, CID));
             await apply(await settleAs(accountableNode, withContact.saleId, observation(withContact.address, [output(1_000_000)]), T0 + HOUR));
             expect((await readSale(withContact.saleId)).contact).toBe('sales@example.com');
@@ -386,7 +387,7 @@ describe('external_payment_v1', () => {
             expect((await readSale(saleId)).payment.address).toBe(upper.toLowerCase());
             expect(await readText(cell(`external-payments/btc/address/${upper.toLowerCase()}`))).toBe(saleId);
             await refused(await contract.createOffer(sellerTx(seller, T0), { amount: '10', expectedSats: 1000, btcAddress: upper.toLowerCase(), acceptWindowMs: DAY, payWindowMs: 3 * HOUR, contact: 'sales@example.com', usdPriceOfSbrit: '0.00001' }, CID), 'already used by a sale');
-            const signed = acceptanceFor(saleId, buyer, upper);
+            const signed = await acceptanceFor(saleId, buyer, upper);
             await apply(await contract.accept(sellerTx(seller, T0 + 1000), { saleId, ...signed }, CID));
             expect((await readSale(saleId)).buyer!.btcRefundAddress).toBe(upper.toLowerCase());
             await apply(await settleAs(accountableNode, saleId, observation(upper.toLowerCase(), [output(1_000_000)]), T0 + HOUR));
@@ -430,14 +431,14 @@ describe('external_payment_v1', () => {
         it('refuses a bad signature, a replayed acceptance, a self-trade, a bad refund address and a non-seller', async () => {
             const first = await createOffer(seller);
             const second = await createOffer(seller);
-            const signed = acceptanceFor(first.saleId, buyer, freshBtcAddress());
+            const signed = await acceptanceFor(first.saleId, buyer, freshBtcAddress());
             await refused(await contract.accept(sellerTx(seller, T0), { saleId: second.saleId, ...signed }, CID), 'is for sale');
             await refused(await contract.accept(sellerTx(seller, T0), { saleId: first.saleId, acceptance: { ...signed.acceptance, saleId: second.saleId }, signature: signed.signature }, CID), 'is for sale');
-            await refused(await contract.accept(sellerTx(seller, T0), { saleId: first.saleId, acceptance: signed.acceptance, signature: signed.signature.replace(/.$/, c => (c === '0' ? '1' : '0')) }, CID), 'does not verify');
+            await refused(await contract.accept(sellerTx(seller, T0), { saleId: first.saleId, acceptance: signed.acceptance, signature: { ...signed.signature, signature: signed.signature.signature.map(entry => entry.slice(0, 20) + (entry[20] === 'A' ? 'B' : 'A') + entry.slice(21)) } }, CID), 'does not verify');
             await refused(await contract.accept(sellerTx(seller, T0), { saleId: first.saleId, acceptance: { ...signed.acceptance, buyerAddress: otherSeller.address }, signature: signed.signature }, CID), 'is not the address of the buyer public key');
-            const self = acceptanceFor(first.saleId, seller, freshBtcAddress());
+            const self = await acceptanceFor(first.saleId, seller, freshBtcAddress());
             await refused(await contract.accept(sellerTx(seller, T0), { saleId: first.saleId, ...self }, CID), 'cannot be the seller');
-            const badRefund = acceptanceFor(first.saleId, buyer, 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4');
+            const badRefund = await acceptanceFor(first.saleId, buyer, 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4');
             await refused(await contract.accept(sellerTx(seller, T0), { saleId: first.saleId, ...badRefund }, CID), 'btcRefundAddress');
             await refused(await contract.accept(sellerTx(otherSeller, T0), { saleId: first.saleId, ...signed }, CID), 'Only the seller');
             await apply(await contract.accept(sellerTx(seller, T0), { saleId: first.saleId, ...signed }, CID));
@@ -446,7 +447,7 @@ describe('external_payment_v1', () => {
 
         it('refuses an acceptance after the acceptance window plus slack', async () => {
             const { saleId } = await createOffer(seller, { acceptWindowMs: HOUR });
-            const signed = acceptanceFor(saleId, buyer, freshBtcAddress());
+            const signed = await acceptanceFor(saleId, buyer, freshBtcAddress());
             await refused(await contract.accept(sellerTx(seller, T0 + HOUR + LIMITS.slackMs + 1), { saleId, ...signed }, CID), 'acceptance window');
             await apply(await contract.accept(sellerTx(seller, T0 + HOUR + LIMITS.slackMs), { saleId, ...signed }, CID));
         });

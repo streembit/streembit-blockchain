@@ -17,7 +17,7 @@ import {
 import { AssetId } from 'streembit-bc-types';
 
 import { ChainId, Version, GetBootstrapPolicy } from '../../../common/services/config';
-import { createContractAddress } from 'streembit-bc-sdk';
+import { createContractAddress, samePublicKey } from 'streembit-bc-sdk';
 import { getSequence } from '../../account/Account';
 
 // The system contracts the bootstrap deploys
@@ -33,13 +33,13 @@ export class BootstrapDeployTxCreator extends TxCreator {
         params.asset = AssetId.SBRIT;
 
         this.validateBaseParams(params);
-        this.validateKeyPair(params.publickey as string, params.privatekey as string);
-        this.validatePublicKeyOwnsFromAddress(params.from, params.publickey as string);
+        this.validateKeyPair(params.signer);
+        this.validatePublicKeyOwnsFromAddress(params.from, params.signer);
 
         // The deployer is the bootstrap policy's Accountable Node
-        const deployerPubKey = params.publickey as string;
-        if (deployerPubKey !== GetBootstrapPolicy().accountableNode.publicKey) {
-            throw new Error(`A bootstrap deployment is signed by the bootstrap policy Accountable Node key; ${deployerPubKey} is not that key`);
+        const deployerPubKey = params.signer;
+        if (!samePublicKey(deployerPubKey, GetBootstrapPolicy().accountableNode.publicKey)) {
+            throw new Error(`A bootstrap deployment is signed by the bootstrap policy Accountable Node key; ${deployerPubKey.publickey.join(',')} is not that key`);
         }
 
         // System contracts only
@@ -89,7 +89,7 @@ export class BootstrapDeployTxCreator extends TxCreator {
         // Add filePath (not in types but needed for metadata), as for an ordinary deployment
         (transaction as any).filePath = filePath;
 
-        transaction.signature = await this.getTxSignatures(transaction, [{ publickey: deployerPubKey, privatekey: params.privatekey as string }]);
+        transaction.signature = await this.getTxSignatures(transaction, [params.signer]);
         return transaction;
     }
 }

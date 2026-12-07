@@ -21,9 +21,9 @@
 import * as fs from "fs";
 import * as path from "path";
 
-import { type PeerRole, type BootstrapPolicy, type BootstrapPolicyFile, BOOTSTRAP_MIN_VALIDATORS, MAX_ALLOWED_SIGNATURES } from 'streembit-bc-types';
+import { type PeerRole, type BootstrapPolicy, type BootstrapPolicyFile, type SignerPublicKey, BOOTSTRAP_MIN_VALIDATORS, MAX_ALLOWED_SIGNATURES } from 'streembit-bc-types';
 import { AppError, ErrorCode } from '../errors/index';
-import { sign, verify, validateAddress } from 'streembit-bc-sdk';
+import { decodePublicKey, decodeSecret, isKeyPair, samePublicKey, validateAddress } from 'streembit-bc-sdk';
 import { logger, type LogLevel } from "../util/logger";
 
 export type NetworkName = "devnet" | "testnet" | "mainnet";
@@ -71,19 +71,21 @@ export interface ValidatorConfig {
     privkeyEnv: string;
 }
 
+// A config file and a policy file write a public key as the public key string a person handles (Base32, with its
+// scheme and a checksum inside). The config service reads each once into the key object the node works with.
 export interface PeerConfig {
     nodeId: string;
     name: string;
     roles: PeerRole[];
     baseUrl: string;
-    publicKey: string;
+    publicKey: SignerPublicKey;
 }
 
 export interface NodeIdentityConfig {
     nodeId: string;
     role: 'creator' | 'validator';
-    publicKey: string;
-    privkeyEnv: string;  // Environment variable name for private key
+    publicKey: SignerPublicKey;
+    privkeyEnv: string;  // Environment variable name for the secret string of the node's key
     deposit: string; // Deposit amount in SBRIT
     // The address this Accountable Node names in a mint for its own reward; it must belong to one of the node's
     // registered keys. Absent: the address of the identity key
@@ -246,7 +248,30 @@ function isOrigin(value: string): boolean {
     }
 }
 
-function readConfigFile(configPath: string): NodeConfig {
+/** A config or policy entry as its file writes it: the public key as a public key string */
+type WithKeyText<T> = Omit<T, 'publicKey'> & { publicKey: string };
+
+/** The config as its file writes it */
+type NodeConfigFile = Omit<NodeConfig, 'identity' | 'peers'> & { identity: WithKeyText<NodeIdentityConfig>; peers: WithKeyText<PeerConfig>[] };
+
+/** The policy file as it is written */
+type BootstrapPolicyFileText = Omit<BootstrapPolicyFile, 'policy'> & {
+    policy: Omit<BootstrapPolicy, 'accountableNode' | 'validators'> & { accountableNode: { nodeId: string; publicKey: string }; validators: { validatorId: string; publicKey: string }[] };
+};
+
+/** The key object of a public key string of a file; throws naming the field when the string is not one */
+function readPublicKey(text: unknown, field: string): SignerPublicKey {
+    if (typeof text !== 'string' || !text) {
+        throw new Error(`${field} must be a public key string`);
+    }
+    try {
+        return decodePublicKey(text);
+    } catch (error) {
+        throw new Error(`${field} is not a valid public key string: ${error instanceof Error ? error.message : String(error)}`);
+    }
+}
+
+function readConfigFile(configPath: string): NodeConfigFile {
     if (!fs.existsSync(configPath)) {
         throw new AppError(
             ErrorCode.ERR_CONFIG_NOT_FOUND,
@@ -254,7 +279,7 @@ function readConfigFile(configPath: string): NodeConfig {
             { path: configPath }
         );
     }
-    const json = JSON.parse(fs.readFileSync(configPath, "utf8")) as NodeConfig;
+    const json = JSON.parse(fs.readFileSync(configPath, "utf8")) as NodeConfigFile;
     return json;
 }
 
@@ -430,19 +455,35 @@ function validatePolicySource(config: NodeConfig): void {
  * The policy of a policy file: the Accountable Node, at least 2 validators (spec), an explicit approval
  * threshold between 1 and the number of validators, and an approval sender from the cohort. No default is chosen.
  */
+/** The policy of a policy file with every public key string read into its key object; the rest is checked by validateBootstrap */
+function readPolicy(policy: BootstrapPolicyFileText['policy'] | undefined, filePath: string): BootstrapPolicy {
+    if (!policy || typeof policy !== 'object' || !policy.accountableNode || !Array.isArray(policy.validators)) {
+        throw new Error(`Invalid policy file ${filePath}: the "policy" section is required with accountableNode, validators, approvalThreshold and approvalSender`);
+    }
+    try {
+        return {
+            ...policy,
+            accountableNode: { ...policy.accountableNode, publicKey: readPublicKey(policy.accountableNode.publicKey, 'policy.accountableNode.publicKey') },
+            validators: policy.validators.map((v, index) => ({ ...v, publicKey: readPublicKey(v?.publicKey, `policy.validators[${index}].publicKey`) }))
+        };
+    } catch (error) {
+        throw new Error(`Invalid policy file ${filePath}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+}
+
 function validateBootstrap(policy: BootstrapPolicy | undefined): void {
     if (!policy || typeof policy !== 'object') {
         throw new Error('Invalid policy file: the "policy" section is required with accountableNode, validators, approvalThreshold and approvalSender');
     }
     const an = policy.accountableNode;
-    if (!an || typeof an.nodeId !== 'string' || !an.nodeId || typeof an.publicKey !== 'string' || !an.publicKey) {
+    if (!an || typeof an.nodeId !== 'string' || !an.nodeId || !an.publicKey) {
         throw new Error('Invalid policy file: policy.accountableNode must have a nodeId and a publicKey');
     }
     if (!Array.isArray(policy.validators) || policy.validators.length < BOOTSTRAP_MIN_VALIDATORS) {
         throw new Error(`Invalid policy file: policy.validators must list at least ${BOOTSTRAP_MIN_VALIDATORS} validators, got ${Array.isArray(policy.validators) ? policy.validators.length : 0}`);
     }
     for (const v of policy.validators) {
-        if (!v || typeof v.validatorId !== 'string' || !v.validatorId || typeof v.publicKey !== 'string' || !v.publicKey) {
+        if (!v || typeof v.validatorId !== 'string' || !v.validatorId || !v.publicKey) {
             throw new Error('Invalid policy file: every policy.validators entry must have a validatorId and a publicKey');
         }
     }
@@ -455,10 +496,10 @@ function validateBootstrap(policy: BootstrapPolicy | undefined): void {
     if (new Set(policy.validators.map(v => v.validatorId)).size !== policy.validators.length) {
         throw new Error('Invalid policy file: policy.validators lists a validatorId more than once');
     }
-    if (new Set(policy.validators.map(v => v.publicKey)).size !== policy.validators.length) {
+    if (policy.validators.some((v, index) => policy.validators.findIndex(other => samePublicKey(other.publicKey, v.publicKey)) !== index)) {
         throw new Error('Invalid policy file: policy.validators lists a publicKey more than once');
     }
-    if (policy.validators.some(v => v.publicKey === an.publicKey)) {
+    if (policy.validators.some(v => samePublicKey(v.publicKey, an.publicKey))) {
         throw new Error('Invalid policy file: the bootstrap Accountable Node publicKey is also a bootstrap validator publicKey');
     }
     if (policy.approvalThreshold > MAX_ALLOWED_SIGNATURES) {
@@ -470,12 +511,12 @@ function validateBootstrap(policy: BootstrapPolicy | undefined): void {
  * Read and validate a config file. A changed file takes effect at the next start of the process.
  */
 function loadValidatedConfig(configPath: string, networkSource: ResolutionSource): { config: ResolvedNodeConfig; meta: ConfigResolutionMeta } {
-    const base = readConfigFile(configPath);
+    const file = readConfigFile(configPath);
 
-    ensureValidNetworkName(base.network);
+    ensureValidNetworkName(file.network);
 
     // Validate identity section exists
-    if (!base.identity) {
+    if (!file.identity) {
         throw new AppError(
             ErrorCode.ERR_CONFIG_NOT_FOUND,
             'Config file must contain "identity" section',
@@ -484,28 +525,43 @@ function loadValidatedConfig(configPath: string, networkSource: ResolutionSource
     }
 
     // Validate identity fields
-    const { nodeId, role, publicKey, privkeyEnv } = base.identity;
-    if (!nodeId || !role || !publicKey || !privkeyEnv) {
+    const { nodeId, role, privkeyEnv } = file.identity;
+    if (!nodeId || !role || !file.identity.publicKey || !privkeyEnv) {
         throw new AppError(
             ErrorCode.ERR_ENV_VAR_INVALID,
             'identity section must contain: nodeId, role, publicKey, privkeyEnv',
-            { identity: base.identity }
+            { identity: file.identity }
         );
     }
 
-    const rewardAddress = base.identity.rewardAddress;
+    const rewardAddress = file.identity.rewardAddress;
     if (rewardAddress !== undefined && (typeof rewardAddress !== 'string' || !validateAddress(rewardAddress))) {
         throw new AppError(ErrorCode.ERR_ENV_VAR_INVALID, 'identity.rewardAddress must be a valid address', { rewardAddress });
     }
 
-    logger.debug(`Validating identity for identity.nodeId=${nodeId}, role=${role}, publicKey=${publicKey}, privkeyEnv=${privkeyEnv}`);
+    // The keys of the file, each read once into its key object
+    let publicKey: SignerPublicKey;
+    try {
+        publicKey = readPublicKey(file.identity.publicKey, 'identity.publicKey');
+    } catch (error) {
+        throw new AppError(ErrorCode.ERR_INVALID_PUBLIC_KEY, `Invalid config: ${error instanceof Error ? error.message : String(error)}`, { field: 'identity.publicKey' });
+    }
+    const peers: PeerConfig[] = (file.peers ?? []).map((peer, index) => {
+        try {
+            return { ...peer, publicKey: readPublicKey(peer.publicKey, `peers[${index}].publicKey (${String(peer.nodeId)})`) };
+        } catch (error) {
+            throw new AppError(ErrorCode.ERR_INVALID_PUBLIC_KEY, `Invalid config: ${error instanceof Error ? error.message : String(error)}`, { field: 'peers' });
+        }
+    });
+    const base: NodeConfig = { ...file, identity: { ...file.identity, publicKey }, peers };
 
-    // Validate PKI keypair for creator/validator roles
+    logger.debug(`Validating identity for identity.nodeId=${nodeId}, role=${role}, publicKey=${file.identity.publicKey}, privkeyEnv=${privkeyEnv}`);
+
+    // The secret of the node's key must belong to the public key of the config
     if (role === 'creator' || role === 'validator') {
-        // Get private key from environment
-        const privateKey = process.env[privkeyEnv];
+        const secretText = process.env[privkeyEnv];
 
-        if (!privateKey) {
+        if (!secretText) {
             throw new AppError(
                 ErrorCode.ERR_ENV_VAR_MISSING,
                 `Private key environment variable ${privkeyEnv} is not set`,
@@ -513,63 +569,17 @@ function loadValidatedConfig(configPath: string, networkSource: ResolutionSource
             );
         }
 
-        // Validate private key format (32 bytes = 64 hex chars)
-        if (privateKey.length !== 64) {
-            throw new AppError(
-                ErrorCode.ERR_ENV_VAR_INVALID,
-                `Private key must be 64 hex characters (32 bytes)`,
-                { privkeyEnv, length: privateKey.length }
-            );
-        }
-
-        // Validate public key format (33 bytes compressed = 66 hex chars)
-        if (publicKey.length !== 66) {
-            throw new AppError(
-                ErrorCode.ERR_INVALID_PUBLIC_KEY,
-                `Public key must be 66 hex characters (33 bytes compressed)`,
-                { publicKey: publicKey.substring(0, 16) + '...', length: publicKey.length }
-            );
-        }
-
-        // Perform sign-verify test to validate keypair
+        let matches: boolean;
         try {
-            const testMessage = 'keypair-validation-test';
-            const testMessageHex = Buffer.from(testMessage, 'utf8').toString('hex');
-            const signature = sign(testMessageHex, privateKey);
-            const isValid = verify(testMessageHex, signature, publicKey);
-
-            if (!isValid) {
-                throw new AppError(
-                    ErrorCode.ERR_ENV_VAR_INVALID,
-                    `PKI keypair validation failed: public key does not match private key`,
-                    {
-                        publicKey: publicKey.substring(0, 16) + '...',
-                        privkeyEnv,
-                        role
-                    }
-                );
-            }
-            else{
-                logger.debug(`PKI keypair validation succeeded for nodeId=${nodeId}, role=${role}`);
-            }
-
-            //
+            const secret = decodeSecret(secretText);
+            matches = secret.scheme === publicKey.scheme && isKeyPair({ ...publicKey, keysecret: secret.keysecret });
         } catch (error) {
-            // If it's already an AppError, rethrow it
-            if (error instanceof AppError) {
-                throw error;
-            }
-            // Otherwise wrap the crypto error
-            throw new AppError(
-                ErrorCode.ERR_ENV_VAR_INVALID,
-                `PKI keypair validation error: ${error instanceof Error ? error.message : 'unknown error'}`,
-                {
-                    publicKey: publicKey.substring(0, 16) + '...',
-                    privkeyEnv,
-                    role
-                }
-            );
+            throw new AppError(ErrorCode.ERR_ENV_VAR_INVALID, `The value of ${privkeyEnv} is not a valid secret string: ${error instanceof Error ? error.message : 'unknown error'}`, { privkeyEnv, role });
         }
+        if (!matches) {
+            throw new AppError(ErrorCode.ERR_ENV_VAR_INVALID, 'Key pair validation failed: the public key of the config does not belong to the secret', { privkeyEnv, role });
+        }
+        logger.debug(`Key pair validation succeeded for nodeId=${nodeId}, role=${role}`);
     }
 
     // Validate role
@@ -797,15 +807,16 @@ function loadBootstrapPolicyFile(): BootstrapPolicyFile {
         }
     }
 
-    let file: BootstrapPolicyFile;
+    let text: BootstrapPolicyFileText;
     try {
-        file = JSON.parse(fs.readFileSync(filePath, 'utf8')) as BootstrapPolicyFile;
+        text = JSON.parse(fs.readFileSync(filePath, 'utf8')) as BootstrapPolicyFileText;
     } catch (error) {
         throw new Error(`Policy file ${filePath} cannot be read as JSON: ${error instanceof Error ? error.message : String(error)}`);
     }
-    if (!file || typeof file !== 'object') {
+    if (!text || typeof text !== 'object') {
         throw new Error(`Invalid policy file ${filePath}: not an object`);
     }
+    const file: BootstrapPolicyFile = { ...text, policy: readPolicy(text.policy, filePath) };
 
     const expectedName = path.basename(filePath, '.json');
     if (file.name !== expectedName) {

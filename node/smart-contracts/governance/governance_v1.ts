@@ -467,7 +467,7 @@ export async function attestIdentity(tx: Transaction, params: any, cid: string):
             kind,
             reference: reference.trim(),
             recordHash: recordHash.toLowerCase(),
-            attestedBy: call.signature.map(sig => sig.publickey),
+            attestedBy: call.signature.map(sig => ({ keysource: sig.keysource, publickey: sig.publickey, scheme: sig.scheme })),
             attestedAt: typeof tx.timestamp === 'number' ? tx.timestamp : 0,
             status: 'active',
             revokedAt: null

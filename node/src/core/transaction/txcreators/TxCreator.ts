@@ -9,11 +9,12 @@ import {
     TxType,
     TransactionSignature,
     TxSignParam,
+    SignerPublicKey,
     ContractFiles
 } from 'streembit-bc-types';
 
 // The SDK builds, signs and checks; this base class adapts the node's key-pair parameters to it
-import { generateSalt as sdkGenerateSalt, validateKeyPair as sdkValidateKeyPair, getTxSignatures as sdkGetTxSignatures, SoftwareSigner, publicKeyOwnsAddress } from 'streembit-bc-sdk';
+import { generateSalt as sdkGenerateSalt, isKeyPair, getTxSignatures as sdkGetTxSignatures, publicKeyOwnsAddress } from 'streembit-bc-sdk';
 import { AppError, ErrorCode } from '../../../common/errors';
 import { encodeDeterministic, bytesToHex, blake2b256 } from 'streembit-bc-sdk';
 import * as fs from 'fs';
@@ -33,8 +34,7 @@ export interface CreateTxParams {
     from: string;
     to: string;
     amount: string;
-    publickey?: string;     // multisig contracts could have empty publickey as the TX will collect multiple signatures
-    privatekey?: string;    // multisig contracts could have empty private key as the TX will collect multiple signatures
+    signer?: TxSignParam;   // the key pair that signs; a multisig transaction has none, its signatures are collected
     asset: string;
     // Contract deploy fields
     codeHash?: string;
@@ -60,17 +60,10 @@ export abstract class TxCreator {
     }
 
     /**
-     * Validate public/private key pair
-     * Follows existing pattern from createTransaction
+     * Validate a key pair: the secret belongs to the public key
      */
-    protected validateKeyPair(publicKey: string, privateKey: string): void {
-        let isValid: boolean;
-        try {
-            isValid = sdkValidateKeyPair(publicKey, privateKey);
-        } catch (error) {
-            throw new Error(`Invalid public or private keys, ${error as Error}`);
-        }
-        if (!isValid) {
+    protected validateKeyPair(signer: TxSignParam | undefined): asserts signer is TxSignParam {
+        if (!signer || !isKeyPair(signer)) {
             throw new Error('Invalid public or private keys, Error:  key validation failed');
         }
     }
@@ -105,13 +98,11 @@ export abstract class TxCreator {
         // - Multi-sig transactions: keys validated per-signer in ContractCallTxCreator
         // - Single-sig transactions: keys required in params for immediate signing (fail fast)
         if (!params.isMultisig) {
-            // Validate public key
-            if (params.publickey === undefined || params.publickey === null || params.publickey.length === 0) {
+            // Validate the signing key pair
+            if (!params.signer || !Array.isArray(params.signer.publickey) || params.signer.publickey.length === 0) {
                 throw new Error('Invalid or missing publickey field');
             }
-
-            // Validate private key
-            if (params.privatekey === undefined || params.privatekey === null || params.privatekey.length === 0) {
+            if (!params.signer.keysecret) {
                 throw new Error('Invalid or missing privatekey field');
             }
         }
@@ -128,20 +119,12 @@ export abstract class TxCreator {
     }
 
     /**
-     * Detached signatures over the transaction's signing preimage, one per key pair.
-     * The SDK signs through Signer objects, so each key pair is wrapped in a SoftwareSigner for the
-     * duration of the call and disposed afterwards. Ownership of tx.from is checked by the creators
-     * before signing, where it applies; the mint transaction has no owner of from by protocol.
+     * Detached signatures over the transaction's signing preimage, one per key pair, in the one order the SDK
+     * writes them. Ownership of tx.from is checked by the creators before signing, where it applies; the mint
+     * transaction has no owner of from by protocol.
      */
     protected async getTxSignatures(tx: Transaction, signParams: TxSignParam[]): Promise<TransactionSignature[]> {
-        const signers = signParams.map(signer => new SoftwareSigner(signer.privatekey));
-        try {
-            return await sdkGetTxSignatures(tx, signers);
-        } finally {
-            for (const signer of signers) {
-                signer.dispose();
-            }
-        }
+        return sdkGetTxSignatures(tx, signParams);
     }
 
     /**
@@ -177,7 +160,7 @@ export abstract class TxCreator {
      * Called BEFORE signing to fail fast if signer doesn't own the address
      * This prevents unauthorized parties from creating transactions that debit other users' accounts
      */
-    protected validatePublicKeyOwnsFromAddress(from: string, publickey: string): void {
+    protected validatePublicKeyOwnsFromAddress(from: string, publickey: SignerPublicKey): void {
         if (!publicKeyOwnsAddress(from, publickey)) {
             throw new AppError(ErrorCode.ERR_UNAUTHORIZED, 'Signer does not control the from address', { from });
         }

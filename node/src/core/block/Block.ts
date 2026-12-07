@@ -15,9 +15,8 @@
  */
 
 import { Block, BlockHeader, BlockIndex, CreatorApproval } from 'streembit-bc-types';
-import type { SetAttestation, SetVerdict } from 'streembit-bc-types';
+import type { SetAttestation, SetVerdict, SignerPublicKey, TxSignParam } from 'streembit-bc-types';
 import { Transaction } from 'streembit-bc-types';
-import { NodeIdentity } from 'streembit-bc-types';
 import { encodeDeterministicJSON, blake2b256, bytesToHex, verify, computeTxId } from 'streembit-bc-sdk';
 import { computeBlockHash, getTotalValue, createCreatorSignaturePreimage, signBlockAsCreator, verifyCreatorSignature } from 'streembit-bc-sdk';
 import { logger } from '../../common/util/logger';
@@ -45,19 +44,16 @@ export function computeSetAttestationHash(setNumber: number, parentHash: string,
 }
 
 /**
- * True when the attestation's signature verifies under its attestorPubKey over computeSetAttestationHash.
+ * True when the attestation's signature envelope verifies with its own public key over computeSetAttestationHash.
  * Any malformed field makes it false; it never throws.
  */
 export function verifySetAttestation(attestation: SetAttestation): boolean {
     try {
-        if (!attestation || typeof attestation.attestorPubKey !== 'string' || attestation.attestorPubKey.length !== 66) {
-            return false;
-        }
-        if (typeof attestation.signature !== 'string' || attestation.signature.length === 0 || !Array.isArray(attestation.verdicts)) {
+        if (!attestation || !Array.isArray(attestation.publickey) || !Array.isArray(attestation.signature) || !Array.isArray(attestation.verdicts)) {
             return false;
         }
         const hash = computeSetAttestationHash(attestation.setNumber, attestation.parentHash, attestation.verdicts);
-        return verify(hash, attestation.signature, attestation.attestorPubKey);
+        return verify(hash, { keysource: attestation.keysource, publickey: attestation.publickey, scheme: attestation.scheme, signature: attestation.signature, signaturesource: attestation.signaturesource });
     } catch {
         return false;
     }
@@ -79,8 +75,8 @@ function validateAttestation(block: Block): string[] {
         errors.push('Missing set attestation');
         return errors;
     }
-    if (!attestation.validatorId || !attestation.attestorPubKey || !attestation.signature || !Array.isArray(attestation.verdicts)) {
-        errors.push('Set attestation missing validatorId, attestorPubKey, signature or verdicts');
+    if (!attestation.validatorId || !Array.isArray(attestation.publickey) || attestation.publickey.length === 0 || !Array.isArray(attestation.signature) || attestation.signature.length === 0 || !Array.isArray(attestation.verdicts)) {
+        errors.push('Set attestation missing validatorId, publickey, signature or verdicts');
         return errors;
     }
     if (attestation.parentHash !== parentHash) {
@@ -157,7 +153,7 @@ export function validateBlock(block: Block): { valid: boolean; errors: string[] 
         if (!block.header.creatorApproval.creatorId) {
             errors.push('Missing creator ID');
         }
-        if (!block.header.creatorApproval.creatorPubKey) {
+        if (!Array.isArray(block.header.creatorApproval.publickey) || block.header.creatorApproval.publickey.length === 0) {
             errors.push('Missing creator public key');
         }
         // Signature can be empty initially (before signing)
@@ -197,7 +193,7 @@ export function validateBlock(block: Block): { valid: boolean; errors: string[] 
     errors.push(...attestationErrors);
 
     // Verify creator signature if present
-    if (block.header.creatorApproval?.signature && attestationErrors.length === 0) {
+    if (block.header.creatorApproval?.signature?.length && attestationErrors.length === 0) {
         let creatorSignatureValid = false;
         try {
             creatorSignatureValid = verifyCreatorSignature(block);
@@ -281,15 +277,17 @@ export function getBlockSize(block: Block): number {
  * @param creatorId - ID of the block creator
  * @param parentHash - Hash of the block this one follows
  * @param attestation - The set attestation the transactions were checked under
+ * @param creatorKey - The public key the creator will sign the block with
  * @returns Unsigned block ready for signing
  */
 export function createBlock(
     transactions: Transaction[],
     creatorId: string,
     parentHash: string,
-    attestation: SetAttestation
+    attestation: SetAttestation,
+    creatorKey: SignerPublicKey
 ): Block {
-    return createBlockInternal(transactions, creatorId, parentHash, attestation);
+    return createBlockInternal(transactions, creatorId, parentHash, attestation, creatorKey);
 }
 
 /**
@@ -300,7 +298,8 @@ function createBlockInternal(
     transactions: Transaction[],
     creatorId: string,
     parentHash: string,
-    attestation: SetAttestation
+    attestation: SetAttestation,
+    creatorKey: SignerPublicKey
 ): Block {
     if (transactions.length === 0) {
         throw new Error('Block must have at least one transaction');
@@ -308,8 +307,11 @@ function createBlockInternal(
 
     const creatorApproval: CreatorApproval = {
         creatorId,
-        creatorPubKey: '',
-        signature: '' // To be filled by signBlockAsCreator
+        keysource: creatorKey.keysource,
+        publickey: creatorKey.publickey,
+        scheme: creatorKey.scheme,
+        signature: [], // To be filled by signBlockAsCreator
+        signaturesource: 'signature'
     };
 
     // Business logic: timestamp is always current time
@@ -336,39 +338,41 @@ function createBlockInternal(
  * Service method that hides all business logic from callers
  *
  * @param transactions - Array of transactions to include
- * @param creator - Creator identity with keys
+ * @param creatorId - ID of the block creator
+ * @param creatorKey - The key pair the creator signs the block with
  * @param parentHash - Hash of the block this one follows
  * @param attestation - The set attestation the transactions were checked under
  * @returns Fully signed block ready for broadcast
  */
-export function createApprovedBlock(
+export async function createApprovedBlock(
     transactions: Transaction[],
-    creator: NodeIdentity,
+    creatorId: string,
+    creatorKey: TxSignParam,
     parentHash: string,
     attestation: SetAttestation
-): Block {
+): Promise<Block> {
     if (transactions.length === 0) {
         throw new Error('Cannot create approved block with zero transactions');
     }
 
-    if (!creator.privateKey) {
-        throw new Error('Creator private key is required for signing');
+    if (!creatorKey.keysecret) {
+        throw new Error('The secret of the creator key is required for signing');
     }
 
     // All business logic is handled internally
     const block = createBlockInternal(
         transactions,
-        creator.nodeId,
+        creatorId,
         parentHash,
-        attestation
+        attestation,
+        creatorKey
     );
 
     // Sign the block
-    const signedBlock = signBlockAsCreator(
+    const signedBlock = await signBlockAsCreator(
         block,
-        creator.nodeId,
-        creator.publicKey,
-        creator.privateKey
+        creatorId,
+        creatorKey
     );
 
     //logger.debug('[Block] created approved block', {timestamp: signedBlock.header.timestamp, txCount: signedBlock.transactions.length, totalValue: getTotalValue(signedBlock),creatorId: creator.nodeId});

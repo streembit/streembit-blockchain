@@ -20,9 +20,10 @@ import {
     SetAttestation,
     ValidatorInfo,
     TxType,
-    Block
+    Block,
+    SignerPublicKey
 } from "streembit-bc-types";
-import { createUserAddress } from 'streembit-bc-sdk';
+import { createUserAddress, samePublicKey } from 'streembit-bc-sdk';
 import { AppError, ErrorCode } from "../../common/errors/index";
 import { logger } from "../../common/util/logger";
 import { getCurrentNodeIdentity, readActiveValidators, readValidator } from "../../common/services/registry";
@@ -78,7 +79,7 @@ function buildNetworkProviders(chainValidators: ValidatorInfo[]): NetworkValidat
 
 /** The address the fees of the block's transactions go to: the attester's address */
 export async function attesterFeeAddress(attestation: SetAttestation): Promise<string> {
-    return createUserAddress(Buffer.from(attestation.attestorPubKey, 'hex'));
+    return createUserAddress(attestation);
 }
 
 /**
@@ -87,11 +88,10 @@ export async function attesterFeeAddress(attestation: SetAttestation): Promise<s
  * the bootstrap before they are ACTIVE). Reads state only, so every node answers the same at the same block,
  * whatever its config says. The policy is read only when the attester is not an ACTIVE validator.
  */
-export async function isEligibleAttester(validatorId: string, attestorPubKey: string): Promise<boolean> {
-    const key = attestorPubKey.toLowerCase();
+export async function isEligibleAttester(validatorId: string, attestorPubKey: SignerPublicKey): Promise<boolean> {
     try {
         const data = await readValidator(validatorId);
-        if (data && data.status === ACTIVE_STATUS && Array.isArray(data.publicKeys) && data.publicKeys.some(registered => registered.toLowerCase() === key)) {
+        if (data && data.status === ACTIVE_STATUS && Array.isArray(data.publicKeys) && data.publicKeys.some(registered => samePublicKey(registered, attestorPubKey))) {
             return true;
         }
     } catch {
@@ -101,7 +101,7 @@ export async function isEligibleAttester(validatorId: string, attestorPubKey: st
     if (!policy || (await readBootstrapCompletion())) {
         return false;
     }
-    return policy.validators.some(v => v.validatorId === validatorId && v.publicKey.toLowerCase() === key);
+    return policy.validators.some(v => v.validatorId === validatorId && samePublicKey(v.publicKey, attestorPubKey));
 }
 
 

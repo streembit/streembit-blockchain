@@ -24,31 +24,31 @@ import { createApprovedBlock } from '../../../../../node/src/core/block/Block';
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
 import { initCluster } from '../../../../../node/src/common/services/cluster';
 import { initTransactionPool, destroyTransactionPool } from '../../../../../node/src/mempool/TransactionPool';
-import { initTransactionBatcher, destroyTransactionBatcher } from '../../../../../node/src/mempool/TransactionBatcher';
+import { initTransactionBatcher, destroyTransactionBatcher, getTransactionBatcher } from '../../../../../node/src/mempool/TransactionBatcher';
 import { initRegistry } from '../../../../../node/src/common/services/registry';
 import nodeEvents, { NODE_EVENTS } from '../../../../../node/src/common/services/nodeevents';
 import { logger } from '../../../../../node/src/common/util/logger';
-import { generateKeyPair, createUserAddress, buildTransferTx, computeTxId, signTransaction, SoftwareSigner, encodeDeterministic, decodeDeterministic } from 'streembit-bc-sdk';
-import { NSkey, AssetId, AccountableNodeStatus } from 'streembit-bc-types';
-import type { Block, Transaction, NodeIdentity } from 'streembit-bc-types';
+import { createKeyPair, encodePublicKey, createUserAddress, buildTransferTx, computeTxId, signTransaction, encodeDeterministic, decodeDeterministic } from 'streembit-bc-sdk';
+import { NSkey, AssetId, AccountableNodeStatus, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import type { Block, Transaction, SignerPublicKey, TxSignParam } from 'streembit-bc-types';
 
 const TIMESTAMP = 1760700000000;
 const PARENT = 'ef'.repeat(32);
-const attestor = generateKeyPair();
-const ATTESTOR = createUserAddress(attestor.publicKey);
-const alice = generateKeyPair();
-const ALICE = createUserAddress(alice.publicKey);
-const BOB = createUserAddress(generateKeyPair().publicKey);
-const CAROL = createUserAddress(generateKeyPair().publicKey);
+const attestor = createKeyPair(SCHEME_SECP256K1);
+const ATTESTOR = createUserAddress(attestor);
+const alice = createKeyPair(SCHEME_SECP256K1);
+const ALICE = createUserAddress(alice);
+const BOB = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+const CAROL = createUserAddress(createKeyPair(SCHEME_SECP256K1));
 // The creator of every received block: the ACTIVE Accountable Node 'creator', signing with its registered key
-const creatorKeys = generateKeyPair();
-const creator = { nodeId: 'creator', role: 'creator', publicKey: creatorKeys.publicKey, privateKey: creatorKeys.privateKey } as NodeIdentity;
+const creatorKeys = createKeyPair(SCHEME_SECP256K1);
+const publicKeyOf = (pair: TxSignParam): SignerPublicKey => ({ keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme });
 // A validator's config must name an Accountable Node peer
-const CREATOR_PEER = { nodeId: 'creator', name: 'Creator Node', roles: ['creator'], baseUrl: 'http://127.0.0.1:19930', publicKey: creatorKeys.publicKey };
+const CREATOR_PEER = { nodeId: 'creator', name: 'Creator Node', roles: ['creator'], baseUrl: 'http://127.0.0.1:19930', publicKey: encodePublicKey(creatorKeys) };
 
 async function transfer(to: string, amount: string, sequence: number): Promise<Transaction> {
     const unsigned = buildTransferTx({ chainId: ChainId(), version: Version(), from: ALICE, to, amount, asset: AssetId.SBRIT, sequence, timestamp: TIMESTAMP + sequence });
-    return signTransaction(unsigned, [new SoftwareSigner(alice.privateKey)]);
+    return signTransaction(unsigned, [alice]);
 }
 
 async function balance(address: string): Promise<string> {
@@ -58,14 +58,14 @@ async function balance(address: string): Promise<string> {
 
 /** A block of the creator on the given parent, attested by validator1, with the state hash the creator sends */
 async function blockOn(parent: string, txs: Transaction[]): Promise<{ block: Block; stateHash: string }> {
-    const attestation = await new Validator('validator1', attestor.publicKey, attestor.privateKey).validateSet(1, parent, txs, 'creator');
+    const attestation = await new Validator('validator1', attestor).validateSet(1, parent, txs, 'creator');
     const view = Store.newBlockView();
     const stateHash = await Store.runPass(view, async () => {
         await checkAndApply(view, txs, txs.map(tx => computeTxId(tx)), 'creator', { allOrNothing: true, signaturesVerified: true, label: 'expected' });
         await StateBuilder.creditFees(ATTESTOR);
         return StateBuilder.stateHashOf(view.toBatchOps());
     });
-    return { block: createApprovedBlock(txs, creator, parent, attestation), stateHash };
+    return { block: await createApprovedBlock(txs, 'creator', creatorKeys, parent, attestation), stateHash };
 }
 
 async function refusal(run: () => Promise<unknown>): Promise<{ code: string; message: string }> {
@@ -92,8 +92,8 @@ describe('Engine service: a block handed over by the network side', () => {
         await Store.put(NSkey.metaBlockCount(), encodeDeterministic('1'));
         await Store.put(NSkey.metaTip(), encodeDeterministic(PARENT));
         await Store.put(NSkey.genesisTimestamp(), encodeDeterministic(String(TIMESTAMP - 1000)));
-        await Store.put(NSkey.accountableNodeData('creator'), Buffer.from(JSON.stringify({ nodeId: 'creator', status: AccountableNodeStatus.ACTIVE, publicKeys: [creatorKeys.publicKey.toLowerCase()], deposit: { amount: '1000000', depositFrom: createUserAddress(creatorKeys.publicKey) } })));
-        await Store.put(NSkey.validatorData('validator1'), Buffer.from(JSON.stringify({ vid: 'validator1', publicKeys: [attestor.publicKey.toLowerCase()], status: 'ACTIVE' })));
+        await Store.put(NSkey.accountableNodeData('creator'), Buffer.from(JSON.stringify({ nodeId: 'creator', status: AccountableNodeStatus.ACTIVE, publicKeys: [publicKeyOf(creatorKeys)], deposit: { amount: '1000000', depositFrom: createUserAddress(creatorKeys) } })));
+        await Store.put(NSkey.validatorData('validator1'), Buffer.from(JSON.stringify({ vid: 'validator1', publicKeys: [publicKeyOf(attestor)], status: 'ACTIVE' })));
         await Store.put(NSkey.accountBalance(ALICE, AssetId.SBRIT), encodeDeterministic('100'));
 
         nodeEvents.on(NODE_EVENTS.BLOCK_GAP, onGap);
@@ -199,7 +199,6 @@ describe('Engine service: the machine is about to stop being active', () => {
     });
 
     it('with no set in work the request is answered, and the batcher cuts sets again', async () => {
-        const { getTransactionBatcher } = await import('../../../../../node/src/mempool/TransactionBatcher');
         let answered = 0;
         expect(nodeEvents.emit(NODE_EVENTS.LEAVE_ACTIVE_REQUEST, () => { answered += 1; })).toBe(true);
         await new Promise(resolve => setImmediate(resolve));
@@ -208,7 +207,6 @@ describe('Engine service: the machine is about to stop being active', () => {
     });
 
     it('with a set in work the batcher is stopped and the request is answered only once that set is released', async () => {
-        const { getTransactionBatcher } = await import('../../../../../node/src/mempool/TransactionBatcher');
         const batcher = getTransactionBatcher();
         // The set in work, as the batcher reports it: released when the test says so
         let release: () => void = () => undefined;

@@ -8,7 +8,7 @@
   "identity": {
     "nodeId": "validator1",
     "role": "validator",
-    "publicKey": "0386c6698405bf7072961c6a1ddd34340711928f4fb92452b25967d9cffa6654d4",
+    "publicKey": "PAAQS43FMNYDENJWNMYQAIIDQ3DGTBAFX5YHFFQ4NIO52NBUA4IZFD2PXESFFMSZM7M476TGKTKHZ6NVVQ",
     "privkeyEnv": "PRIVKEY_VALIDATOR_0001",
     "deposit": "1000"
   },
@@ -36,18 +36,18 @@
   "creators": [
     {
       "nodeId": "node1",
-      "publicKey": "02691814903c8c99024df7dd8e0b863393a6085aead12f5801ab7dde258b70f6f2"
+      "publicKey": "PAAQS43FMNYDENJWNMYQAIICNEMBJEB4RSMQETPX3WHAXBRTSOTAQWXK2EXVQANLPXPCLC3Q63ZJAQ4ECM"
     }
   ],
   "policyMode": "registry",
-  "policyFile": "devnet-1",
+  "policyFile": "devnet-2",
   "peers": [
     {
       "nodeId": "node1",
       "name": "Creator Node 1",
       "roles": [ "creator", "public" ],
       "baseUrl": "http://127.0.0.1:8080",
-      "publicKey": "02691814903c8c99024df7dd8e0b863393a6085aead12f5801ab7dde258b70f6f2"
+      "publicKey": "PAAQS43FMNYDENJWNMYQAIICNEMBJEB4RSMQETPX3WHAXBRTSOTAQWXK2EXVQANLPXPCLC3Q63ZJAQ4ECM"
     }
   ]
 }

@@ -35,7 +35,9 @@ import type {
     ExternalPaymentLimits,
     ExternalPaymentObservation,
     ExternalPaymentOutput,
-    LookupRequest
+    LookupRequest,
+    TransactionSignature,
+    SignerPublicKey
 } from 'streembit-bc-types';
 import { NSkey, AssetId } from 'streembit-bc-types';
 
@@ -492,7 +494,8 @@ export async function withdrawOffer(tx: Transaction, params: any, cid: string): 
 /**
  * The seller submits the buyer's signed acceptance. Nothing moves. The SBRIT will go to the address of the
  * buyer's key and nowhere else.
- * params: { saleId, acceptance: { saleId, buyerAddress, buyerPublicKey, btcRefundAddress }, signature: hex DER }
+ * params: { saleId, acceptance: { saleId, buyerAddress, buyerPublicKey, btcRefundAddress }, signature: the buyer's signature envelope }
+ * buyerPublicKey is the buyer's public key string; it must be the string of the key the envelope carries.
  */
 export async function accept(tx: Transaction, params: any, cid: string): Promise<ContractMethodResult> {
     try {
@@ -513,10 +516,16 @@ export async function accept(tx: Transaction, params: any, cid: string): Promise
         if (acceptance.saleId !== sale.saleId) {
             throw new Error(`The acceptance is for sale ${String(acceptance.saleId)}, not ${sale.saleId}`);
         }
-        if (!isHex(acceptance.buyerPublicKey, 66)) {
-            throw new Error('acceptance.buyerPublicKey must be a 66-character hex compressed public key');
+        // The buyer's key is the one the envelope carries; the statement names it by its key string
+        const envelope = params.signature as TransactionSignature;
+        if (!envelope || typeof envelope !== 'object' || !Array.isArray(envelope.publickey) || !Array.isArray(envelope.signature)) {
+            throw new Error('signature must be the signature envelope of the buyer');
         }
-        if (typeof acceptance.buyerAddress !== 'string' || !(await addressService.ownsAddress(acceptance.buyerAddress, acceptance.buyerPublicKey))) {
+        const buyerKey: SignerPublicKey = { keysource: envelope.keysource, publickey: envelope.publickey, scheme: envelope.scheme };
+        if (!(await crypto.isPublicKey(buyerKey)) || (await crypto.publicKeyString(buyerKey)) !== acceptance.buyerPublicKey) {
+            throw new Error('acceptance.buyerPublicKey must be the public key string of the key that signed the acceptance');
+        }
+        if (typeof acceptance.buyerAddress !== 'string' || !(await addressService.ownsAddress(acceptance.buyerAddress, buyerKey))) {
             throw new Error(`acceptance.buyerAddress ${String(acceptance.buyerAddress)} is not the address of the buyer public key`);
         }
         if (acceptance.buyerAddress === sale.seller) {
@@ -525,18 +534,15 @@ export async function accept(tx: Transaction, params: any, cid: string): Promise
         if (typeof acceptance.btcRefundAddress !== 'string' || !(await addressService.isBitcoinAddress(acceptance.btcRefundAddress, sale.limits.bitcoinNetwork))) {
             throw new Error(`acceptance.btcRefundAddress is not a well-formed Bitcoin ${sale.limits.bitcoinNetwork} address`);
         }
-        if (!isHex(params.signature)) {
-            throw new Error('signature must be a hex string');
-        }
         const preimage = utf8ToHex(acceptancePreimage(call.chainId, cid, acceptance));
-        if (!(await crypto.verify(preimage, params.signature, acceptance.buyerPublicKey))) {
+        if (!(await crypto.verify(preimage, envelope.signature, buyerKey))) {
             throw new Error('The acceptance signature does not verify with the buyer public key');
         }
 
         sale.state = 'ACCEPTED';
         sale.acceptedAt = now;
         // The signature was verified over the string the buyer signed; the record keeps the one canonical spelling
-        sale.buyer = { address: acceptance.buyerAddress, publicKey: acceptance.buyerPublicKey, btcRefundAddress: canonicalBitcoinAddress(acceptance.btcRefundAddress, sale.limits.bitcoinNetwork) };
+        sale.buyer = { address: acceptance.buyerAddress, publicKey: buyerKey, btcRefundAddress: canonicalBitcoinAddress(acceptance.btcRefundAddress, sale.limits.bitcoinNetwork) };
         const ops: BatchOp[] = [];
         await writeSale(ops, cid, sale);
         await writePaymentLookup(ops, cid, sale);

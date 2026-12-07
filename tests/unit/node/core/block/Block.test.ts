@@ -19,24 +19,29 @@ import {
 } from '../../../../../node/src/core/block/Block';
 import { attesterFeeAddress } from '../../../../../node/src/consensus/validators/ValidatorService';
 import { Validator } from '../../../../../node/src/consensus/validators/Validator';
-import { Block, GENESIS_PARENT_HASH } from 'streembit-bc-types';
+import { Block, GENESIS_PARENT_HASH, SCHEME_SECP256K1 } from 'streembit-bc-types';
 import { Transaction, TxType, SetAttestation } from 'streembit-bc-types';
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
 import { AssetId } from 'streembit-bc-types';
-import { generateKeyPair, createUserAddress, buildTransferTx, computeTxId } from 'streembit-bc-sdk';
-import type { NodeIdentity } from 'streembit-bc-types';
+import { createKeyPair, createUserAddress, buildTransferTx, computeTxId } from 'streembit-bc-sdk';
+import type { TransactionSignature } from 'streembit-bc-types';
 
 const PARENT = 'ab'.repeat(32);
-const SENDER = createUserAddress(generateKeyPair().publicKey);
-const RECEIVER = createUserAddress(generateKeyPair().publicKey);
+const SENDER = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+const RECEIVER = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+
+/** A signature envelope without a key and without a signature, for the blocks that only need a header */
+const NO_SIGNATURE: TransactionSignature = { keysource: 'key', publickey: [], scheme: SCHEME_SECP256K1, signature: [], signaturesource: 'signature' };
+/** A signature envelope of placeholder texts, for the totals */
+const MOCK_SIGNATURE: TransactionSignature = { keysource: 'key', publickey: ['pubkey'], scheme: SCHEME_SECP256K1, signature: ['sig'], signaturesource: 'signature' };
 
 /** An attestation without verdicts, for the blocks that only need a header */
-const EMPTY_ATTESTATION: SetAttestation = { setNumber: 0, parentHash: GENESIS_PARENT_HASH, validatorId: '', attestorPubKey: '', verdicts: [], signature: '' };
+const EMPTY_ATTESTATION: SetAttestation = { setNumber: 0, parentHash: GENESIS_PARENT_HASH, validatorId: '', verdicts: [], ...NO_SIGNATURE };
 
 /** A block without transactions and without a creator signature */
 function emptyBlock(): Block {
     return {
-        header: { chainId: ChainId(), version: Version(), txRoot: '0'.repeat(64), timestamp: Date.now(), parentHash: GENESIS_PARENT_HASH, attestation: EMPTY_ATTESTATION, creatorApproval: { creatorId: '', creatorPubKey: '', signature: '' } },
+        header: { chainId: ChainId(), version: Version(), txRoot: '0'.repeat(64), timestamp: Date.now(), parentHash: GENESIS_PARENT_HASH, attestation: EMPTY_ATTESTATION, creatorApproval: { creatorId: '', ...NO_SIGNATURE } },
         transactions: []
     };
 }
@@ -83,7 +88,7 @@ describe('Block', () => {
                 timestamp: Date.now(),
                 sequence: 1,
                 salt: 'salt1',
-                signature: [{ publickey: 'pubkey', signature: 'sig' }]
+                signature: [MOCK_SIGNATURE]
             };
 
             const mockTx2: Transaction = {
@@ -97,7 +102,7 @@ describe('Block', () => {
                 timestamp: Date.now(),
                 sequence: 2,
                 salt: 'salt2',
-                signature: [{ publickey: 'pubkey', signature: 'sig' }]
+                signature: [MOCK_SIGNATURE]
             };
 
             const block: Block = {
@@ -110,8 +115,7 @@ describe('Block', () => {
                     attestation: EMPTY_ATTESTATION,
                     creatorApproval: {
                         creatorId: 'creator1',
-                        creatorPubKey: 'pubkey',
-                        signature: 'sig'
+                        ...MOCK_SIGNATURE
                     }
                 },
                 transactions: [mockTx1, mockTx2]
@@ -170,23 +174,26 @@ describe('Block', () => {
     });
 
     describe('set attestation in the header', () => {
-        const validatorKeys = generateKeyPair();
-        const validator = new Validator('validator1', validatorKeys.publicKey, validatorKeys.privateKey);
-        const creatorKeys = generateKeyPair();
-        const creator: NodeIdentity = { nodeId: 'creator1', role: 'creator', publicKey: creatorKeys.publicKey, privateKey: creatorKeys.privateKey } as NodeIdentity;
+        const validatorKeys = createKeyPair(SCHEME_SECP256K1);
+        const validator = new Validator('validator1', validatorKeys);
+        const creatorKeys = createKeyPair(SCHEME_SECP256K1);
         const txs = [transfer(1), transfer(2)];
-        const attestation: SetAttestation = validator.signSet(5, PARENT, txs.map(t => ({ txid: computeTxId(t), valid: true })));
+        let attestation: SetAttestation;
 
-        function signedBlock(a: SetAttestation = attestation, parentHash: string = PARENT, transactions: Transaction[] = txs): Block {
-            return createApprovedBlock(transactions, creator, parentHash, a);
+        beforeAll(async () => {
+            attestation = await validator.signSet(5, PARENT, txs.map(t => ({ txid: computeTxId(t), valid: true })));
+        });
+
+        function signedBlock(a: SetAttestation = attestation, parentHash: string = PARENT, transactions: Transaction[] = txs): Promise<Block> {
+            return createApprovedBlock(transactions, 'creator1', creatorKeys, parentHash, a);
         }
 
         it('a block built from a validator attestation passes the structural checks', async () => {
-            const block = signedBlock();
+            const block = await signedBlock();
             expect(block.header.parentHash).toBe(PARENT);
             expect(block.header.attestation).toEqual(attestation);
             expect(validateBlock(block)).toEqual({ valid: true, errors: [] });
-            expect(await attesterFeeAddress(block.header.attestation)).toBe(createUserAddress(validatorKeys.publicKey));
+            expect(await attesterFeeAddress(block.header.attestation)).toBe(createUserAddress(validatorKeys));
         });
 
         it('the attestation hash covers the set number, the parent and the ordered verdicts', () => {
@@ -199,35 +206,35 @@ describe('Block', () => {
             expect(verifySetAttestation(attestation)).toBe(true);
         });
 
-        it('refuses a tampered attestation signature', () => {
-            const tampered = { ...attestation, signature: 'ff' + attestation.signature.slice(2) };
-            const result = validateBlock(signedBlock(tampered));
+        it('refuses a tampered attestation signature', async () => {
+            const tampered = { ...attestation, signature: [(attestation.signature[0][0] === 'A' ? 'B' : 'A') + attestation.signature[0].slice(1)] };
+            const result = validateBlock(await signedBlock(tampered));
             expect(result.valid).toBe(false);
             expect(result.errors).toContain('Invalid set attestation signature from validator validator1');
         });
 
-        it('refuses a transaction that is not attested valid', () => {
+        it('refuses a transaction that is not attested valid', async () => {
             const extra = transfer(3);
-            const result = validateBlock(signedBlock(attestation, PARENT, [...txs, extra]));
+            const result = validateBlock(await signedBlock(attestation, PARENT, [...txs, extra]));
             expect(result.valid).toBe(false);
             expect(result.errors).toContain(`Transaction ${computeTxId(extra)} is not attested valid in the set attestation`);
 
-            const refused = validator.signSet(5, PARENT, [{ txid: computeTxId(txs[0]), valid: true }, { txid: computeTxId(txs[1]), valid: false }]);
-            const refusedResult = validateBlock(signedBlock(refused));
+            const refused = await validator.signSet(5, PARENT, [{ txid: computeTxId(txs[0]), valid: true }, { txid: computeTxId(txs[1]), valid: false }]);
+            const refusedResult = validateBlock(await signedBlock(refused));
             expect(refusedResult.errors).toContain(`Transaction ${computeTxId(txs[1])} is not attested valid in the set attestation`);
         });
 
-        it('refuses an attestation for another parent and a duplicate verdict', () => {
-            const otherParent = validateBlock(signedBlock(attestation, 'cd'.repeat(32)));
+        it('refuses an attestation for another parent and a duplicate verdict', async () => {
+            const otherParent = validateBlock(await signedBlock(attestation, 'cd'.repeat(32)));
             expect(otherParent.errors).toContain(`Set attestation parentHash ${PARENT} differs from the header parentHash ${'cd'.repeat(32)}`);
 
             const txid = computeTxId(txs[0]);
-            const duplicate = validator.signSet(5, PARENT, [{ txid, valid: true }, { txid, valid: true }, { txid: computeTxId(txs[1]), valid: true }]);
-            expect(validateBlock(signedBlock(duplicate)).errors).toContain(`Set attestation lists txid ${txid} twice`);
+            const duplicate = await validator.signSet(5, PARENT, [{ txid, valid: true }, { txid, valid: true }, { txid: computeTxId(txs[1]), valid: true }]);
+            expect(validateBlock(await signedBlock(duplicate)).errors).toContain(`Set attestation lists txid ${txid} twice`);
         });
 
-        it('a missing or malformed attestation is reported', () => {
-            const block = signedBlock();
+        it('a missing or malformed attestation is reported', async () => {
+            const block = await signedBlock();
             const missing = { ...block, header: { ...block.header, attestation: undefined as unknown as SetAttestation } };
             expect(validateBlock(missing).errors).toContain('Missing set attestation');
             const malformed = { ...block, header: { ...block.header, parentHash: 'xyz' } };
@@ -235,8 +242,8 @@ describe('Block', () => {
         });
 
         it('the fees go to the attesting validator address', async () => {
-            const other = generateKeyPair();
-            expect(await attesterFeeAddress({ ...attestation, attestorPubKey: other.publicKey })).toBe(createUserAddress(other.publicKey));
+            const other = createKeyPair(SCHEME_SECP256K1);
+            expect(await attesterFeeAddress({ ...attestation, publickey: other.publickey })).toBe(createUserAddress(other));
         });
     });
 });

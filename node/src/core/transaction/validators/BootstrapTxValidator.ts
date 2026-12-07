@@ -20,7 +20,7 @@ import { TxValidator, type ValidateOptions } from "./TxValidator";
 import { validateTransactionAddressOwnership } from '../common/addressValidator';
 
 import { Transaction, TxType, ContractFiles, type BootstrapDeployTx, type BootstrapCallTx, type BootstrapPolicy } from 'streembit-bc-types';
-import { createContractAddress, createUserAddress, blake2b256, bytesToHex } from 'streembit-bc-sdk';
+import { createContractAddress, publicKeyOwnsAddress, samePublicKey, blake2b256, bytesToHex } from 'streembit-bc-sdk';
 import { AppError, ErrorCode } from '../../../common/errors';
 import { ChainId } from '../../../common/services/config';
 import { BOOTSTRAP_METHODS, readBootstrapPolicy, readBootstrapCompletion } from '../../utils/genesis_helper';
@@ -71,7 +71,7 @@ export class BootstrapTxValidator extends TxValidator {
     /** A system contract deployment by the policy's Accountable Node */
     private validateDeploy(tx: BootstrapDeployTx, policy: BootstrapPolicy): void {
 
-        if (!Array.isArray(tx.signature) || tx.signature.length !== 1 || tx.signature[0].publickey !== policy.accountableNode.publicKey) {
+        if (!Array.isArray(tx.signature) || tx.signature.length !== 1 || !samePublicKey(tx.signature[0], policy.accountableNode.publicKey)) {
             throw new AppError(ErrorCode.ERR_INVALID_SIGNATURE, 'A bootstrap deployment carries exactly one signature, by the bootstrap policy Accountable Node key', { field: 'signature' });
         }
 
@@ -124,9 +124,8 @@ export class BootstrapTxValidator extends TxValidator {
         }
 
         // The sender: the signature whose key owns tx.from
-        const sender = tx.signature.find(sig => createUserAddress(Buffer.from(sig.publickey, 'hex')) === tx.from);
-        const key = sender?.publickey;
-        if (!key || (key !== policy.accountableNode.publicKey && !policy.validators.some(v => v.publicKey === key))) {
+        const key = tx.signature.find(sig => publicKeyOwnsAddress(tx.from, sig));
+        if (!key || (!samePublicKey(key, policy.accountableNode.publicKey) && !policy.validators.some(v => samePublicKey(v.publicKey, key)))) {
             throw new AppError(ErrorCode.ERR_INVALID_SIGNATURE, 'A bootstrap call is sent by the bootstrap policy Accountable Node or a bootstrap policy validator', { field: 'signature' });
         }
     }

@@ -15,7 +15,7 @@ Both scripts run node code in their own process, with their own config and datab
 
 ## The bootstrap policy
 
-Every node's config names the same policy file with `policyMode` and `policyFile`: a published policy in the `streembit-blockchain-registry` package (`registry`, for example `devnet-1`) or, on devnet only, a file on disk (`local`, for example `node/config/devnet-policy.json`). The file holds the genesis timestamp and the bootstrap policy:
+Every node's config names the same policy file with `policyMode` and `policyFile`: a published policy in the `streembit-blockchain-registry` package (`registry`, for example `devnet-2`) or, on devnet only, a file on disk (`local`, for example `node/config/devnet-policy.json`). The file holds the genesis timestamp and the bootstrap policy:
 
 - `accountableNode`: the `nodeId` and `publicKey` of the selected Accountable Node
 - `validators`: the `validatorId` and `publicKey` of each admitted genesis validator, at least 2

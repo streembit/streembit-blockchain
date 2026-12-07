@@ -9,6 +9,8 @@
 
 import { describe, it, expect, beforeAll, afterAll, mock } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
+import { createKeyPair, encodePublicKey } from 'streembit-bc-sdk';
+import { SCHEME_SECP256K1 } from 'streembit-bc-types';
 import * as Store from '../../../../../node/src/storage/index';
 import { initRegistry } from '../../../../../node/src/common/services/registry';
 import { writeBootstrapPolicy } from '../../../../../node/src/core/utils/genesis_helper';
@@ -18,7 +20,7 @@ import { askValidatorAvailability } from '../../../../../node/src/api/rest/route
 import { logger } from '../../../../../node/src/common/util/logger';
 
 const VALIDATOR = 'validator-0001';
-const VALIDATOR_PEER = { nodeId: VALIDATOR, name: VALIDATOR, roles: ['validator'], baseUrl: 'http://127.0.0.1:1', publicKey: '02bb' };
+const VALIDATOR_PEER = { nodeId: VALIDATOR, name: VALIDATOR, roles: ['validator'], baseUrl: 'http://127.0.0.1:1', publicKey: encodePublicKey(createKeyPair(SCHEME_SECP256K1)) };
 
 describe('Validator service: a peer refused a block', () => {
     const mocks: Array<ReturnType<typeof mock.method>> = [];

@@ -2,7 +2,7 @@
  * Test Environment Setup Helper
  *
  * This module provides utilities for setting up the test environment:
- * - Generates valid keypairs at runtime using cryptosrvc
+ * - Generates valid keypairs at runtime using the SDK, written as the key strings a config and .env hold
  * - Sets required environment variables with generated private keys
  * - Creates runtime test config file with generated public keys, and the suite's policy file it names
  * - Initializes config service with runtime config file
@@ -12,7 +12,8 @@
 import * as path from 'path';
 import * as fs from 'fs';
 import { initConfig, resetConfigForTesting } from '../../node/src/common/services/config';
-import { generateKeyPair } from 'streembit-bc-sdk';
+import { createKeyPair, encodePublicKey, encodeSecret } from 'streembit-bc-sdk';
+import { SCHEME_SECP256K1 } from 'streembit-bc-types';
 import { initLogger, TLogSink } from '../../node/src/common/util/logger';
 
 // Store generated keypairs for reuse during test session
@@ -34,10 +35,16 @@ const testSuiteData = new Map<string, {
  */
 function generateTestKeypairs(): TestKeypairs {
     return {
-        node001: generateKeyPair(),
-        validator0001: generateKeyPair(),
-        validator0002: generateKeyPair()
+        node001: generateKeyStrings(),
+        validator0001: generateKeyStrings(),
+        validator0002: generateKeyStrings()
     };
+}
+
+/** A new key pair of the test scheme as its two strings: the secret string of .env and the public key string of a config */
+function generateKeyStrings(): { privateKey: string; publicKey: string } {
+    const pair = createKeyPair(SCHEME_SECP256K1);
+    return { privateKey: encodeSecret(pair), publicKey: encodePublicKey(pair) };
 }
 
 /**

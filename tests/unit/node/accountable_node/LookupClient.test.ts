@@ -10,15 +10,15 @@ import { describe, it, expect, beforeAll, afterAll, mock } from '../../../helper
 import { setupTests, cleanupTestEnvironment } from '../../../setup/testEnv';
 import * as Store from '../../../../node/src/storage/index';
 import eventBus, { EVENTS } from 'streembit-bc-events';
-import { NSkey, TxType, ContractFiles } from 'streembit-bc-types';
+import { NSkey, TxType, ContractFiles, SCHEME_SECP256K1 } from 'streembit-bc-types';
 import type { LookupRequest, ContractCallTransaction } from 'streembit-bc-types';
-import { createContractAddress, encodeDeterministic, generateKeyPair, decodeDeterministicJSON } from 'streembit-bc-sdk';
+import { createContractAddress, encodeDeterministic, createKeyPair, samePublicKey, decodeDeterministicJSON } from 'streembit-bc-sdk';
 import { GetNodeIdentity } from '../../../../node/src/common/services/config';
 import { initRegistry } from '../../../../node/src/common/services/registry';
 import { logger } from '../../../../node/src/common/util/logger';
 import { LookupClient, type LookupResult } from '../../../../node/src/accountable_node/LookupClient';
 
-const CID = createContractAddress(ContractFiles.EXTERNAL_PAYMENT, generateKeyPair().publicKey, 1337);
+const CID = createContractAddress(ContractFiles.EXTERNAL_PAYMENT, createKeyPair(SCHEME_SECP256K1), 1337);
 
 interface WorkerStub {
     server: Server;
@@ -209,7 +209,7 @@ describe('LookupClient', () => {
         expect(tx.type).toBe(TxType.CONTRACT_CALL);
         expect(tx.to).toBe(CID);
         expect(tx.method).toBe('settle');
-        expect(tx.signature[0].publickey).toBe(GetNodeIdentity().publicKey);
+        expect(samePublicKey(tx.signature[0], GetNodeIdentity().publicKey)).toBe(true);
         const params = decodeDeterministicJSON<{ saleId: string; observation: { totalSats: number } }>(Buffer.from(tx.data, 'hex'));
         expect(params.saleId).toBe('sale2');
         expect(params.observation.totalSats).toBe(1000);

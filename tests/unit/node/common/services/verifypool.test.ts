@@ -7,17 +7,17 @@ import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
 import { initVerifyPool, shutdownVerifyPool, verifySignatures, verifySignaturesHere, verifyWorkers, defaultVerifyWorkers } from '../../../../../node/src/common/services/verifypool';
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
-import { generateKeyPair, createUserAddress, buildTransferTx, signTransaction, SoftwareSigner } from 'streembit-bc-sdk';
-import { AssetId } from 'streembit-bc-types';
+import { createKeyPair, createUserAddress, buildTransferTx, signTransaction } from 'streembit-bc-sdk';
+import { AssetId, SCHEME_SECP256K1 } from 'streembit-bc-types';
 import type { Transaction } from 'streembit-bc-types';
 
-const sender = generateKeyPair();
-const SENDER = createUserAddress(sender.publicKey);
-const RECEIVER = createUserAddress(generateKeyPair().publicKey);
+const sender = createKeyPair(SCHEME_SECP256K1);
+const SENDER = createUserAddress(sender);
+const RECEIVER = createUserAddress(createKeyPair(SCHEME_SECP256K1));
 
 async function signed(sequence: number): Promise<Transaction> {
     const unsigned = buildTransferTx({ chainId: ChainId(), version: Version(), from: SENDER, to: RECEIVER, amount: '1', asset: AssetId.SBRIT, sequence, timestamp: 1760700000000 + sequence });
-    return signTransaction(unsigned, [new SoftwareSigner(sender.privateKey)]);
+    return signTransaction(unsigned, [sender]);
 }
 
 describe('verify pool', () => {

@@ -15,7 +15,7 @@ import type { BlockIndex, ContractCallTransaction, ContractMetadata, Transaction
 import { computeTxId, createUserAddress, decodeDeterministic, isContractAddress, isUserAddress, validateAddress } from 'streembit-bc-sdk';
 import { ChainId, Version, Network } from '../../../../common/services/config';
 import { getNodeStatus, NodeStatus } from '../../../../common/services/cluster';
-import { getCurrentNodeIdentity } from '../../../../common/services/registry';
+import { getCurrentNodeKey } from '../../../../common/services/registry';
 import { dec } from '../../../../common/services/decimal';
 import { AppError, ErrorCode } from '../../../../common/errors';
 import { get, getBlock, getBlockIndex, getTipHash } from '../../../../storage';
@@ -287,17 +287,15 @@ async function grantFaucet(address: string): Promise<FaucetResponse> {
         throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, `Address ${address} already holds ${FAUCET_AMOUNT} ${AssetId.SBRIT} or more`, { field: 'address', limit: FAUCET_AMOUNT });
     }
 
-    const identity = await getCurrentNodeIdentity();
-    if (!identity.publicKey || !identity.privateKey) {
-        throw new AppError(ErrorCode.ERR_NOT_INITIALIZED, 'The node identity has no key for the faucet transfer', { field: 'identity' });
-    }
-    const from = createUserAddress(identity.publicKey);
+    // getCurrentNodeKey refuses an identity without a secret
+    const nodeKey = await getCurrentNodeKey();
+    const from = createUserAddress(nodeKey);
     const required = dec(FAUCET_AMOUNT).plus(SBRIT_FEE_AMOUNT).toString();
     if (!(await hasBalance(from, AssetId.SBRIT, required))) {
         throw new AppError(ErrorCode.ERR_INSUFFICIENT_BALANCE, `The faucet holds less than ${required} ${AssetId.SBRIT}; try again later`, { field: 'faucet', required });
     }
 
-    const tx = await createTransaction({ type: TxType.TRANSFER, from, to: address, asset: AssetId.SBRIT, amount: FAUCET_AMOUNT, publickey: identity.publicKey, privatekey: identity.privateKey });
+    const tx = await createTransaction({ type: TxType.TRANSFER, from, to: address, asset: AssetId.SBRIT, amount: FAUCET_AMOUNT, signer: nodeKey });
     const result = await SubmitSignedTx(tx);
     if (result.status === 'rejected') {
         throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, (result.errors ?? []).join('; ') || 'Faucet transfer rejected', { txid: result.txid });

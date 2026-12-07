@@ -3,8 +3,8 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { verify, sha256, sign } from 'streembit-bc-sdk';
 import { bytesToHex } from 'streembit-bc-sdk';
-import { getPeer, getCurrentNodeIdentity } from '../../../common/services/registry';
-import type { PeerInfo, PeerRole } from 'streembit-bc-types';
+import { getPeer, getCurrentNodeIdentity, getCurrentNodeKey } from '../../../common/services/registry';
+import type { PeerInfo, PeerRole, SignerPublicKey, SignatureEnvelope } from 'streembit-bc-types';
 import { AppError, ErrorCode } from '../../../common/errors';
 import type { ErrorContext } from '../../../common/errors';
 import { encodeDeterministicJSON, utf8ToBytes } from 'streembit-bc-sdk';
@@ -12,6 +12,8 @@ import { encodeDeterministicJSON, utf8ToBytes } from 'streembit-bc-sdk';
 const MAX_SKEW_MS = 60_000;
 const NONCE_TTL_MS = 5 * 60_000;
 const MIN_NONCE_BYTES = 16;
+// X-SB-Signature carries the signatures of the signer's scheme, joined by this character; Base32 has no comma
+const SIGNATURE_HEADER_SEPARATOR = ',';
 
 interface NonceEntry {
     expiresAt: number;
@@ -122,8 +124,7 @@ export async function authenticateRequest(request: FastifyRequest, requiredRoles
     const signingString = buildSigningString(method, pathWithQuery, bodyHashHex, nodeId, timestampHeader, nonceHeader);
     const signingHex = Buffer.from(signingString, 'utf8').toString('hex');
 
-    const signatureHex = Buffer.from(signatureHeader, 'base64').toString('hex');
-    const isValid = verify(signingHex, signatureHex, peer.publicKey);
+    const isValid = verify(signingHex, signatureEnvelope(signatureHeader, peer.publicKey));
     if (!isValid) {
         raiseUnauthorized('Invalid request signature', { reason: 'ERR_SIGNATURE_INVALID', nodeId });
     }
@@ -141,6 +142,16 @@ export async function authenticateRequest(request: FastifyRequest, requiredRoles
 
     request.authContext = context;
     return context;
+}
+
+/** The X-SB-Signature header of a signature: the signatures of the scheme, in the scheme's order, joined by a comma */
+function signatureHeaderOf(envelope: SignatureEnvelope): string {
+    return envelope.signature.join(SIGNATURE_HEADER_SEPARATOR);
+}
+
+/** The envelope of an X-SB-Signature header under the registered key of the node that sent it */
+function signatureEnvelope(signatureHeader: string, publicKey: SignerPublicKey): SignatureEnvelope {
+    return { keysource: publicKey.keysource, publickey: publicKey.publickey, scheme: publicKey.scheme, signature: signatureHeader.split(SIGNATURE_HEADER_SEPARATOR), signaturesource: 'signature' };
 }
 
 export function createPeerAuthHook(requiredRoles: PeerRole[] = []) {
@@ -177,9 +188,7 @@ export async function signResponsePayload(request: FastifyRequest, reply: Fastif
     const bodyHashHex = bytesToHex(bodyHash);
 
     const nodeIdentity = await getCurrentNodeIdentity();
-    if (!nodeIdentity.nodeId || !nodeIdentity.privateKey) {
-        throw new AppError(ErrorCode.ERR_NOT_INITIALIZED, 'Node identity is not configured');
-    }
+    const nodeKey = await getCurrentNodeKey();
 
     const timestamp = Date.now().toString();
     const nonceBytes = randomBytes(MIN_NONCE_BYTES);
@@ -191,13 +200,12 @@ export async function signResponsePayload(request: FastifyRequest, reply: Fastif
     const signingString = buildSigningString(method, pathWithQuery, bodyHashHex, nodeIdentity.nodeId, timestamp, nonce);
     const signingHex = Buffer.from(signingString, 'utf8').toString('hex');
 
-    const responseSignatureHex = sign(signingHex, nodeIdentity.privateKey);
-    const signatureBase64 = Buffer.from(responseSignatureHex, 'hex').toString('base64');
+    const responseSignature = await sign(signingHex, nodeKey);
 
     reply.header('X-SB-NodeId', nodeIdentity.nodeId);
     reply.header('X-SB-Timestamp', timestamp);
     reply.header('X-SB-Nonce', nonce);
-    reply.header('X-SB-Signature', signatureBase64);
+    reply.header('X-SB-Signature', signatureHeaderOf(responseSignature));
 
     reply.canonicalResponse = bodyString;
     return bodyString;
@@ -249,9 +257,8 @@ export async function verifySignedResponse(
 
     const signingString = buildSigningString(method.toUpperCase(), pathWithQuery, bodyHashHex, nodeId, timestampHeader, nonceHeader);
     const signingHex = Buffer.from(signingString, 'utf8').toString('hex');
-    const signatureHex = Buffer.from(signatureHeader, 'base64').toString('hex');
 
-    const isValid = verify(signingHex, signatureHex, peer.publicKey);
+    const isValid = verify(signingHex, signatureEnvelope(signatureHeader, peer.publicKey));
     if (!isValid) {
         raiseUnauthorized('Invalid peer response signature', { reason: 'ERR_SIGNATURE_INVALID', nodeId });
     }
@@ -263,9 +270,7 @@ export async function createSignedRequestHeaders(
     canonicalBody: string
 ): Promise<Record<string, string>> {
     const nodeIdentity = await getCurrentNodeIdentity();
-    if (!nodeIdentity.nodeId || !nodeIdentity.privateKey) {
-        throw new AppError(ErrorCode.ERR_NOT_INITIALIZED, 'Node identity is not configured');
-    }
+    const nodeKey = await getCurrentNodeKey();
 
     const bodyHash = sha256(utf8ToBytes(canonicalBody));
     const bodyHashHex = bytesToHex(bodyHash);
@@ -275,14 +280,13 @@ export async function createSignedRequestHeaders(
 
     const signingString = buildSigningString(method, pathWithQuery, bodyHashHex, nodeIdentity.nodeId, timestamp, nonce);
     const signingHex = Buffer.from(signingString, 'utf8').toString('hex');
-    const signatureHex = sign(signingHex, nodeIdentity.privateKey);
-    const signatureBase64 = Buffer.from(signatureHex, 'hex').toString('base64');
+    const signature = await sign(signingHex, nodeKey);
 
     return {
         'content-type': 'application/json',
         'X-SB-NodeId': nodeIdentity.nodeId,
         'X-SB-Timestamp': timestamp,
         'X-SB-Nonce': nonce,
-        'X-SB-Signature': signatureBase64
+        'X-SB-Signature': signatureHeaderOf(signature)
     };
 }

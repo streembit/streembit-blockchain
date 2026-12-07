@@ -20,7 +20,7 @@
  * - Deterministic balances, prevent negative values
  */
 
-import { storage, account, math, encoding, keys, address, transaction, registry, verifyANSignature } from '../sandbox';
+import { storage, account, math, encoding, keys, address, transaction, registry, crypto, verifyANSignature } from '../sandbox';
 import type {
     Transaction,
     BatchOp,
@@ -31,7 +31,8 @@ import type {
     ContractMethodResult,
     BalanceChange,
     GovernanceRuleset,
-    BootstrapPolicy
+    BootstrapPolicy,
+    SignerPublicKey
 } from 'streembit-bc-types';
 import { NSkey, SYSTEM_MINT_ADDRESS, TxType, MINT_DEPOSIT_FILL_PAYOUT_PERCENT } from 'streembit-bc-types';
 
@@ -284,7 +285,7 @@ export async function deposit(contractTx: Transaction, params: any, cid: string)
  * Register as a validator without a deposit
  * params: {
  *   validatorId: string,
- *   signing_pubkey: string
+ *   signing_pubkey: the public key object (the scheme and its keys)
  * }
  */
 export async function register(contractTx: Transaction, params: any, cid: string): Promise<ContractMethodResult> {
@@ -300,12 +301,14 @@ export async function register(contractTx: Transaction, params: any, cid: string
         }
 
         // Signing public key is required: attestations are verified against it
-        if (typeof signing_pubkey !== 'string' || !/^[0-9a-fA-F]{66}$/.test(signing_pubkey)) {
-            throw new Error('signing_pubkey must be a 66-character hex compressed public key');
+        if (!signing_pubkey || typeof signing_pubkey !== 'object' || !(await crypto.isPublicKey(signing_pubkey))) {
+            throw new Error('signing_pubkey must be a well-formed public key of its scheme');
         }
+        // The key as it is stored: the key object alone
+        const signingKey: SignerPublicKey = { keysource: signing_pubkey.keysource, publickey: signing_pubkey.publickey, scheme: signing_pubkey.scheme };
 
         // Only the key's owner registers it: the sender (the reward address) is the signing key's address
-        if (!(await address.ownsAddress(contractTx.from, signing_pubkey))) {
+        if (!(await address.ownsAddress(contractTx.from, signingKey))) {
             throw new Error(`signing_pubkey is not the sender's key`);
         }
 
@@ -318,7 +321,7 @@ export async function register(contractTx: Transaction, params: any, cid: string
 
         const validatorData: ValidatorData = {
             vid: validatorId,
-            publicKeys: [signing_pubkey.toLowerCase()],
+            publicKeys: [signingKey],
             status: 'APPROVAL_REQUESTED' as ValidatorStatus,
             deposit: '0',
             joinedAt: nowFromTx(tx)
@@ -394,9 +397,11 @@ export async function approve(tx: Transaction, params: any, cid: string): Promis
             if (!listed) {
                 throw new Error(`Validator approve error, '${params.validator_id}' is not a bootstrap policy validator`);
             }
-            const registered: string[] = Array.isArray(validatorData.publicKeys) ? validatorData.publicKeys : [];
-            if (!registered.includes(listed.publicKey.toLowerCase())) {
-                throw new Error(`Validator approve error, '${params.validator_id}' registered key ${registered.join(', ')} is not the bootstrap policy key ${listed.publicKey}`);
+            // Keys are compared by their key strings: equal strings are the same key
+            const registered = await Promise.all((Array.isArray(validatorData.publicKeys) ? validatorData.publicKeys : []).map(key => crypto.publicKeyString(key)));
+            const listedKey = await crypto.publicKeyString(listed.publicKey);
+            if (!registered.includes(listedKey)) {
+                throw new Error(`Validator approve error, '${params.validator_id}' registered key ${registered.join(', ')} is not the bootstrap policy key ${listedKey}`);
             }
         }
         const status: ValidatorStatus = validatorData.status;
@@ -597,22 +602,26 @@ export async function creditRewards(tx: Transaction, params: any, cid: string): 
  * Throws on failure.
  */
 async function verifyKeyChange(tx: Transaction, validatorId: string): Promise<void> {
-    const signerKeys = (tx.signature ?? []).map(sig => String(sig.publickey).toLowerCase());
+    // Keys are compared by their key strings: equal strings are the same key
+    const signers = tx.signature ?? [];
+    const signerKeys = await Promise.all(signers.map(sig => crypto.publicKeyString(sig)));
     if (new Set(signerKeys).size !== signerKeys.length) {
         throw new Error('The key change carries a duplicate signature');
     }
 
-    const senderKey = await registry.validatorKeyOfAddress(validatorId, tx.from);
+    const registeredSenderKey = await registry.validatorKeyOfAddress(validatorId, tx.from);
+    const senderKey = registeredSenderKey ? await crypto.publicKeyString(registeredSenderKey) : null;
     if (!senderKey || !signerKeys.includes(senderKey)) {
         throw new Error(`The key change must be sent from the address of a registered key of validator ${validatorId} and signed by that key`);
     }
 
     let accountableNodeSignatures = 0;
-    for (const key of signerKeys) {
+    for (let i = 0; i < signerKeys.length; i++) {
+        const key = signerKeys[i];
         if (key === senderKey) {
             continue;
         }
-        if (!(await registry.isActiveAccountableNodeKey(key))) {
+        if (!(await registry.isActiveAccountableNodeKey({ keysource: signers[i].keysource, publickey: signers[i].publickey, scheme: signers[i].scheme }))) {
             throw new Error(`Signer ${key} is not a registered key of an ACTIVE Accountable Node`);
         }
         accountableNodeSignatures += 1;
@@ -638,10 +647,12 @@ async function changeKey(tx: Transaction, params: ValidatorKeyChangeParams, add:
         if (!validatorId || typeof validatorId !== 'string') {
             throw new Error('validatorId is required');
         }
-        if (typeof publicKey !== 'string' || !/^[0-9a-fA-F]{66}$/.test(publicKey)) {
-            throw new Error('publicKey must be a 66-character hex compressed public key');
+        if (!publicKey || typeof publicKey !== 'object' || !(await crypto.isPublicKey(publicKey))) {
+            throw new Error('publicKey must be a well-formed public key of its scheme');
         }
-        const key = publicKey.toLowerCase();
+        // The key as it is stored, and its key string for the comparisons and the messages
+        const newKey: SignerPublicKey = { keysource: publicKey.keysource, publickey: publicKey.publickey, scheme: publicKey.scheme };
+        const key = await crypto.publicKeyString(newKey);
 
         const validatorData = await getValidatorData(validatorId);
         if (!validatorData) {
@@ -651,12 +662,13 @@ async function changeKey(tx: Transaction, params: ValidatorKeyChangeParams, add:
         await verifyKeyChange(tx, validatorId);
 
         const ops: BatchOp[] = [];
-        const registered: string[] = Array.isArray(validatorData.publicKeys) ? validatorData.publicKeys : [];
+        const registeredKeys: SignerPublicKey[] = Array.isArray(validatorData.publicKeys) ? validatorData.publicKeys : [];
+        const registered = await Promise.all(registeredKeys.map(registeredKey => crypto.publicKeyString(registeredKey)));
         if (add) {
             if (registered.includes(key)) {
                 throw new Error(`Key ${key} is already a registered key of validator '${validatorId}'`);
             }
-            validatorData.publicKeys = [...registered, key];
+            validatorData.publicKeys = [...registeredKeys, newKey];
         } else {
             if (!registered.includes(key)) {
                 throw new Error(`Key ${key} is not a registered key of validator '${validatorId}'`);
@@ -664,11 +676,11 @@ async function changeKey(tx: Transaction, params: ValidatorKeyChangeParams, add:
             if (registered.length === 1) {
                 throw new Error(`Key ${key} is the last registered key of validator '${validatorId}': a validator without a key could never attest again`);
             }
-            validatorData.publicKeys = registered.filter(k => k !== key);
+            validatorData.publicKeys = registeredKeys.filter((_, index) => registered[index] !== key);
 
             // The reward address and deposit owner follow the keys: when it was the removed key's address, it becomes the first remaining key's
             const depositFromData = await storage.get(NSkey.validatorDeposit(validatorId));
-            if (depositFromData && depositFromData.toString() === await address.ofPublicKey(key)) {
+            if (depositFromData && depositFromData.toString() === await address.ofPublicKey(newKey)) {
                 ops.push({
                     type: 'put',
                     key: NSkey.validatorDeposit(validatorId),

@@ -17,7 +17,7 @@
 
 import { Validator } from "./Validator";
 import { logger } from "../../common/util/logger";
-import { getCurrentNodeIdentity } from "../../common/services/registry";
+import { getCurrentNodeIdentity, getCurrentNodeKey } from "../../common/services/registry";
 import { getTipHash } from '../../storage';
 import { Sets, SetDeadlineMs } from '../../common/services/config';
 import { verifySignatures } from '../../common/services/verifypool';
@@ -78,18 +78,10 @@ export async function initValidatorNode(): Promise<void> {
         throw new Error('Node identity must have role="validator" to run in validator mode');
     }
 
-    if (!identity.privateKey) {
-        throw new Error('Validator node requires private key');
-    }
-
     validatorId = identity.nodeId;
 
-    // Create validator instance with private key
-    validatorInstance = new Validator(
-        identity.nodeId,
-        identity.publicKey,
-        identity.privateKey
-    );
+    // Create validator instance with the node's key pair; getCurrentNodeKey refuses an identity without a secret
+    validatorInstance = new Validator(identity.nodeId, await getCurrentNodeKey());
 
     // The engine announces a block it could not apply; a written block ends that state
     nodeEvents.off(NODE_EVENTS.BLOCK_NOT_APPLIED, onBlockNotApplied);

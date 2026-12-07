@@ -18,8 +18,8 @@ import {
     Network,
     PeerConfig
 } from './config';
-import { NodeIdentity, PeerInfo, PeerRole, NSkey, AccountableNodeData, AccountableNodeStatus, TxType, type Transaction, type ValidatorInfo, type ValidatorData } from 'streembit-bc-types';
-import { validateKeyPair, publicKeyOwnsAddress } from 'streembit-bc-sdk';
+import { NodeIdentity, PeerInfo, PeerRole, NSkey, AccountableNodeData, AccountableNodeStatus, TxType, type Transaction, type ValidatorInfo, type ValidatorData, type SignerPublicKey, type TxSignParam } from 'streembit-bc-types';
+import { decodeSecret, isKeyPair, samePublicKey, publicKeyOwnsAddress } from 'streembit-bc-sdk';
 import { AppError, ErrorCode } from '../errors/index';
 import { logger } from '../util/logger';
 import { decodeDeterministicJSON } from 'streembit-bc-sdk';
@@ -77,7 +77,8 @@ class RegistryProvider implements IRegistryProvider {
         if (!this.nodeIdentity) {
             // Current node identity always comes from local config + environment
             const identityConfig = GetNodeIdentity();
-            const privateKey = requireEnvVariable(identityConfig.privkeyEnv);
+            // The secret string of .env is read once; the node keeps the secret itself
+            const secret = decodeSecret(requireEnvVariable(identityConfig.privkeyEnv));
 
             const rawRole = identityConfig.role.toLowerCase();
             if (!VALID_ROLES.has(rawRole)) {
@@ -88,7 +89,7 @@ class RegistryProvider implements IRegistryProvider {
                 );
             }
 
-            const valid = validateKeyPair(identityConfig.publicKey, privateKey);
+            const valid = secret.scheme === identityConfig.publicKey.scheme && isKeyPair({ ...identityConfig.publicKey, keysecret: secret.keysecret });
             if (!valid) {
                 throw new Error(`Node ${identityConfig.nodeId} public/private key pair is invalid`);
             }
@@ -98,7 +99,7 @@ class RegistryProvider implements IRegistryProvider {
             this.nodeIdentity = {
                 nodeId: identityConfig.nodeId,
                 publicKey: identityConfig.publicKey,
-                privateKey,
+                keysecret: secret.keysecret,
                 role: rawRole
             };
 
@@ -112,10 +113,19 @@ class RegistryProvider implements IRegistryProvider {
 
 
 /**
- * Get current node's full identity (includes private key from .env)
+ * Get current node's full identity (includes the secret of its key, from .env)
  */
 export async function getCurrentNodeIdentity(): Promise<NodeIdentity> {
     return getProvider().getCurrentNodeIdentity();
+}
+
+/** The key pair this node signs with: the public key of its identity and its secret. Throws when the identity has no secret. */
+export async function getCurrentNodeKey(): Promise<TxSignParam> {
+    const identity = await getCurrentNodeIdentity();
+    if (!identity.nodeId || !identity.keysecret) {
+        throw new AppError(ErrorCode.ERR_NOT_INITIALIZED, 'Node identity is not configured with a key to sign with');
+    }
+    return { ...identity.publicKey, keysecret: identity.keysecret };
 }
 
 // ============= Accountable Node and validator records =============
@@ -189,7 +199,7 @@ export async function readActiveValidators(): Promise<ValidatorInfo[]> {
 }
 
 /** The registered keys of an Accountable Node or validator record, an empty list for a record without them */
-function registeredKeys(record: AccountableNodeData | ValidatorData): string[] {
+function registeredKeys(record: AccountableNodeData | ValidatorData): SignerPublicKey[] {
     return Array.isArray(record.publicKeys) ? record.publicKeys : [];
 }
 
@@ -197,9 +207,8 @@ function registeredKeys(record: AccountableNodeData | ValidatorData): string[] {
  * True when the public key is one of the registered keys (publicKeys) of an ACTIVE Accountable Node in the state.
  * verifyANSignature and the mint validator call it.
  */
-export async function isActiveAccountableNodeKey(publicKey: string): Promise<boolean> {
-    const key = publicKey.toLowerCase();
-    return (await readActiveAccountableNodes()).some(node => registeredKeys(node).includes(key));
+export async function isActiveAccountableNodeKey(publicKey: SignerPublicKey): Promise<boolean> {
+    return (await readActiveAccountableNodes()).some(node => registeredKeys(node).some(key => samePublicKey(key, publicKey)));
 }
 
 /** The ID of the ACTIVE Accountable Node that has a registered key owning the address; null when none */
@@ -209,20 +218,20 @@ export async function accountableNodeIdOfAddress(address: string): Promise<strin
 }
 
 /** The registered key of the Accountable Node that owns the address; null when the node or such a key does not exist */
-export async function accountableNodeKeyOfAddress(nodeId: string, address: string): Promise<string | null> {
+export async function accountableNodeKeyOfAddress(nodeId: string, address: string): Promise<SignerPublicKey | null> {
     const node = await readAccountableNode(nodeId);
     return (node ? registeredKeys(node).find(key => publicKeyOwnsAddress(address, key)) : undefined) ?? null;
 }
 
 /** The registered key of the validator that owns the address; null when the validator or such a key does not exist */
-export async function validatorKeyOfAddress(validatorId: string, address: string): Promise<string | null> {
+export async function validatorKeyOfAddress(validatorId: string, address: string): Promise<SignerPublicKey | null> {
     const validator = await readValidator(validatorId);
     return (validator ? registeredKeys(validator).find(key => publicKeyOwnsAddress(address, key)) : undefined) ?? null;
 }
 
-/** Every registered public key of the ACTIVE validators, in lowercase */
-export async function activeValidatorKeys(): Promise<string[]> {
-    return (await readActiveValidators()).flatMap(validator => validator.publicKeys.map(key => key.toLowerCase()));
+/** Every registered public key of the ACTIVE validators */
+export async function activeValidatorKeys(): Promise<SignerPublicKey[]> {
+    return (await readActiveValidators()).flatMap(validator => validator.publicKeys);
 }
 
 /**
@@ -231,11 +240,10 @@ export async function activeValidatorKeys(): Promise<string[]> {
  * its policy key (it produces the bootstrap blocks before it is ACTIVE). Reads state only, so every node answers
  * the same at the same block. The policy is read only when the creator is not an ACTIVE Accountable Node.
  */
-export async function isEligibleCreator(creatorId: string, creatorPubKey: string): Promise<boolean> {
-    const key = creatorPubKey.toLowerCase();
+export async function isEligibleCreator(creatorId: string, creatorPubKey: SignerPublicKey): Promise<boolean> {
     try {
         const node = await readAccountableNode(creatorId);
-        if (node && node.status === AccountableNodeStatus.ACTIVE && registeredKeys(node).includes(key)) {
+        if (node && node.status === AccountableNodeStatus.ACTIVE && registeredKeys(node).some(key => samePublicKey(key, creatorPubKey))) {
             return true;
         }
     } catch {
@@ -245,7 +253,7 @@ export async function isEligibleCreator(creatorId: string, creatorPubKey: string
     if (!policy || (await readBootstrapCompletion())) {
         return false;
     }
-    return policy.accountableNode.nodeId === creatorId && policy.accountableNode.publicKey.toLowerCase() === key;
+    return policy.accountableNode.nodeId === creatorId && samePublicKey(policy.accountableNode.publicKey, creatorPubKey);
 }
 
 /**
@@ -256,21 +264,23 @@ export async function isEligibleCreator(creatorId: string, creatorPubKey: string
  * deploy and upgrade validators call it directly.
  */
 export async function verifyANSignature(tx: Transaction): Promise<void> {
-    if (!Array.isArray(tx.signature) || tx.signature.length !== 1 || !tx.signature[0].publickey) {
+    if (!Array.isArray(tx.signature) || tx.signature.length !== 1 || !tx.signature[0] || !Array.isArray(tx.signature[0].publickey)) {
         throw new AppError(ErrorCode.ERR_INVALID_SIGNATURE, 'The transaction must carry exactly one signature, by an Accountable Node', { field: 'signature' });
     }
-    const key = tx.signature[0].publickey;
+    // The signer's public key: the key fields of the one envelope
+    const envelope = tx.signature[0];
+    const key: SignerPublicKey = { keysource: envelope.keysource, publickey: envelope.publickey, scheme: envelope.scheme };
 
     let signedByAN = false;
     if (tx.type === TxType.BOOTSTRAP_CALL) {
         const policy = await readBootstrapPolicy();
-        signedByAN = policy !== null && policy.accountableNode.publicKey === key;
+        signedByAN = policy !== null && samePublicKey(policy.accountableNode.publicKey, key);
     }
     if (!signedByAN) {
         signedByAN = await isActiveAccountableNodeKey(key);
     }
     if (!signedByAN) {
-        throw new AppError(ErrorCode.ERR_INVALID_SIGNATURE, `Signer ${key} is not an Accountable Node`, { field: 'signature', publickey: key });
+        throw new AppError(ErrorCode.ERR_INVALID_SIGNATURE, `Signer ${key.publickey.join(',')} is not an Accountable Node`, { field: 'signature', publickey: key });
     }
 
     const result = validateTransactionSignatures(tx);

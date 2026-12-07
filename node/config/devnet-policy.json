@@ -4,10 +4,10 @@
   "chainId": 1337,
   "genesisTimestamp": 1795778846000,
   "policy": {
-    "accountableNode": { "nodeId": "node1", "publicKey": "02691814903c8c99024df7dd8e0b863393a6085aead12f5801ab7dde258b70f6f2" },
+    "accountableNode": { "nodeId": "node1", "publicKey": "PAAQS43FMNYDENJWNMYQAIICNEMBJEB4RSMQETPX3WHAXBRTSOTAQWXK2EXVQANLPXPCLC3Q63ZJAQ4ECM" },
     "validators": [
-      { "validatorId": "validator1", "publicKey": "0386c6698405bf7072961c6a1ddd34340711928f4fb92452b25967d9cffa6654d4" },
-      { "validatorId": "validator2", "publicKey": "02c1ac4c2096fba66a31e925a7df53e3d31e51b98f3ea190f973cf23784bf51c15" }
+      { "validatorId": "validator1", "publicKey": "PAAQS43FMNYDENJWNMYQAIIDQ3DGTBAFX5YHFFQ4NIO52NBUA4IZFD2PXESFFMSZM7M476TGKTKHZ6NVVQ" },
+      { "validatorId": "validator2", "publicKey": "PAAQS43FMNYDENJWNMYQAIICYGWEYIEW7OTGUMPJEWT56U7D2MPFDOMPH2QZB6LTZ4RXQS7VDQK5FEIPSE" }
     ],
     "approvalThreshold": 2,
     "approvalSender": "validator1"

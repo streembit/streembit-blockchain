@@ -1,11 +1,11 @@
 
 
-import { Transaction, TransactionFee, NSkey } from 'streembit-bc-types';
+import { Transaction, TransactionFee, NSkey, type SignerPublicKey } from 'streembit-bc-types';
 import { get as storageGet } from '../../../storage/index';
 import { ChainId, Version } from '../../../common/services/config';
 import { validateTransactionSignatures } from './signatureValidator';
 import { AppError, ErrorCode } from '../../../common/errors';
-import { validateAmount } from 'streembit-bc-sdk';
+import { validateAmount, isPublicKey } from 'streembit-bc-sdk';
 import { AssetId, SBRIT_FEE_AMOUNT } from 'streembit-bc-types';
 
 
@@ -123,21 +123,15 @@ export abstract class TxValidator  {
     }
 
     /**
-     * Validate public key format
-     * Must be hex string, either 33 bytes (compressed) or 65 bytes (uncompressed)
+     * Validate a public key: carried itself and well formed for its scheme, as the SDK checks it
      */
-    protected validatePublicKey(publickey: string): boolean {
+    protected validatePublicKey(publickey: SignerPublicKey): boolean {
         let error: string = '';
 
         if (publickey === undefined || publickey === null) {
             error = 'Missing publickey';
-        } else if (typeof publickey !== 'string') {
-            error = 'Public key must be a string';
-        } else if (!/^[0-9a-fA-F]+$/.test(publickey)) {
-            error = 'Public key must be a hex string';
-        } else if (publickey.length !== 66 && publickey.length !== 130) {
-            // 33 bytes = 66 hex chars (compressed), 65 bytes = 130 hex chars (uncompressed)
-            error = 'Public key must be 33 bytes (compressed) or 65 bytes (uncompressed)';
+        } else if (!isPublicKey(publickey)) {
+            error = 'Public key is not a well-formed public key of its scheme';
         }
 
         if (error) {

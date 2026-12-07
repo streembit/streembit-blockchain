@@ -8,7 +8,7 @@
  * Event-driven sandbox architecture.
  */
 
-import { storage, transaction, account, math, encoding, address, registry, verifyANSignature } from '../sandbox';
+import { storage, transaction, account, math, encoding, address, registry, crypto, verifyANSignature } from '../sandbox';
 import type {
     Transaction,
     BatchOp,
@@ -25,7 +25,8 @@ import type {
     ContractMethodResult,
     BootstrapPolicy,
     BootstrapCompletion,
-    ValidatorData
+    ValidatorData,
+    SignerPublicKey
 } from 'streembit-bc-types';
 import { NSkey, AccountableNodeStatus, SYSTEM_MINT_ADDRESS, TxType, MINT_DEPOSIT_FILL_PAYOUT_PERCENT } from 'streembit-bc-types';
 
@@ -92,20 +93,20 @@ async function enforceGovernanceRules(
 }
 
 /**
- * The public keys of an application: a non-empty array of compressed secp256k1 keys (66 hex characters), one of
- * which owns the sender address. Returned in lowercase, as they are stored. Throws on failure.
+ * The public keys of an application: a non-empty array of public keys, each well formed for its scheme, one of
+ * which owns the sender address. Returned as they are stored: the key object alone. Throws on failure.
  */
-async function applicationPublicKeys(tx: Transaction, publicKeys: string[]): Promise<string[]> {
+async function applicationPublicKeys(tx: Transaction, publicKeys: SignerPublicKey[]): Promise<SignerPublicKey[]> {
     if (!Array.isArray(publicKeys) || publicKeys.length === 0) {
         throw new Error('publicKeys must be a non-empty array');
     }
 
-    const keys: string[] = [];
+    const keys: SignerPublicKey[] = [];
     for (const key of publicKeys) {
-        if (typeof key !== 'string' || !/^[0-9a-fA-F]{66}$/.test(key)) {
-            throw new Error('Every publicKeys entry must be a 66-character hex compressed public key');
+        if (!key || typeof key !== 'object' || !(await crypto.isPublicKey(key))) {
+            throw new Error('Every publicKeys entry must be a well-formed public key of its scheme');
         }
-        keys.push(key.toLowerCase());
+        keys.push({ keysource: key.keysource, publickey: key.publickey, scheme: key.scheme });
     }
 
     let ownsSender = false;
@@ -526,18 +527,20 @@ async function verifyGenesisApproval(tx: Transaction): Promise<BootstrapPolicy> 
         throw new Error(`The genesis approval is sent from the bootstrap policy approval sender ${policy.approvalSender}`);
     }
 
-    const keys = (tx.signature ?? []).map(sig => sig.publickey);
+    // Keys are compared by their key strings: equal strings are the same key
+    const keys = await Promise.all((tx.signature ?? []).map(sig => crypto.publicKeyString(sig)));
+    const validatorKeys = await Promise.all(policy.validators.map(v => crypto.publicKeyString(v.publicKey)));
     if (new Set(keys).size !== keys.length) {
         throw new Error('The genesis approval carries a duplicate signature');
     }
-    if (keys.includes(policy.accountableNode.publicKey)) {
+    if (keys.includes(await crypto.publicKeyString(policy.accountableNode.publicKey))) {
         throw new Error('The Accountable Node may not sign its own genesis approval');
     }
-    if (!keys.includes(sender.publicKey)) {
+    if (!keys.includes(await crypto.publicKeyString(sender.publicKey))) {
         throw new Error('The genesis approval must carry the approval sender signature');
     }
     for (const key of keys) {
-        const validator = policy.validators.find(v => v.publicKey === key);
+        const validator = policy.validators[validatorKeys.indexOf(key)];
         if (!validator) {
             throw new Error(`Signer ${key} is not a bootstrap policy validator`);
         }
@@ -956,17 +959,19 @@ async function verifyKeyChange(tx: Transaction, node: AccountableNodeData): Prom
     }
     const policy: BootstrapPolicy = JSON.parse(policyRaw.toString());
 
-    const keys = (tx.signature ?? []).map(sig => String(sig.publickey).toLowerCase());
+    // Keys are compared by their key strings: equal strings are the same key
+    const keys = await Promise.all((tx.signature ?? []).map(sig => crypto.publicKeyString(sig)));
     if (new Set(keys).size !== keys.length) {
         throw new Error('The key change carries a duplicate signature');
     }
 
-    const senderKey = await registry.accountableNodeKeyOfAddress(node.nodeId, tx.from);
+    const registeredSenderKey = await registry.accountableNodeKeyOfAddress(node.nodeId, tx.from);
+    const senderKey = registeredSenderKey ? await crypto.publicKeyString(registeredSenderKey) : null;
     if (!senderKey || !keys.includes(senderKey)) {
         throw new Error(`The key change must be sent from the address of a registered key of node ${node.nodeId} and signed by that key`);
     }
 
-    const validatorKeys = await registry.activeValidatorKeys();
+    const validatorKeys = await Promise.all((await registry.activeValidatorKeys()).map(key => crypto.publicKeyString(key)));
     let validatorSignatures = 0;
     for (const key of keys) {
         if (key === senderKey) {
@@ -994,10 +999,12 @@ async function changeKey(tx: Transaction, params: AccountableNodeKeyChangeParams
         if (!nodeId || typeof nodeId !== 'string') {
             throw new Error('nodeId required');
         }
-        if (typeof publicKey !== 'string' || !/^[0-9a-fA-F]{66}$/.test(publicKey)) {
-            throw new Error('publicKey must be a 66-character hex compressed public key');
+        if (!publicKey || typeof publicKey !== 'object' || !(await crypto.isPublicKey(publicKey))) {
+            throw new Error('publicKey must be a well-formed public key of its scheme');
         }
-        const key = publicKey.toLowerCase();
+        // The key as it is stored, and its key string for the comparisons and the messages
+        const newKey: SignerPublicKey = { keysource: publicKey.keysource, publickey: publicKey.publickey, scheme: publicKey.scheme };
+        const key = await crypto.publicKeyString(newKey);
 
         const nodeDataRaw = await storage.get(NSkey.accountableNodeData(nodeId));
         if (!nodeDataRaw) {
@@ -1007,12 +1014,13 @@ async function changeKey(tx: Transaction, params: AccountableNodeKeyChangeParams
 
         await verifyKeyChange(tx, node);
 
-        const registered: string[] = Array.isArray(node.publicKeys) ? node.publicKeys : [];
+        const registeredKeys: SignerPublicKey[] = Array.isArray(node.publicKeys) ? node.publicKeys : [];
+        const registered = await Promise.all(registeredKeys.map(registeredKey => crypto.publicKeyString(registeredKey)));
         if (add) {
             if (registered.includes(key)) {
                 throw new Error(`Key ${key} is already a registered key of node ${nodeId}`);
             }
-            node.publicKeys = [...registered, key];
+            node.publicKeys = [...registeredKeys, newKey];
         } else {
             if (!registered.includes(key)) {
                 throw new Error(`Key ${key} is not a registered key of node ${nodeId}`);
@@ -1020,7 +1028,7 @@ async function changeKey(tx: Transaction, params: AccountableNodeKeyChangeParams
             if (registered.length === 1) {
                 throw new Error(`Key ${key} is the last registered key of node ${nodeId}: a node without a key could never sign again`);
             }
-            node.publicKeys = registered.filter(k => k !== key);
+            node.publicKeys = registeredKeys.filter((_, index) => registered[index] !== key);
         }
 
         if (!node.metadata) {

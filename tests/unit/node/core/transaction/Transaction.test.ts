@@ -3,13 +3,13 @@
 
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
-import { computeTxId, txToString, encodeDeterministic, createContractAddress, generateKeyPair } from 'streembit-bc-sdk';
+import { computeTxId, txToString, encodeDeterministic, createContractAddress, createKeyPair, decodeSecret } from 'streembit-bc-sdk';
 import { createTransaction, validateTransaction, validateTransactionOnState, cloneTX, equalsTX, txFromJSON, deserializeTransaction } from '../../../../../node/src/core/transaction/Transaction';
 import { createUserAddress } from 'streembit-bc-sdk';
 import { ChainId, GetBootstrapPolicy } from '../../../../../node/src/common/services/config';
-import { initRegistry, getCurrentNodeIdentity } from '../../../../../node/src/common/services/registry';
+import { initRegistry, getCurrentNodeKey } from '../../../../../node/src/common/services/registry';
 import { AssetId, NSkey, ContractFiles, ContractLocation, type ContractMetadata, type BootstrapCompletion } from 'streembit-bc-types';
-import { TxType, AccountableNodeStatus, type Transaction } from 'streembit-bc-types';
+import { TxType, AccountableNodeStatus, SCHEME_SECP256K1, type Transaction, type TxSignParam } from 'streembit-bc-types';
 import { configureStorage, makeStorage, put, del } from '../../../../../node/src/storage/index';
 
 describe('Transaction module', () => {
@@ -36,20 +36,18 @@ describe('Transaction module', () => {
     });
     describe('createTransaction', () => {
         it('should create a valid SBRIT transfer transaction', async () => {
-            const identity = await getCurrentNodeIdentity();
-            const fromPubKey = Buffer.from(identity.publicKey, 'hex');
-            const fromAddress = createUserAddress(fromPubKey);
+            const identity = await getCurrentNodeKey();
+            const fromAddress = createUserAddress(identity);
 
             // Create a different address for "to"
-            const toAddress = createUserAddress(Buffer.from('02828c8766783e7da65eed682c495b50ed2eb104e5a1fe6543186e45699336c27e', 'hex'));
+            const toAddress = createUserAddress(createKeyPair(SCHEME_SECP256K1));
 
             const tx = await createTransaction({
                 type: 'transfer',
                 from: fromAddress,
                 to: toAddress,
                 amount: '100.5',
-                publickey: identity.publicKey,
-                privatekey: identity.privateKey,
+                signer: identity,
                 asset: 'SBRIT'
             });
 
@@ -62,53 +60,50 @@ describe('Transaction module', () => {
             expect(tx.signature).toBeDefined();
             expect(Array.isArray(tx.signature)).toBe(true);
             expect(tx.signature.length).toBe(1);
-            expect(tx.signature[0].publickey).toBe(identity.publicKey);
+            expect(tx.signature[0].publickey).toEqual(identity.publickey);
             expect(tx.salt).toBeDefined();
             expect(tx.timestamp).toBeDefined();
             expect(tx.version).toBe(1);
         });
 
         it('should throw for invalid transaction type', async () => {
-            const identity = await getCurrentNodeIdentity();
-            const fromAddress = createUserAddress(Buffer.from(identity.publicKey, 'hex'));
+            const identity = await getCurrentNodeKey();
+            const fromAddress = createUserAddress(identity);
 
             await expect(createTransaction({
                 type: 'invalid_type',
                 from: fromAddress,
                 to: fromAddress,
                 amount: '100',
-                publickey: identity.publicKey,
-                privatekey: identity.privateKey,
+                signer: identity,
                 asset: 'SBRIT'
             })).rejects.toThrow('Unknown transaction type');
         });
 
         it('should throw for zero amount', async () => {
-            const identity = await getCurrentNodeIdentity();
-            const fromAddress = createUserAddress(Buffer.from(identity.publicKey, 'hex'));
+            const identity = await getCurrentNodeKey();
+            const fromAddress = createUserAddress(identity);
 
             await expect(createTransaction({
                 type: 'transfer',
                 from: fromAddress,
                 to: fromAddress,
                 amount: '0',
-                publickey: identity.publicKey,
-                privatekey: identity.privateKey,
+                signer: identity,
                 asset: 'SBRIT'
             })).rejects.toThrow();
         });
 
         it('should throw for negative amount', async () => {
-            const identity = await getCurrentNodeIdentity();
-            const fromAddress = createUserAddress(Buffer.from(identity.publicKey, 'hex'));
+            const identity = await getCurrentNodeKey();
+            const fromAddress = createUserAddress(identity);
 
             await expect(createTransaction({
                 type: 'transfer',
                 from: fromAddress,
                 to: fromAddress,
                 amount: '-10',
-                publickey: identity.publicKey,
-                privatekey: identity.privateKey,
+                signer: identity,
                 asset: 'SBRIT'
             })).rejects.toThrow();
         });
@@ -116,17 +111,16 @@ describe('Transaction module', () => {
 
     describe('validateTransaction', () => {
         it('should validate a properly formed transfer transaction', async () => {
-            const identity = await getCurrentNodeIdentity();
-            const fromAddress = createUserAddress(Buffer.from(identity.publicKey, 'hex'));
-            const toAddress = createUserAddress(Buffer.from('02828c8766783e7da65eed682c495b50ed2eb104e5a1fe6543186e45699336c27e', 'hex'));
+            const identity = await getCurrentNodeKey();
+            const fromAddress = createUserAddress(identity);
+            const toAddress = createUserAddress(createKeyPair(SCHEME_SECP256K1));
 
             const tx = await createTransaction({
                 type: 'transfer',
                 from: fromAddress,
                 to: toAddress,
                 amount: '100',
-                publickey: identity.publicKey,
-                privatekey: identity.privateKey,
+                signer: identity,
                 asset: 'SBRIT'
             });
 
@@ -137,19 +131,19 @@ describe('Transaction module', () => {
 
         describe('contract deployment - signed by the Accountable Node', () => {
             it('refuses a deployment by a signer that is not an Accountable Node', async () => {
-                const key = generateKeyPair();
-                const from = createUserAddress(Buffer.from(key.publicKey, 'hex'));
-                const tx = await createTransaction({ type: TxType.CONTRACT, from, to: from, publickey: key.publicKey, privatekey: key.privateKey, contractCodePath: ContractFiles.EXTERNAL_PAYMENT });
+                const key = createKeyPair(SCHEME_SECP256K1);
+                const from = createUserAddress(key);
+                const tx = await createTransaction({ type: TxType.CONTRACT, from, to: from, signer: key, contractCodePath: ContractFiles.EXTERNAL_PAYMENT });
                 await expect(validateTransaction(tx)).rejects.toThrow('is not an Accountable Node');
             });
 
             it('accepts a deployment signed by the ACTIVE Accountable Node', async () => {
-                const key = generateKeyPair();
-                const from = createUserAddress(Buffer.from(key.publicKey, 'hex'));
+                const key = createKeyPair(SCHEME_SECP256K1);
+                const from = createUserAddress(key);
                 await put(NSkey.accountableNodeList(), Buffer.from(JSON.stringify(['deployer-node'])));
-                await put(NSkey.accountableNodeData('deployer-node'), Buffer.from(JSON.stringify({ nodeId: 'deployer-node', status: AccountableNodeStatus.ACTIVE, publicKeys: [key.publicKey.toLowerCase()], deposit: { amount: '0', depositFrom: from } })));
+                await put(NSkey.accountableNodeData('deployer-node'), Buffer.from(JSON.stringify({ nodeId: 'deployer-node', status: AccountableNodeStatus.ACTIVE, publicKeys: [{ keysource: key.keysource, publickey: key.publickey, scheme: key.scheme }], deposit: { amount: '0', depositFrom: from } })));
                 try {
-                    const tx = await createTransaction({ type: TxType.CONTRACT, from, to: from, publickey: key.publicKey, privatekey: key.privateKey, contractCodePath: ContractFiles.EXTERNAL_PAYMENT });
+                    const tx = await createTransaction({ type: TxType.CONTRACT, from, to: from, signer: key, contractCodePath: ContractFiles.EXTERNAL_PAYMENT });
                     expect(await validateTransaction(tx)).toBe(true);
                 } finally {
                     await del(NSkey.accountableNodeList());
@@ -161,17 +155,16 @@ describe('Transaction module', () => {
 
     describe('computeTxId', () => {
         it('should generate a valid 64-character hex txid', async () => {
-            const identity = await getCurrentNodeIdentity();
-            const fromAddress = createUserAddress(Buffer.from(identity.publicKey, 'hex'));
-            const toAddress = createUserAddress(Buffer.from('02828c8766783e7da65eed682c495b50ed2eb104e5a1fe6543186e45699336c27e', 'hex'));
+            const identity = await getCurrentNodeKey();
+            const fromAddress = createUserAddress(identity);
+            const toAddress = createUserAddress(createKeyPair(SCHEME_SECP256K1));
 
             const tx = await createTransaction({
                 type: 'transfer',
                 from: fromAddress,
                 to: toAddress,
                 amount: '100',
-                publickey: identity.publicKey,
-                privatekey: identity.privateKey,
+                signer: identity,
                 asset: 'SBRIT'
             });
 
@@ -182,17 +175,16 @@ describe('Transaction module', () => {
         });
 
         it('should generate same txid for same transaction', async () => {
-            const identity = await getCurrentNodeIdentity();
-            const fromAddress = createUserAddress(Buffer.from(identity.publicKey, 'hex'));
-            const toAddress = createUserAddress(Buffer.from('02828c8766783e7da65eed682c495b50ed2eb104e5a1fe6543186e45699336c27e', 'hex'));
+            const identity = await getCurrentNodeKey();
+            const fromAddress = createUserAddress(identity);
+            const toAddress = createUserAddress(createKeyPair(SCHEME_SECP256K1));
 
             const tx = await createTransaction({
                 type: 'transfer',
                 from: fromAddress,
                 to: toAddress,
                 amount: '100',
-                publickey: identity.publicKey,
-                privatekey: identity.privateKey,
+                signer: identity,
                 asset: 'SBRIT'
             });
 
@@ -203,17 +195,16 @@ describe('Transaction module', () => {
         });
 
         it('should generate different txids for different amounts', async () => {
-            const identity = await getCurrentNodeIdentity();
-            const fromAddress = createUserAddress(Buffer.from(identity.publicKey, 'hex'));
-            const toAddress = createUserAddress(Buffer.from('02828c8766783e7da65eed682c495b50ed2eb104e5a1fe6543186e45699336c27e', 'hex'));
+            const identity = await getCurrentNodeKey();
+            const fromAddress = createUserAddress(identity);
+            const toAddress = createUserAddress(createKeyPair(SCHEME_SECP256K1));
 
             const tx1 = await createTransaction({
                 type: 'transfer',
                 from: fromAddress,
                 to: toAddress,
                 amount: '100',
-                publickey: identity.publicKey,
-                privatekey: identity.privateKey,
+                signer: identity,
                 asset: 'SBRIT'
             });
 
@@ -222,8 +213,7 @@ describe('Transaction module', () => {
                 from: fromAddress,
                 to: toAddress,
                 amount: '200',
-                publickey: identity.publicKey,
-                privatekey: identity.privateKey,
+                signer: identity,
                 asset: 'SBRIT'
             });
 
@@ -233,17 +223,16 @@ describe('Transaction module', () => {
 
     describe('cloneTX', () => {
         it('should create a deep copy of transaction', async () => {
-            const identity = await getCurrentNodeIdentity();
-            const fromAddress = createUserAddress(Buffer.from(identity.publicKey, 'hex'));
-            const toAddress = createUserAddress(Buffer.from('02828c8766783e7da65eed682c495b50ed2eb104e5a1fe6543186e45699336c27e', 'hex'));
+            const identity = await getCurrentNodeKey();
+            const fromAddress = createUserAddress(identity);
+            const toAddress = createUserAddress(createKeyPair(SCHEME_SECP256K1));
 
             const tx = await createTransaction({
                 type: 'transfer',
                 from: fromAddress,
                 to: toAddress,
                 amount: '100',
-                publickey: identity.publicKey,
-                privatekey: identity.privateKey,
+                signer: identity,
                 asset: 'SBRIT'
             });
 
@@ -259,17 +248,16 @@ describe('Transaction module', () => {
 
     describe('equalsTX', () => {
         it('should return true for identical transactions', async () => {
-            const identity = await getCurrentNodeIdentity();
-            const fromAddress = createUserAddress(Buffer.from(identity.publicKey, 'hex'));
-            const toAddress = createUserAddress(Buffer.from('02828c8766783e7da65eed682c495b50ed2eb104e5a1fe6543186e45699336c27e', 'hex'));
+            const identity = await getCurrentNodeKey();
+            const fromAddress = createUserAddress(identity);
+            const toAddress = createUserAddress(createKeyPair(SCHEME_SECP256K1));
 
             const tx = await createTransaction({
                 type: 'transfer',
                 from: fromAddress,
                 to: toAddress,
                 amount: '100',
-                publickey: identity.publicKey,
-                privatekey: identity.privateKey,
+                signer: identity,
                 asset: 'SBRIT'
             });
 
@@ -279,17 +267,16 @@ describe('Transaction module', () => {
         });
 
         it('should return false for different amounts', async () => {
-            const identity = await getCurrentNodeIdentity();
-            const fromAddress = createUserAddress(Buffer.from(identity.publicKey, 'hex'));
-            const toAddress = createUserAddress(Buffer.from('02828c8766783e7da65eed682c495b50ed2eb104e5a1fe6543186e45699336c27e', 'hex'));
+            const identity = await getCurrentNodeKey();
+            const fromAddress = createUserAddress(identity);
+            const toAddress = createUserAddress(createKeyPair(SCHEME_SECP256K1));
 
             const tx1 = await createTransaction({
                 type: 'transfer',
                 from: fromAddress,
                 to: toAddress,
                 amount: '100',
-                publickey: identity.publicKey,
-                privatekey: identity.privateKey,
+                signer: identity,
                 asset: 'SBRIT'
             });
 
@@ -302,17 +289,16 @@ describe('Transaction module', () => {
 
     describe('txToString and deserializeTransaction', () => {
         it('should serialize and deserialize transaction', async () => {
-            const identity = await getCurrentNodeIdentity();
-            const fromAddress = createUserAddress(Buffer.from(identity.publicKey, 'hex'));
-            const toAddress = createUserAddress(Buffer.from('02828c8766783e7da65eed682c495b50ed2eb104e5a1fe6543186e45699336c27e', 'hex'));
+            const identity = await getCurrentNodeKey();
+            const fromAddress = createUserAddress(identity);
+            const toAddress = createUserAddress(createKeyPair(SCHEME_SECP256K1));
 
             const tx = await createTransaction({
                 type: 'transfer',
                 from: fromAddress,
                 to: toAddress,
                 amount: '100',
-                publickey: identity.publicKey,
-                privatekey: identity.privateKey,
+                signer: identity,
                 asset: 'SBRIT'
             });
 
@@ -359,12 +345,12 @@ describe('Transaction module', () => {
     });
 
     describe('validateTransactionOnState - the verdict check of a set', () => {
-        const toAddress = createUserAddress(Buffer.from('02828c8766783e7da65eed682c495b50ed2eb104e5a1fe6543186e45699336c27e', 'hex'));
+        const toAddress = createUserAddress(createKeyPair(SCHEME_SECP256K1));
 
         async function transferFromIdentity(amount: string): Promise<{ tx: Transaction; from: string }> {
-            const identity = await getCurrentNodeIdentity();
-            const from = createUserAddress(Buffer.from(identity.publicKey, 'hex'));
-            const tx = await createTransaction({ type: 'transfer', from, to: toAddress, amount, publickey: identity.publicKey, privatekey: identity.privateKey, asset: 'SBRIT' });
+            const identity = await getCurrentNodeKey();
+            const from = createUserAddress(identity);
+            const tx = await createTransaction({ type: 'transfer', from, to: toAddress, amount, signer: identity, asset: 'SBRIT' });
             return { tx, from };
         }
 
@@ -393,7 +379,7 @@ describe('Transaction module', () => {
     describe('bootstrap transactions - fee-free by type, while the bootstrap is open, for the policy senders', () => {
         // The validator contract the bootstrap calls; its metadata is what the call creator reads
         let contract = '';
-        let validatorKey = { publicKey: '', privateKey: '' };
+        let validatorKey: TxSignParam;
         let validatorAddress = '';
 
         beforeAll(async () => {
@@ -402,13 +388,13 @@ describe('Transaction module', () => {
             contract = createContractAddress(ContractFiles.VALIDATOR, policy.accountableNode.publicKey, ChainId());
             const meta: ContractMetadata = { type: 'contract', cid: contract, filePath: ContractFiles.VALIDATOR, deployer: 'test', location: ContractLocation.FS, codeHash: 'ab'.repeat(32), sandboxHash: 'cd'.repeat(32), versions: [] };
             await put(NSkey.accountMeta(contract), Buffer.from(JSON.stringify(meta)));
-            validatorKey = { publicKey: policy.validators[0].publicKey, privateKey: process.env.PRIVKEY_VALIDATOR_0001 as string };
-            validatorAddress = createUserAddress(Buffer.from(validatorKey.publicKey, 'hex'));
+            validatorKey = { ...policy.validators[0].publicKey, keysecret: decodeSecret(process.env.PRIVKEY_VALIDATOR_0001 as string).keysecret };
+            validatorAddress = createUserAddress(validatorKey);
         });
 
-        async function bootstrapCall(method: string, key: { publicKey: string; privateKey: string }): Promise<Transaction> {
-            const from = createUserAddress(Buffer.from(key.publicKey, 'hex'));
-            return createTransaction({ type: TxType.BOOTSTRAP_CALL, from, to: contract, amount: '0', asset: 'SBRIT', method, data: { validatorId: 'validator-0001' }, publickey: key.publicKey, privatekey: key.privateKey });
+        async function bootstrapCall(method: string, key: TxSignParam): Promise<Transaction> {
+            const from = createUserAddress(key);
+            return createTransaction({ type: TxType.BOOTSTRAP_CALL, from, to: contract, amount: '0', asset: 'SBRIT', method, data: { validatorId: 'validator-0001' }, signer: key });
         }
 
         it('a policy validator with no SBRIT registers: the call carries no fee and passes the verdict check', async () => {
@@ -420,7 +406,7 @@ describe('Transaction module', () => {
         });
 
         it('an ordinary contract call by the same unfunded validator still needs the fee', async () => {
-            const tx = await createTransaction({ type: TxType.CONTRACT_CALL, from: validatorAddress, to: contract, amount: '0', asset: 'SBRIT', method: 'register', data: { validatorId: 'validator-0001' }, publickey: validatorKey.publicKey, privatekey: validatorKey.privateKey });
+            const tx = await createTransaction({ type: TxType.CONTRACT_CALL, from: validatorAddress, to: contract, amount: '0', asset: 'SBRIT', method: 'register', data: { validatorId: 'validator-0001' }, signer: validatorKey });
             expect(tx.fee).toEqual({ amount: '0.01', asset: AssetId.SBRIT });
             await expect(validateTransactionOnState(tx, 'creator')).rejects.toThrow('Insufficient balance');
         });
@@ -431,7 +417,7 @@ describe('Transaction module', () => {
         });
 
         it('refuses a sender that is not in the bootstrap policy', async () => {
-            const outsider = generateKeyPair();
+            const outsider = createKeyPair(SCHEME_SECP256K1);
             const tx = await bootstrapCall('register', outsider);
             await expect(validateTransaction(tx)).rejects.toThrow('sent by the bootstrap policy Accountable Node or a bootstrap policy validator');
         });
@@ -448,14 +434,14 @@ describe('Transaction module', () => {
         });
 
         it('the policy Accountable Node deploys a system contract fee-free; another key cannot build one', async () => {
-            const identity = await getCurrentNodeIdentity();
-            const from = createUserAddress(Buffer.from(identity.publicKey, 'hex'));
-            const tx = await createTransaction({ type: TxType.BOOTSTRAP_DEPLOY, from, to: from, amount: '0', asset: 'SBRIT', publickey: identity.publicKey, privatekey: identity.privateKey, contractCodePath: ContractFiles.GOVERNANCE });
+            const identity = await getCurrentNodeKey();
+            const from = createUserAddress(identity);
+            const tx = await createTransaction({ type: TxType.BOOTSTRAP_DEPLOY, from, to: from, amount: '0', asset: 'SBRIT', signer: identity, contractCodePath: ContractFiles.GOVERNANCE });
             expect(tx.type).toBe(TxType.BOOTSTRAP_DEPLOY);
             expect(tx.fee).toBe(null);
             expect(await validateTransaction(tx)).toBe(true);
 
-            await expect(createTransaction({ type: TxType.BOOTSTRAP_DEPLOY, from: validatorAddress, to: validatorAddress, amount: '0', asset: 'SBRIT', publickey: validatorKey.publicKey, privatekey: validatorKey.privateKey, contractCodePath: ContractFiles.GOVERNANCE }))
+            await expect(createTransaction({ type: TxType.BOOTSTRAP_DEPLOY, from: validatorAddress, to: validatorAddress, amount: '0', asset: 'SBRIT', signer: validatorKey, contractCodePath: ContractFiles.GOVERNANCE }))
                 .rejects.toThrow('bootstrap policy Accountable Node key');
         });
     });

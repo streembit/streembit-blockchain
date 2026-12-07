@@ -1,6 +1,6 @@
 import { URL } from 'node:url';
 
-import type { Block, BlockIndex, PeerInfo, StateDiff } from 'streembit-bc-types';
+import type { Block, BlockIndex, PeerInfo, StateDiff, SignerPublicKey } from 'streembit-bc-types';
 import { NSkey } from 'streembit-bc-types';
 
 import { logger } from '../../../common/util/logger';
@@ -10,7 +10,6 @@ import { createSignedRequestHeaders, verifySignedResponse } from '../auth/peer-a
 import { computeBlockHash } from '../../../core/block/Block';
 import { get, getBlock, getBlockIndex, getBlockIndexByCount, getBlocksCount, getTipHash } from '../../../storage';
 import type { BlockBatchEntry, InboundBlockEnvelope } from '../../../consensus/engine/Engine';
-import { blockBatchKey } from '../../../consensus/engine/StateBuilder';
 import { ClusterMachines } from '../../../common/services/config';
 import nodeEvents, { NODE_EVENTS } from '../../../common/services/nodeevents';
 import { AppError, ErrorCode } from '../../../common/errors';
@@ -65,7 +64,7 @@ interface PeerDown {
 
 interface PeerState {
     baseUrl: string;
-    publicKey: string;
+    publicKey: SignerPublicKey | null;
     roles: string[];
     // The node id the peer signs its replies under: its own, or this node's for a machine of this node's cluster
     signerId: string;
@@ -140,7 +139,7 @@ class PeerMesh {
 
         // The other machines of the Accountable Node's cluster: they run this node's identity, so each is in the
         // table under its URL with the role cluster, and signs its replies under this node's own id
-        const selfKey = peers.find(peer => peer.nodeId === selfNodeId)?.publicKey ?? '';
+        const selfKey = peers.find(peer => peer.nodeId === selfNodeId)?.publicKey ?? null;
         for (const machine of ClusterMachines()) {
             const state: PeerState = {
                 baseUrl: machine.url,
@@ -349,7 +348,7 @@ class PeerMesh {
 
     /** The block's batch entry as committed with it; null, with a warning, when the store has none. */
     private async readBatchEntry(blockCount: number): Promise<BlockBatchEntry | null> {
-        const raw = await get(blockBatchKey(blockCount));
+        const raw = await get(NSkey.blockBatch(blockCount));
         if (!raw) {
             logger.warn(`[PeerMesh] No batch entry for block ${blockCount}; the standby machines receive the block alone and cannot apply it`);
             return null;

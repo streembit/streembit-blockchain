@@ -4,9 +4,9 @@ import { AppError, ErrorCode } from '../../../../common/errors';
 import { get, getBlocksCount, getBlockIndexByCount, getBlock } from '../../../../storage';
 import type { BlockRangeRequest, BlockRangeResponse, BlockEnvelope } from '../../messages/p2p';
 import type { BlockBatchEntry, InboundBlockEnvelope } from '../../../../consensus/engine/Engine';
-import { blockBatchKey } from '../../../../consensus/engine/StateBuilder';
 import { GetNodeIdentity } from '../../../../common/services/config';
 import { decodeDeterministicJSON } from 'streembit-bc-sdk';
+import { NSkey } from 'streembit-bc-types';
 
 export interface BlockRangeRequestContext {
     Body: BlockRangeRequest;
@@ -66,7 +66,7 @@ export async function handleGetBlocks(
         };
 
         if (forClusterMachine) {
-            const raw = await get(blockBatchKey(height));
+            const raw = await get(NSkey.blockBatch(height));
             if (raw) {
                 envelope.batch = decodeDeterministicJSON<BlockBatchEntry>(raw);
             }

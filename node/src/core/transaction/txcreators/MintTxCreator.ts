@@ -7,7 +7,6 @@ import { TxCreator, CreateTxParams } from './TxCreator';
 import {
     MintTx, TxType, SYSTEM_MINT_ADDRESS,
     MintReward, AssetId, NSkey,
-    TransactionSignature,
     TxSignParam, MintRuleset
 } from 'streembit-bc-types';
 import { ChainId, Version, GetNodeIdentity } from '../../../common/services/config';
@@ -37,7 +36,7 @@ export class MintTxCreator extends TxCreator {
         const rules = decodeDeterministicJSON<MintRuleset>(rulesData);
 
         // Validate key pair
-        this.validateKeyPair(params.publickey as string, params.privatekey as string);
+        this.validateKeyPair(params.signer);
 
         // Slot grid counted from genesis: mint the latest slot that has ended at the current time.
         // Missed slots are not caught up; the epochId monotonic check skips them.
@@ -68,13 +67,6 @@ export class MintTxCreator extends TxCreator {
         // Generate salt
         const salt = this.generateSalt(SYSTEM_MINT_ADDRESS);
 
-        const txSignature = [
-            {
-                publickey: '',
-                signature: ''
-            } as TransactionSignature
-        ];
-
         const mintTx: MintTx = {
             version: Version(),
             chainId,
@@ -92,13 +84,10 @@ export class MintTxCreator extends TxCreator {
             epochId: epochId,
             issuedTotal: issuedTotal,
             allocations,
-            signature: txSignature
+            signature: []   // filled by signTransaction
         };
 
-        const signParam: TxSignParam = {
-            publickey: params.publickey as string,
-            privatekey: params.privatekey as string
-        };
+        const signParam: TxSignParam = params.signer;
         // Sign the transaction and return it
         const signedTx = await this.signTransaction(mintTx, [signParam]) as MintTx;
 
