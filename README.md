@@ -223,11 +223,10 @@ npm run type-check    # tsc --noEmit
 
 | Path | Content |
 |---|---|
-| `index.ts` | Entry point: starts the node, optionally the console |
+| `index.ts` | Entry point: starts the node |
 | `node/src/` | Node: consensus, core types, storage, REST API, services |
 | `node/smart-contracts/` | Governance, Accountable Node, validator and external payment contracts |
 | `node/config/` | Devnet configs |
-| `cli/src/` | Node console commands |
 | `scripts/bootstrap/` | Chain bootstrap (contract deployments and registrations) |
 | `contract_inputs/` | Governance rules, mint rules and the Accountable Node application template used by the bootstrap |
 | `tests/unit/` | Unit tests |

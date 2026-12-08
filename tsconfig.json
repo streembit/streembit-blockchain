@@ -31,7 +31,6 @@
   "include": [
     "index.ts",
     "scripts/**/*",
-    "cli/**/*",
     "node/**/*"
   ],
   "exclude": [
