@@ -26,8 +26,8 @@ import { computeTxId } from 'streembit-bc-sdk';
 import { deserializeTransaction } from '../core/transaction/Transaction';
 import { Sets } from '../common/services/config';
 
-// 100KB per transaction, the admission cap; a set is at most setSize times this
-export const MAX_TX_SIZE = 100000;
+// 200KB per transaction, the admission cap; a set is at most setSize times this
+export const MAX_TX_SIZE = 204800;
 
 // Admission window on the transaction timestamp, judged once here on the creator's clock: a wallet signs with
 // "now", so a transaction older than this, or this far in the future, is refused and the wallet re-signs.

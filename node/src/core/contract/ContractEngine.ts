@@ -24,6 +24,8 @@ import { dec } from '../../common/services/decimal';
 import { verify, isPublicKey, encodePublicKey, decodePublicKey, isBitcoinAddress, publicKeyOwnsAddress, createUserAddress, type BitcoinNetwork } from 'streembit-bc-sdk';
 import { encodeDeterministicJSON, decodeDeterministic } from 'streembit-bc-sdk';
 import { blake2b256, bytesToHex } from 'streembit-bc-sdk';
+import * as sdk from 'streembit-bc-sdk';
+import * as registry from '../../common/services/registry';
 import { verifyANSignature, accountableNodeIdOfAddress, accountableNodeKeyOfAddress, activeValidatorKeys, validatorKeyOfAddress, isActiveAccountableNodeKey } from '../../common/services/registry';
 import type {
     ContractStorageGetPayload,
@@ -44,10 +46,14 @@ import type {
     ContractCryptoIsPublicKeyPayload,
     ContractCryptoPublicKeyStringPayload,
     ContractCryptoPublicKeyOfStringPayload,
+    ContractHostCallPayload,
     ContractRegistryAccountableNodeKeyOfAddressPayload,
     ContractRegistryActiveValidatorKeysPayload
 } from 'streembit-bc-events';
 
+
+/** The modules whose functions a contract may call by name through contract:host.call, by the first part of the name */
+const contractModules: Record<string, Record<string, unknown>> = { sdk, registry };
 
 export async function Execute(tx: ContractCallTransaction | BootstrapCallTx): Promise<ContractExecutionResult> {
     try {
@@ -500,6 +506,21 @@ export function initializeContractServiceHandlers(): void {
     eventBus.on(EVENTS.CONTRACT_CRYPTO_PUBLICKEYOFSTRING, async ({ requestId, publicKeyString }: ContractCryptoPublicKeyOfStringPayload) => {
         try {
             const result = decodePublicKey(publicKeyString);
+            eventBus.emit(`response.${requestId}`, { success: true, data: result });
+        } catch (error) {
+            eventBus.emit(`response.${requestId}`, { success: false, error: error instanceof Error ? error.message : String(error) });
+        }
+    });
+
+    // A host function called by its name, <module>.<function>, with the arguments in their order; an unknown name fails
+    eventBus.on(EVENTS.CONTRACT_HOST_CALL, async ({ requestId, name, args }: ContractHostCallPayload) => {
+        try {
+            const [moduleName, functionName] = name.split('.');
+            const fn = contractModules[moduleName]?.[functionName];
+            if (typeof fn !== 'function') {
+                throw new Error(`Unknown host function: ${name}`);
+            }
+            const result = await fn(...args);
             eventBus.emit(`response.${requestId}`, { success: true, data: result });
         } catch (error) {
             eventBus.emit(`response.${requestId}`, { success: false, error: error instanceof Error ? error.message : String(error) });
