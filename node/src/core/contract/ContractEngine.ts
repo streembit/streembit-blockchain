@@ -21,7 +21,7 @@ import * as storage from '../../storage/index';
 import { logger } from '../../common/util/logger';
 import { getBalance } from '../account/Account';
 import { dec } from '../../common/services/decimal';
-import { verify, isPublicKey, encodePublicKey, isBitcoinAddress, publicKeyOwnsAddress, createUserAddress, type BitcoinNetwork } from 'streembit-bc-sdk';
+import { verify, isPublicKey, encodePublicKey, decodePublicKey, isBitcoinAddress, publicKeyOwnsAddress, createUserAddress, type BitcoinNetwork } from 'streembit-bc-sdk';
 import { encodeDeterministicJSON, decodeDeterministic } from 'streembit-bc-sdk';
 import { blake2b256, bytesToHex } from 'streembit-bc-sdk';
 import { verifyANSignature, accountableNodeIdOfAddress, accountableNodeKeyOfAddress, activeValidatorKeys, validatorKeyOfAddress, isActiveAccountableNodeKey } from '../../common/services/registry';
@@ -43,6 +43,7 @@ import type {
     ContractAddressOfPublicKeyPayload,
     ContractCryptoIsPublicKeyPayload,
     ContractCryptoPublicKeyStringPayload,
+    ContractCryptoPublicKeyOfStringPayload,
     ContractRegistryAccountableNodeKeyOfAddressPayload,
     ContractRegistryActiveValidatorKeysPayload
 } from 'streembit-bc-events';
@@ -489,6 +490,16 @@ export function initializeContractServiceHandlers(): void {
     eventBus.on(EVENTS.CONTRACT_CRYPTO_PUBLICKEYSTRING, async ({ requestId, publicKey }: ContractCryptoPublicKeyStringPayload) => {
         try {
             const result = encodePublicKey(publicKey);
+            eventBus.emit(`response.${requestId}`, { success: true, data: result });
+        } catch (error) {
+            eventBus.emit(`response.${requestId}`, { success: false, error: error instanceof Error ? error.message : String(error) });
+        }
+    });
+
+    // The public key of its public key string, answered by the SDK; a string that is cut off, changed or not a public key string fails
+    eventBus.on(EVENTS.CONTRACT_CRYPTO_PUBLICKEYOFSTRING, async ({ requestId, publicKeyString }: ContractCryptoPublicKeyOfStringPayload) => {
+        try {
+            const result = decodePublicKey(publicKeyString);
             eventBus.emit(`response.${requestId}`, { success: true, data: result });
         } catch (error) {
             eventBus.emit(`response.${requestId}`, { success: false, error: error instanceof Error ? error.message : String(error) });

@@ -285,7 +285,7 @@ export async function deposit(contractTx: Transaction, params: any, cid: string)
  * Register as a validator without a deposit
  * params: {
  *   validatorId: string,
- *   signing_pubkey: the public key object (the scheme and its keys)
+ *   signing_pubkey: the public key string of the signing key
  * }
  */
 export async function register(contractTx: Transaction, params: any, cid: string): Promise<ContractMethodResult> {
@@ -301,11 +301,11 @@ export async function register(contractTx: Transaction, params: any, cid: string
         }
 
         // Signing public key is required: attestations are verified against it
-        if (!signing_pubkey || typeof signing_pubkey !== 'object' || !(await crypto.isPublicKey(signing_pubkey))) {
-            throw new Error('signing_pubkey must be a well-formed public key of its scheme');
+        if (!signing_pubkey || typeof signing_pubkey !== 'string') {
+            throw new Error('signing_pubkey must be a public key string');
         }
-        // The key as it is stored: the key object alone
-        const signingKey: SignerPublicKey = { keysource: signing_pubkey.keysource, publickey: signing_pubkey.publickey, scheme: signing_pubkey.scheme };
+        // The key as it is stored: the key object of the string; a string that is cut off or changed is refused
+        const signingKey: SignerPublicKey = await crypto.publicKeyOfString(signing_pubkey);
 
         // Only the key's owner registers it: the sender (the reward address) is the signing key's address
         if (!(await address.ownsAddress(contractTx.from, signingKey))) {
@@ -647,11 +647,12 @@ async function changeKey(tx: Transaction, params: ValidatorKeyChangeParams, add:
         if (!validatorId || typeof validatorId !== 'string') {
             throw new Error('validatorId is required');
         }
-        if (!publicKey || typeof publicKey !== 'object' || !(await crypto.isPublicKey(publicKey))) {
-            throw new Error('publicKey must be a well-formed public key of its scheme');
+        if (!publicKey || typeof publicKey !== 'string') {
+            throw new Error('publicKey must be a public key string');
         }
-        // The key as it is stored, and its key string for the comparisons and the messages
-        const newKey: SignerPublicKey = { keysource: publicKey.keysource, publickey: publicKey.publickey, scheme: publicKey.scheme };
+        // The key as it is stored: the key object of the string; a string that is cut off or changed is refused.
+        // Its key string, written anew from the key, serves the comparisons and the messages.
+        const newKey: SignerPublicKey = await crypto.publicKeyOfString(publicKey);
         const key = await crypto.publicKeyString(newKey);
 
         const validatorData = await getValidatorData(validatorId);
@@ -720,7 +721,7 @@ async function changeKey(tx: Transaction, params: ValidatorKeyChangeParams, add:
  * Register one more public key of a validator. Sent from the address of a registered key of the validator, signed
  * by that key and co-signed by an ACTIVE Accountable Node.
  *
- * params: { validatorId: string, publicKey: string }
+ * params: { validatorId: string, publicKey: the public key string }
  */
 export async function addKey(tx: Transaction, params: ValidatorKeyChangeParams, cid: string): Promise<ContractMethodResult> {
     void cid;
@@ -731,7 +732,7 @@ export async function addKey(tx: Transaction, params: ValidatorKeyChangeParams, 
  * Remove a registered public key of a validator, under the same authorisation as addKey. The last registered key
  * cannot be removed.
  *
- * params: { validatorId: string, publicKey: string }
+ * params: { validatorId: string, publicKey: the public key string }
  */
 export async function removeKey(tx: Transaction, params: ValidatorKeyChangeParams, cid: string): Promise<ContractMethodResult> {
     void cid;

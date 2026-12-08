@@ -69,7 +69,10 @@ export const crypto = {
         callService('crypto', 'isPublicKey', { publicKey }),
     /** The public key as its one string, which carries its scheme: equal strings are the same key. Fails for a key that is not well formed. */
     publicKeyString: (publicKey: SignerPublicKey): Promise<string> =>
-        callService('crypto', 'publicKeyString', { publicKey })
+        callService('crypto', 'publicKeyString', { publicKey }),
+    /** The public key of its public key string, the one string a person handles. Fails for a string that is cut off, changed or not a public key string. */
+    publicKeyOfString: (publicKeyString: string): Promise<SignerPublicKey> =>
+        callService('crypto', 'publicKeyOfString', { publicKeyString })
 };
 
 /**
