@@ -134,10 +134,20 @@ The node reads one JSON file. Command line flags: `--config <file>`, `--data-dir
 
 ## Operator commands
 
-A running node takes commands from its operator on a local socket, named by `commandSocket` in the config. No port is opened: the socket is a file on the node's machine (a Unix domain socket), its mode is set to the node's user only, and a command needs no signature. The operator runs the node's own script on that machine, as the node's user, with the node's config; the script sends the command, prints the node's answer as JSON and ends with exit code 0 when the node carried it out.
+A running node takes commands from its operator on a local socket: a socket file on Linux, a named pipe on Windows. `commandSocket` in the node's config sets the path; without it the node takes no commands. No port is opened and no signature is needed: only the node's own user can connect to the socket.
+
+The operator sends one command per call, on the node's machine, as the node's user, from the node's folder. `CONFIG_PATH` names the node's config. The script reads only `commandSocket` from it, with no key and no database, sends the command, prints the node's answer as JSON and exits with 0 when the node carried out the command, 1 otherwise.
+
+On a server (Debian 13), where the node runs as the user `streembit` with the config `/etc/streembit/node.json`:
 
 ```
-CONFIG_PATH=/etc/streembit/node.json npm run node:cmd -- status
+sudo -u streembit CONFIG_PATH=/etc/streembit/node.json npm run -s node:cmd -- status
+```
+
+On the development PC, each devnet config has its own socket:
+
+```
+CONFIG_PATH=node/config/devnet-node1.json npm run -s node:cmd -- status
 ```
 
 | Command | Node | What it does |
