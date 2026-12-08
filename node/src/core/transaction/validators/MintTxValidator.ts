@@ -13,7 +13,7 @@ import { isActiveAccountableNodeKey } from '../../../common/services/registry';
 
 export class MintTxValidator extends TxValidator {
 
-    async ValidateTx(mintTx: MintTx, options: ValidateOptions = {}): Promise<boolean> {
+    async validateTx(mintTx: MintTx, options: ValidateOptions = {}): Promise<boolean> {
 
         if (mintTx.type !== TxType.SBRIT_MINT) {
             throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, `MintTxValidator received non SBRIT_MINT tx type ${mintTx.type}`);
@@ -136,7 +136,7 @@ export class MintTxValidator extends TxValidator {
         }
 
         // Get base validation (includes salt, chainId, version, signatures, timestamp)
-        const baseValidation = await super.baseValidatation(tx, options);
+        const baseValidation = await super.baseValidation(tx, options);
         if (!baseValidation) {
             throw new AppError(
                 ErrorCode.ERR_INVALID_TRANSACTION,

@@ -20,7 +20,7 @@ import { dec } from '../../../../common/services/decimal';
 import { AppError, ErrorCode } from '../../../../common/errors';
 import { get, getBlock, getBlockIndex, getTipHash } from '../../../../storage';
 import { getBalance, getSequence, hasBalance, verifyNewSequence } from '../../../../core/account/Account';
-import { txFromJSON, createTransaction, SubmitSignedTx } from '../../../../core/transaction/Transaction';
+import { txFromJSON, createTransaction, submitToPool } from '../../../../core/transaction/Transaction';
 import { verifySignatures } from '../../../../common/services/verifypool';
 import { validateTransactionAddressOwnership } from '../../../../core/transaction/common/addressValidator';
 import { askBlockNotApplied, askValidatorAvailability } from '../node-state';
@@ -244,7 +244,7 @@ export async function handleSubmitTransaction(request: FastifyRequest<SubmitCont
         throw new AppError(ErrorCode.ERR_INSUFFICIENT_BALANCE, `Balance of ${tx.from} is below the amount plus fee of ${required} ${tx.asset}`, { field: 'amount', required });
     }
 
-    const result = await SubmitSignedTx(tx);
+    const result = await submitToPool(tx);
     if (result.status === 'rejected') {
         throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, (result.errors ?? []).join('; ') || 'Transaction rejected', { txid: result.txid });
     }
@@ -296,7 +296,7 @@ async function grantFaucet(address: string): Promise<FaucetResponse> {
     }
 
     const tx = await createTransaction({ type: TxType.TRANSFER, from, to: address, asset: AssetId.SBRIT, amount: FAUCET_AMOUNT, signer: nodeKey });
-    const result = await SubmitSignedTx(tx);
+    const result = await submitToPool(tx);
     if (result.status === 'rejected') {
         throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, (result.errors ?? []).join('; ') || 'Faucet transfer rejected', { txid: result.txid });
     }

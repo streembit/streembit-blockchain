@@ -68,13 +68,13 @@ export class TransactionPool {
         eventBus.on(EVENTS.TRANSACTION_SUBMIT, this.onSubmit);
     }
 
-    // Submissions from the CLI and the public API
+    // Submissions through submitToPool: the public API and the transactions this node builds
     private readonly onSubmit = (request: SubmitTransactionPayload): void => {
         void this.handleSubmission(request.requestId, request.txJson);
     };
 
     /**
-     * Handle a submitted transaction (the CLI and the public API): deserializes the JSON and adds it to the pool
+     * Handle a submitted transaction (the public API and the transactions this node builds): deserializes the JSON and adds it to the pool
      */
     private async handleSubmission(requestId: string, txJson: string): Promise<void> {
         let tx: Transaction | null = null;

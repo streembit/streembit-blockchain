@@ -47,7 +47,7 @@ import { initEngineService } from '../../node/src/consensus/engine/EngineService
 import { initializeContractServiceHandlers } from '../../node/src/core/contract/ContractEngine';
 import { startExternalServer } from '../../node/src/api/rest/index';
 import * as Synchronizer from '../../node/src/consensus/integration/Synchronizer';
-import { createTransaction, SubmitSignedTx } from '../../node/src/core/transaction/Transaction';
+import { createTransaction, submitToPool } from '../../node/src/core/transaction/Transaction';
 import { BootstrapCallTxCreator } from '../../node/src/core/transaction/txcreators/BootstrapCallTxCreator';
 import { createPending, getPending, isThresholdReached, markStale, collectedSignatures } from '../../node/src/coordinator/pendingstore';
 import { ContractCallTxCreator } from '../../node/src/core/transaction/txcreators/ContractCallTxCreator';
@@ -222,7 +222,7 @@ async function waitUntil(what: string, condition: () => Promise<boolean>, timeou
 
 /** Submit a signed transaction; included or still pending is accepted, a rejection stops the bootstrap */
 async function submit(tx: Transaction, operation: string): Promise<void> {
-    const result = await SubmitSignedTx(tx);
+    const result = await submitToPool(tx);
     if (result.status === 'rejected') {
         throw new Error(`${operation} rejected: ${(result.errors ?? []).join('; ')}`);
     }
@@ -411,7 +411,7 @@ async function checkApprovalRequest(policy: BootstrapPolicy): Promise<void> {
     } else if (record.status === 'submitted') {
         console.log(`Genesis approval ${record.id} was submitted but has not landed: submitting the same transaction again`);
         const signedTx = await new ContractCallTxCreator().combineTxWithSigs(record.unsignedTx, collectedSignatures(record));
-        const result = await SubmitSignedTx(signedTx);
+        const result = await submitToPool(signedTx);
         console.log(`Submission ${result.status}${result.errors ? `: ${result.errors.join('; ')}` : ''}`);
     }
 }

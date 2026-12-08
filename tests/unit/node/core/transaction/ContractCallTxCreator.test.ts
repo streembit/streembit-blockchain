@@ -152,7 +152,7 @@ describe('ContractCallTxCreator multisig signing and assembly', () => {
         const [sig1] = await creator.getRawTxSignatures(unsignedTx, [signParam(officer1)]);
         const signedTx = await creator.combineTxWithSigs(unsignedTx, [sig1]);
         const paying = { ...signedTx, amount: '1' } as ContractCallTransaction;
-        await expect(validator.ValidateTx(paying)).rejects.toThrow("Contract call amount must be '0'");
+        await expect(validator.validateTx(paying)).rejects.toThrow("Contract call amount must be '0'");
     });
 
     it('rejects a transaction that is not a contract call', async () => {

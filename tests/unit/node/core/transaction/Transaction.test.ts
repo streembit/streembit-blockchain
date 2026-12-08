@@ -4,7 +4,7 @@
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
 import { computeTxId, txToString, encodeDeterministic, createContractAddress, createKeyPair, decodeSecret } from 'streembit-bc-sdk';
-import { createTransaction, validateTransaction, validateTransactionOnState, cloneTX, equalsTX, txFromJSON, deserializeTransaction } from '../../../../../node/src/core/transaction/Transaction';
+import { createTransaction, validateTransaction, validateTransactionOnState, txFromJSON, deserializeTransaction } from '../../../../../node/src/core/transaction/Transaction';
 import { createUserAddress } from 'streembit-bc-sdk';
 import { ChainId, GetBootstrapPolicy } from '../../../../../node/src/common/services/config';
 import { initRegistry, getCurrentNodeKey } from '../../../../../node/src/common/services/registry';
@@ -218,72 +218,6 @@ describe('Transaction module', () => {
             });
 
             expect(computeTxId(tx1)).not.toBe(computeTxId(tx2));
-        });
-    });
-
-    describe('cloneTX', () => {
-        it('should create a deep copy of transaction', async () => {
-            const identity = await getCurrentNodeKey();
-            const fromAddress = createUserAddress(identity);
-            const toAddress = createUserAddress(createKeyPair(SCHEME_SECP256K1));
-
-            const tx = await createTransaction({
-                type: 'transfer',
-                from: fromAddress,
-                to: toAddress,
-                amount: '100',
-                signer: identity,
-                asset: 'SBRIT'
-            });
-
-            const clone = cloneTX(tx);
-
-            expect(clone).toEqual(tx);
-            expect(clone).not.toBe(tx);
-
-            clone.amount = '999';
-            expect(tx.amount).not.toBe('999');
-        });
-    });
-
-    describe('equalsTX', () => {
-        it('should return true for identical transactions', async () => {
-            const identity = await getCurrentNodeKey();
-            const fromAddress = createUserAddress(identity);
-            const toAddress = createUserAddress(createKeyPair(SCHEME_SECP256K1));
-
-            const tx = await createTransaction({
-                type: 'transfer',
-                from: fromAddress,
-                to: toAddress,
-                amount: '100',
-                signer: identity,
-                asset: 'SBRIT'
-            });
-
-            const tx2 = cloneTX(tx);
-
-            expect(equalsTX(tx, tx2)).toBe(true);
-        });
-
-        it('should return false for different amounts', async () => {
-            const identity = await getCurrentNodeKey();
-            const fromAddress = createUserAddress(identity);
-            const toAddress = createUserAddress(createKeyPair(SCHEME_SECP256K1));
-
-            const tx1 = await createTransaction({
-                type: 'transfer',
-                from: fromAddress,
-                to: toAddress,
-                amount: '100',
-                signer: identity,
-                asset: 'SBRIT'
-            });
-
-            const tx2 = cloneTX(tx1);
-            tx2.amount = '999';
-
-            expect(equalsTX(tx1, tx2)).toBe(false);
         });
     });
 

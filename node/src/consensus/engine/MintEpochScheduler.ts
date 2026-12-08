@@ -8,10 +8,10 @@
  * Service pattern - no dependency injection
  */
 
-import { NSkey, MintRuleset } from 'streembit-bc-types';
+import { NSkey, MintRuleset, TxType, AssetId, SYSTEM_MINT_ADDRESS } from 'streembit-bc-types';
 import { logger } from '../../common/util/logger';
 import { get } from '../../storage';
-import { SendMintTx } from '../../core/transaction/Transaction';
+import { createTransaction, submitToPool } from '../../core/transaction/Transaction';
 import { getCurrentNodeKey } from "../../common/services/registry"
 import { decodeDeterministic, decodeDeterministicJSON } from 'streembit-bc-sdk';
 import { getGenesisTimestamp, getLatestEndedSlot, getMintSlot, isIssuanceEnded } from '../../core/mint/util';
@@ -134,10 +134,12 @@ async function tick(): Promise<void> {
             logger.debug('[MintScheduler] Submitting mint transaction', { slot: latestEnded });
 
             // getCurrentNodeKey refuses an identity without a secret
-            const response = await SendMintTx(await getCurrentNodeKey());
+            const tx = await createTransaction({ type: TxType.SBRIT_MINT, asset: AssetId.SBRIT, from: SYSTEM_MINT_ADDRESS, to: SYSTEM_MINT_ADDRESS, amount: '0', signer: await getCurrentNodeKey() });
+            const response = await submitToPool(tx);
 
-            if (response.includes('rejected')) {
-                logger.error('[MintScheduler] Mint transaction rejected', { response });
+            // Rejected, or still pending when the wait ended: retried after TX_RETRY_DELAY_MS
+            if (response.status !== 'included') {
+                logger.error('[MintScheduler] Mint transaction not included', { response });
                 scheduleNextTick(TX_RETRY_DELAY_MS);
                 running = false;
                 return;

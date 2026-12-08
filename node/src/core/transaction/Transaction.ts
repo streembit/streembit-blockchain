@@ -1,4 +1,4 @@
-// node/src/core/Transaction.ts
+// node/src/core/transaction/Transaction.ts
 
 
 import {
@@ -8,13 +8,11 @@ import {
     TxType,
     ContractTx,
     AssetId,
-    SYSTEM_MINT_ADDRESS,
     MintTx,
     ContractUpgradeTx,
     BootstrapDeployTx,
     BootstrapCallTx,
-    NSkey,
-    type TxSignParam
+    NSkey
 } from 'streembit-bc-types';
 
 import eventBus, { BlockchainEvents, EVENTS } from 'streembit-bc-events';
@@ -41,17 +39,15 @@ import { MintTxCreator } from './txcreators/MintTxCreator';
 import { BootstrapDeployTxCreator } from './txcreators/BootstrapDeployTxCreator';
 import { BootstrapCallTxCreator } from './txcreators/BootstrapCallTxCreator';
 import { TxCreator } from './txcreators/TxCreator';
-import type { ValidateOptions } from './validators/TxValidator';
-
-import { logger } from '../../common/util/logger';
+import type { TxValidator, ValidateOptions } from './validators/TxValidator';
 
 const RESPONSE_TIMEOUT_MS = 2_000;
 const RESPONSE_TIMEOUT_MESSAGE = 'Timed out waiting for transaction response';
 
-type TxSendResponse = Parameters<BlockchainEvents[typeof EVENTS.TRANSACTION_RESPONSE]>[0];
+type TransactionResponse = Parameters<BlockchainEvents[typeof EVENTS.TRANSACTION_RESPONSE]>[0];
 
-/** Outcome of a public API submission: included by the engine, still pending when the wait ended, or rejected */
-export interface SubmitSignedTxResult {
+/** Outcome of a submission to the pool: included by the engine, still pending when the wait ended, or rejected */
+export interface SubmitToPoolResult {
     txid: string;
     status: 'included' | 'pending' | 'rejected';
     errors?: string[];
@@ -70,7 +66,7 @@ const txCreators: Record<TxType, TxCreator> = {
 };
 
 // Transaction validator registry - singleton instances for performance
-const txValidators: Record<TxType, any> = {
+const txValidators: Record<TxType, TxValidator> = {
     [TxType.TRANSFER]: new TransferTxValidator(),
     [TxType.CONTRACT_CALL]: new ContractCallTxValidator(),
     [TxType.CONTRACT]: new ContractTxValidator(),
@@ -107,7 +103,7 @@ function normalizeTxType(type: string): TxType {
     throw new Error(`Unknown transaction type: ${type}`);
 }
 
-function getTxcreators(params: any): { creator: TxCreator, txParams: any } {
+function getTxCreator(params: any): { creator: TxCreator, txParams: any } {
     // Parse if it's a string, otherwise assume it's an object
     const txParams = typeof params === 'string'
         ? JSON.parse(params)
@@ -126,29 +122,14 @@ function getTxcreators(params: any): { creator: TxCreator, txParams: any } {
     return { creator, txParams };
 }
 
-function getTxValidator(tx: Transaction): any {
+function getTxValidator(tx: Transaction): TxValidator {
     const validator = txValidators[tx.type];
     return validator;
 }
 
 /**
-    * Clone a transaction
-    */
-export function cloneTX(tx: Transaction): Transaction {
-    return JSON.parse(JSON.stringify(tx));
-}
-
-/**
-    * Check if two transactions are equal
-    */
-export function equalsTX(tx1: Transaction, tx2: Transaction): boolean {
-    return JSON.stringify(tx1) === JSON.stringify(tx2);
-}
-
-
-/**
-    * Create transaction from JSON (RPC/API/network messages)
-    */
+ * Type parsed JSON as the transaction of its type field. Checks nothing else: the validators check the content.
+ */
 export function txFromJSON(json: any): Transaction {
     // Type assertion based on the type field
     switch (json.type) {
@@ -191,7 +172,7 @@ export async function validateTransaction(tx: Transaction, options: ValidateOpti
         throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, `Validator not implemented for type: ${tx.type}`);
     }
 
-    await validator.ValidateTx(tx, options);
+    await validator.validateTx(tx, options);
     return true
 }
 
@@ -235,7 +216,7 @@ export async function validateTransactionOnState(tx: Transaction, creatorId: str
 
     const sequenceValid = await verifyNewSequence(tx.from, tx.sequence);
     if (!sequenceValid) {
-        throw new AppError(ErrorCode.ERR_VALIDATE_TRANSACTION, 'Invalid sequence number. The new transaction sequence must incease the existing sequence by 1', { from: tx.from, sequence: tx.sequence });
+        throw new AppError(ErrorCode.ERR_VALIDATE_TRANSACTION, 'Invalid sequence number. The new transaction sequence must increase the existing sequence by 1', { from: tx.from, sequence: tx.sequence });
     }
 
     // Balance for the amount plus the fee; a fee in another asset is checked on its own
@@ -252,7 +233,7 @@ export async function validateTransactionOnState(tx: Transaction, creatorId: str
 
 export async function createTransaction(params: unknown): Promise<Transaction> {
     try {
-        const { creator, txParams } = getTxcreators(params);
+        const { creator, txParams } = getTxCreator(params);
         if (!creator) {
             throw new Error(`Transaction creator not implemented for type: ${txParams && txParams.type ? txParams.type : 'unknown' }`);
         }
@@ -265,32 +246,19 @@ export async function createTransaction(params: unknown): Promise<Transaction> {
 }
 
 
-function formatResponse(txRepsonse: TxSendResponse, transaction: Transaction): string {
-    let responsemsg: string = '';
-    if (txRepsonse.success) {
-        const txIdMessage = txRepsonse.txId ? ` txid: ${txRepsonse.txId}` : '';
-        responsemsg = `Transaction accepted. ${txIdMessage}`;
-    } else {
-        const errors = txRepsonse.errors && txRepsonse.errors.length > 0 ? txRepsonse.errors.join('; ') : 'Unknown error';
-        responsemsg = `Transaction rejected. TX type: ${transaction.type}, error: ${errors}`;
-    }
-    return responsemsg
-}
-
 /**
- * Submit the serialized transaction to the mempool and wait for the engine's response.
- * With a txId the wait resolves only on the response for that transaction (the engine answers with the
- * txId, the pool's failure answers with the requestId), so concurrent public API submissions do not
- * receive each other's result; without one the first response resolves it, as the CLI callers expect.
+ * Submit the serialized transaction to the mempool and wait for the response to that transaction: the engine
+ * answers with the txId, the pool's failure answers with the requestId, so concurrent submissions do not receive
+ * each other's result.
  */
-async function waitForTransactionResponse(serializedTx: string, txId?: string): Promise<TxSendResponse> {
+async function waitForTransactionResponse(serializedTx: string, txId: string): Promise<TransactionResponse> {
     const requestId = bytesToHex(randomBytes(16));
     try {
-        return await new Promise<TxSendResponse>((resolve, reject) => {
+        return await new Promise<TransactionResponse>((resolve, reject) => {
             let timeoutId: NodeJS.Timeout | null = null;
 
-            const onResponse = (result: TxSendResponse) => {
-                if (txId && result.txId !== txId && result.requestId !== requestId) {
+            const onResponse = (result: TransactionResponse) => {
+                if (result.txId !== txId && result.requestId !== requestId) {
                     return;
                 }
                 if (timeoutId) {
@@ -324,11 +292,12 @@ async function waitForTransactionResponse(serializedTx: string, txId?: string): 
 }
 
 /**
- * Submit a transaction signed elsewhere (public API): submit to the mempool and report whether the engine
- * included it, is still processing it when the wait ends, or rejected it. The caller has verified the
- * signature, the address ownership, the sequence and the balance; the set flow attests it.
+ * Submit a signed transaction to this node's mempool and report whether the engine included it, is still
+ * processing it when the wait ends, or rejected it. The transaction is signed by a wallet (the public route
+ * verified the signature, the address ownership, the sequence and the balance) or built and signed by this node
+ * (faucet, lookup callback, mint, multisig record, bootstrap); the set flow attests it.
  */
-export async function SubmitSignedTx(tx: Transaction): Promise<SubmitSignedTxResult> {
+export async function submitToPool(tx: Transaction): Promise<SubmitToPoolResult> {
     const txId = computeTxId(tx);
 
     const response = await waitForTransactionResponse(txToString(tx), txId);
@@ -340,178 +309,3 @@ export async function SubmitSignedTx(tx: Transaction): Promise<SubmitSignedTxRes
     }
     return { txid: txId, status: 'rejected', errors: response.errors ?? ['Transaction rejected'] };
 }
-
-export async function SendTx(
-    from: string,
-    to: string,
-    asset: string,
-    amount: string,
-    signer: TxSignParam): Promise<string> {
-
-    if (!from || !to || !asset || !amount || !signer) {
-        throw new Error('Missing required parameters: from, to, asset, amount, signer');
-    }
-
-    const params = {
-        type: TxType.TRANSFER,
-        from: from,
-        to: to,
-        asset: asset,
-        amount: amount,
-        signer
-    };
-
-    // call the Transaction layer to create the transaction
-    const transaction = await createTransaction(params);
-    const txId = computeTxId(transaction);
-
-    // serialize transaction to string
-    const serializedTx = txToString(transaction);
-
-    // submit to the mempool and wait for the response to this transaction
-    const response = await waitForTransactionResponse(serializedTx, txId);
-    const responsemsg: string = formatResponse(response, transaction);
-    return responsemsg;
-}
-
-export async function DeployContractTx(
-    from: string,
-    to: string,
-    signer: TxSignParam,
-    contractCodePath: string
-): Promise<string> {
-
-    if (!from || !to || !signer || !contractCodePath) {
-        throw new Error('Missing required deployment parameters');
-    }
-
-    const txParams = {
-        type: TxType.CONTRACT,
-        from,
-        to,
-        signer,
-        contractCodePath
-    } as const;
-
-    const transaction = await createTransaction(txParams);
-    const txId = computeTxId(transaction);
-
-    const serializedTx = txToString(transaction);
-
-    const response = await waitForTransactionResponse(serializedTx, txId);
-    const responsemsg: string = formatResponse(response, transaction);
-    return responsemsg;
-}
-
-export async function SendContractCallTx(
-    from: string,
-    to: string,
-    asset: string,
-    method: string,
-    data: any,
-    signer: TxSignParam
-): Promise<string> {
-
-    if (!from || !to || !asset || !method || !signer) {
-        throw new Error('Missing required parameters: from, to, asset, method, signer');
-    }
-
-    const transaction = await createTransaction({
-        type: TxType.CONTRACT_CALL,
-        from: from,
-        to: to,
-        amount: '0',
-        asset: asset,
-        method: method,
-        data: data,
-        signer
-    });
-
-    const txId = computeTxId(transaction);
-
-    const serializedTx = txToString(transaction);
-    const response = await waitForTransactionResponse(serializedTx, txId);
-
-    const responsemsg: string = formatResponse(response, transaction);
-    return responsemsg;
-}
-
-/**
- * Build the unsigned contract call transaction of a multisig (governance) call.
- * The sender's sequence, the contract metadata and the fee placeholder are resolved from state.
- * Signatures are collected separately, signer by signer through the pending store.
- */
-export async function CreateUnsignedMultisigTx(
-    from: string,
-    to: string,
-    asset: string,
-    method: string,
-    data: any
-): Promise<ContractCallTransaction> {
-
-    if (!from || !to || !method) {
-        throw new Error('Missing required parameters: from, to, method');
-    }
-
-    logger.debug('Creating unsigned contract call transaction', { from, to, method });
-
-    const tx = await createTransaction({
-        type: TxType.CONTRACT_CALL,
-        from: from,
-        to: to,
-        amount: '0',
-        asset: asset,
-        data: data,
-        method: method,
-        isMultisig: true
-    });
-
-    return tx as ContractCallTransaction;
-}
-
-/**
- * Send system mint transaction
- * Used by MintEpochScheduler to create and submit scheduled mint transactions
- *
- * @param epochId - The epoch number being minted
- * @param policyVersion - The mint policy version to use
- * @param rules - The mint rules from governance
- * @returns Response message indicating success or failure
- */
-export async function SendMintTx(signer: TxSignParam): Promise<string> {
-
-    try {
-
-        logger.debug('[SendMintTx] Creating mint transaction');
-
-        const params = {
-            type: TxType.SBRIT_MINT,
-            asset: AssetId.SBRIT,
-            from: SYSTEM_MINT_ADDRESS,
-            to: SYSTEM_MINT_ADDRESS,
-            amount: '0',
-            signer
-        };
-        const transaction = await createTransaction(params);
-
-        // Compute transaction ID
-        const txId = computeTxId(transaction);
-
-        // Serialize complete transaction
-        const serializedTx = txToString(transaction);
-
-        logger.debug('[SendMintTx] Waiting for mempool reply...', { txId });
-
-        // Submit to mempool and wait for the response to this transaction
-        const response = await waitForTransactionResponse(serializedTx, txId);
-
-        const responsemsg: string = formatResponse(response, transaction);
-        return responsemsg;
-
-    } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        logger.error('[SendMintTx] Failed to submit mint transaction', { error: message });
-        throw new Error(`Failed to submit mint transaction: ${message}`);
-    }
-}
-
