@@ -1,32 +1,23 @@
 import type { FastifyInstance } from 'fastify';
 
-import { handleStatus, handleActive, handleAccount, handleTransaction, handleContract, handleSubmitTransaction, handleFaucet } from './handlers';
-import type { AddressContext, TxidContext, CidContext, SubmitContext, FaucetContext } from './handlers';
+import { handleStatus, handleActive, handleSubmitTransaction, handleFaucet } from './handlers';
+import type { SubmitContext, FaucetContext } from './handlers';
 import { activeOnly } from '../active-only';
 
 export const PUBLIC_ROUTES = {
     status: '/api/v1/status',
     active: '/api/v1/active',
-    account: '/api/v1/accounts/:address',
-    transaction: '/api/v1/transactions/:txid',
-    contract: '/api/v1/contracts/:cid',
     submit: '/api/v1/transactions',
     faucet: '/api/v1/faucet'
 } as const;
 
 // Public API routes: no peer authentication. The servers by role (api/rest/external) register the routes a role
-// serves. The address history is not served here: the read mirror builds it from the state diffs.
+// serves. The node serves no chain reads: accounts, transactions, contracts and the address history are read from
+// the read mirror, which builds them from the blocks and the state diffs.
 
 /** GET /api/v1/status - served by every node, for the operator and the monitors */
 export function registerStatusRoute(fastify: FastifyInstance): void {
     fastify.get(PUBLIC_ROUTES.status, handleStatus);
-}
-
-/** The account, transaction and contract reads; served by the Accountable Node */
-export function registerReadRoutes(fastify: FastifyInstance): void {
-    fastify.get<AddressContext>(PUBLIC_ROUTES.account, handleAccount);
-    fastify.get<TxidContext>(PUBLIC_ROUTES.transaction, handleTransaction);
-    fastify.get<CidContext>(PUBLIC_ROUTES.contract, handleContract);
 }
 
 /**

@@ -1,6 +1,6 @@
 // Local devnet load test with wallet traffic.
 //
-// Drives the creator's public API the way the web wallet does: transfers are built and signed with
+// Drives the creator's public API the way a wallet does: transfers are built and signed with
 // streembit-bc-sdk, submitted with submitTransaction, balances and sequences are read with fetchAccount and
 // fetchStatus. Nothing here reaches into the node.
 //

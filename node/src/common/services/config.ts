@@ -56,7 +56,7 @@ export interface SetsConfig {
 export interface NodeRestConfig {
     publicPort: number;   // e.g., 8080
     host?: string;        // Bind address, defaults to 0.0.0.0
-    corsOrigins?: string[]; // Browser origins allowed on the public API routes, e.g. https://wallet.sbrit.org; none by default
+    corsOrigins?: string[]; // Browser origins allowed on the public API routes, e.g. https://app.example.org; none by default
 }
 
 export interface CreatorConfig {
@@ -628,7 +628,7 @@ function loadValidatedConfig(configPath: string, networkSource: ResolutionSource
 
     const corsOrigins = base.rest.corsOrigins ?? [];
     if (!Array.isArray(corsOrigins) || corsOrigins.some((origin) => typeof origin !== 'string' || !isOrigin(origin))) {
-        throw new Error(`Invalid config: rest.corsOrigins must be a list of browser origins written as scheme://host[:port] with no path or trailing slash, such as https://wallet.sbrit.org; got ${JSON.stringify(corsOrigins)}`);
+        throw new Error(`Invalid config: rest.corsOrigins must be a list of browser origins written as scheme://host[:port] with no path or trailing slash, such as https://app.example.org; got ${JSON.stringify(corsOrigins)}`);
     }
 
     return {

@@ -176,10 +176,6 @@ describe('The routes of a validator', () => {
         expect((await signedPostTo('/p2p/blocks', { start: 1, end: 5 })).status).toBe(404);
         expect((await signedPostTo('/p2p/statediffs', { start: 1, end: 5 })).status).toBe(404);
 
-        const address = createUserAddress(createKeyPair(SCHEME_SECP256K1));
-        const account = await fetch(`${baseUrl3}/api/v1/accounts/${address}`, { signal: AbortSignal.timeout(5000) });
-        expect(account.status).toBe(404);
-
         const post = { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(5000) };
         expect((await fetch(`${baseUrl3}/api/v1/transactions`, post)).status).toBe(404);
         expect((await fetch(`${baseUrl3}/api/v1/faucet`, { ...post, signal: AbortSignal.timeout(5000) })).status).toBe(404);
