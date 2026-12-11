@@ -1,30 +1,30 @@
 {
-  "nodeId": "node1",
+  "nodeId": "an-zovolt",
   "publicKeys": [
-    "PAAQS43FMNYDENJWNMYQAIICNEMBJEB4RSMQETPX3WHAXBRTSOTAQWXK2EXVQANLPXPCLC3Q63ZJAQ4ECM"
+    "PAAQS43FMNYDENJWNMYQAIIDPX4FV7GWTQLDGISE6JFKQD4MJM3P75QQ7TQIFFJKHHWY2N5OE3SG5LDXQE"
   ],
   "disclosure": {
-    "companyName": "Example Ltd",
-    "companyRegistration": "00000000",
+    "companyName": "Zovolt Ltd",
+    "companyRegistration": "08249041",
     "jurisdiction": "UK",
-    "verifiableAssets": "https://example.org/accounts.pdf",
-    "assetsUSD": "10200000"
+    "verifiableAssets": "https://find-and-update.company-information.service.gov.uk/company/08249041/filing-history/MzU1MzA1MjI2NmFkaXF6a2N4/document?format=pdf&download=0",
+    "assetsUSD": "12100000"
   },
   "verifications": [
     {
       "method": "legal_business_registration",
-      "proof": "Companies House registration 00000000 verified on 2025-12-01",
-      "verifiedAt": 1764612000000
+      "proof": "Companies House registration 08249041 verified on 2026-12-11",
+      "verifiedAt": 1796989462165
     },
     {
       "method": "audited_financial_statements",
-      "proof": "FY2025 Net Assets 10.2M USD",
-      "verifiedAt": 1764612000000
+      "proof": "Financial Year 2025 Assets 12.1M USD",
+      "verifiedAt": 1796989462165
     },
     {
       "method": "jurisdiction_compliance_check",
-      "proof": "UK Companies House good standing certificate dated 2025-12-01",
-      "verifiedAt": 1764612000000
+      "proof": "Companies House registration 08249041 verified on 2025-12-11",
+      "verifiedAt": 1796989462165
     }
   ]
 }
