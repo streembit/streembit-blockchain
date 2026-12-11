@@ -221,7 +221,7 @@ describe('system contracts - Accountable Node methods during and after the boots
         it('stores the public keys of the application', async () => {
             await readyForRegistration();
             await apply(await register([encodePublicKey(an.publicKey), encodePublicKey(outsider.publicKey)]));
-            const node = await readJSON<{ status: string; publicKeys: SignerPublicKey[]; deposit: { depositFrom: string } }>(NSkey.accountableNodeData('node1'));
+            const node = await readJSON<{ status: string; publicKeys: SignerPublicKey[]; deposit: { depositFrom: string } }>(NSkey.accountableNodeData(application.nodeId));
             expect(node!.publicKeys).toEqual([an.publicKey, outsider.publicKey]);
             expect(node!.status).toBe(AccountableNodeStatus.APPLICATION_PENDING);
             expect(node!.deposit.depositFrom).toBe(an.address);
