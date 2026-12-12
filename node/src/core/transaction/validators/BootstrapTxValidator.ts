@@ -30,7 +30,7 @@ const SYSTEM_CONTRACT_FILES: readonly string[] = [ContractFiles.GOVERNANCE, Cont
 
 export class BootstrapTxValidator extends TxValidator {
 
-    async ValidateTx(tx: Transaction, options: ValidateOptions = {}): Promise<boolean> {
+    async validateTx(tx: Transaction, options: ValidateOptions = {}): Promise<boolean> {
 
         // 1. Type and fee: fee-free by type
         if (tx.type !== TxType.BOOTSTRAP_DEPLOY && tx.type !== TxType.BOOTSTRAP_CALL) {
@@ -62,7 +62,7 @@ export class BootstrapTxValidator extends TxValidator {
         }
 
         // 4. Base validation: salt, chain id, version, timestamp, signature verification
-        if (!(await super.baseValidatation(tx, options))) {
+        if (!(await super.baseValidation(tx, options))) {
             throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, 'Base validation error');
         }
         return true;

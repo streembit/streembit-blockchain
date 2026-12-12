@@ -10,7 +10,7 @@ import { setupTests, cleanupTestEnvironment } from '../../../setup/testEnv';
 import '../../../../node/src/core/transaction/Transaction';
 import * as Store from '../../../../node/src/storage/index';
 import { ContractCallTxCreator } from '../../../../node/src/core/transaction/txcreators/ContractCallTxCreator';
-import { serializeForSigning, createKeyPair, samePublicKey, createUserAddress, createContractAddress, encodeDeterministicJSON, blake2b256, bytesToHex, hexToBytes, pendingTxId } from 'streembit-bc-sdk';
+import { serializeForSigning, createKeyPair, encodePublicKey, samePublicKey, createUserAddress, createContractAddress, encodeDeterministicJSON, blake2b256, bytesToHex, hexToBytes, pendingTxId } from 'streembit-bc-sdk';
 import { createPending, createPendingSigned, getPending, listPending, addSignature, isThresholdReached, isPendingExpired, collectedSignatures, markSubmitted, markStale, expireOverduePending, PENDING_MULTISIG_TTL_MS } from '../../../../node/src/coordinator/pendingstore';
 import { NSkey, TxType, AssetId, ContractLocation, ContractFiles, SBRIT_FEE_AMOUNT, SCHEME_SECP256K1 } from 'streembit-bc-types';
 import type { BootstrapCallTx, BootstrapPolicy, ContractCallTransaction, TxSignParam, SignerPublicKey } from 'streembit-bc-types';
@@ -253,7 +253,7 @@ describe('Pending store of the genesis approval', () => {
     it('parks a key change of an Accountable Node with the node sending key and the ACTIVE validators as signers, and refuses it when it needs more signatures than a transaction may carry', async () => {
         const now = NOW + 10 * PENDING_MULTISIG_TTL_MS;
         const keyChange = (from: string, method: string, data: object): ContractCallTransaction => ({ ...approvalTx(from, 1, now, data), type: TxType.CONTRACT_CALL, method, fee: { amount: SBRIT_FEE_AMOUNT, asset: AssetId.SBRIT } }) as ContractCallTransaction;
-        const params = { nodeId: 'test-node', publicKey: outsider.key };
+        const params = { nodeId: 'test-node', publicKey: encodePublicKey(outsider.key) };
 
         // The Accountable Node contract by its registry name, the node with one registered key, two ACTIVE validators and one that is not
         await Store.put(NSkey.contractByName('accountable_node_v1'), Buffer.from(AN_CONTRACT));

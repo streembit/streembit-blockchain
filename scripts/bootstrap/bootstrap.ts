@@ -47,7 +47,7 @@ import { initEngineService } from '../../node/src/consensus/engine/EngineService
 import { initializeContractServiceHandlers } from '../../node/src/core/contract/ContractEngine';
 import { startExternalServer } from '../../node/src/api/rest/index';
 import * as Synchronizer from '../../node/src/consensus/integration/Synchronizer';
-import { createTransaction, SubmitSignedTx } from '../../node/src/core/transaction/Transaction';
+import { createTransaction, submitToPool } from '../../node/src/core/transaction/Transaction';
 import { BootstrapCallTxCreator } from '../../node/src/core/transaction/txcreators/BootstrapCallTxCreator';
 import { createPending, getPending, isThresholdReached, markStale, collectedSignatures } from '../../node/src/coordinator/pendingstore';
 import { ContractCallTxCreator } from '../../node/src/core/transaction/txcreators/ContractCallTxCreator';
@@ -58,7 +58,7 @@ import { ChainId, DataDir, GetNodeIdentity, GetBootstrapPolicy } from '../../nod
 import * as Store from '../../node/src/storage/index';
 import { NSkey, ContractFiles, TxType, AccountableNodeStatus } from 'streembit-bc-types';
 import type { BootstrapPolicy, BootstrapCompletion, ValidatorData, AccountableNodeData, Transaction, TxSignParam } from 'streembit-bc-types';
-import { createUserAddress, createContractAddress, decodeSecret, decodePublicKey, samePublicKey } from 'streembit-bc-sdk';
+import { createUserAddress, createContractAddress, decodeSecret, samePublicKey } from 'streembit-bc-sdk';
 
 // Contract inputs
 const GOVERNANCE_RULES_PATH = './contract_inputs/governance_rules.json';
@@ -222,7 +222,7 @@ async function waitUntil(what: string, condition: () => Promise<boolean>, timeou
 
 /** Submit a signed transaction; included or still pending is accepted, a rejection stops the bootstrap */
 async function submit(tx: Transaction, operation: string): Promise<void> {
-    const result = await SubmitSignedTx(tx);
+    const result = await submitToPool(tx);
     if (result.status === 'rejected') {
         throw new Error(`${operation} rejected: ${(result.errors ?? []).join('; ')}`);
     }
@@ -303,8 +303,6 @@ async function RegisterAccountableNode(key: AccountableNodeKey, policy: Bootstra
         throw new Error(`The application nodeId ${applicationData.nodeId} is not the bootstrap policy Accountable Node ${policy.accountableNode.nodeId}`);
     }
     state.nodeId = applicationData.nodeId;
-    // The application file writes each public key as its key string; the contract takes the key object
-    applicationData.publicKeys = (applicationData.publicKeys ?? []).map((text: string) => decodePublicKey(text));
     await bootstrapCall(key, requireAddress(state.accountableNode, 'accountable node contract'), 'register', applicationData);
     await waitUntil('the Accountable Node application', async () => (await Store.get(NSkey.accountableNodeData(applicationData.nodeId))) !== undefined, TX_WAIT_MS);
 }
@@ -413,7 +411,7 @@ async function checkApprovalRequest(policy: BootstrapPolicy): Promise<void> {
     } else if (record.status === 'submitted') {
         console.log(`Genesis approval ${record.id} was submitted but has not landed: submitting the same transaction again`);
         const signedTx = await new ContractCallTxCreator().combineTxWithSigs(record.unsignedTx, collectedSignatures(record));
-        const result = await SubmitSignedTx(signedTx);
+        const result = await submitToPool(signedTx);
         console.log(`Submission ${result.status}${result.errors ? `: ${result.errors.join('; ')}` : ''}`);
     }
 }

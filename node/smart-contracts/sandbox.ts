@@ -38,6 +38,14 @@ async function callService(service: string, operation: string, data: any, timeou
 }
 
 /**
+ * Call a host function by its name, <module>.<function>, with its arguments in their order. The contract engine
+ * calls the named function and answers with its result; an unknown name fails.
+ */
+async function call<T>(name: string, ...args: unknown[]): Promise<T> {
+    return callService('host', 'call', { name, args });
+}
+
+/**
  * Make a namespaced request ID if needed for debugging
  * Note: contractId and contractMethod would need to be injected or passed
  */
@@ -69,7 +77,10 @@ export const crypto = {
         callService('crypto', 'isPublicKey', { publicKey }),
     /** The public key as its one string, which carries its scheme: equal strings are the same key. Fails for a key that is not well formed. */
     publicKeyString: (publicKey: SignerPublicKey): Promise<string> =>
-        callService('crypto', 'publicKeyString', { publicKey })
+        callService('crypto', 'publicKeyString', { publicKey }),
+    /** The public key of its public key string, the one string a person handles. Fails for a string that is cut off, changed or not a public key string. */
+    publicKeyOfString: (publicKeyString: string): Promise<SignerPublicKey> =>
+        callService('crypto', 'publicKeyOfString', { publicKeyString })
 };
 
 /**
@@ -144,7 +155,7 @@ export const keys = {
 /**
  * Export main utility function for custom service calls
  */
-export { callService, makeRequestId };
+export { callService, call, makeRequestId };
 
 /**
  * Registry service facade: the Accountable Node signature check, answered by the node's registry

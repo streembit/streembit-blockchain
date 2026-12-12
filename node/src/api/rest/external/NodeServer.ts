@@ -81,7 +81,7 @@ export abstract class NodeServer {
 
         registerErrorAnswer(fastify, 'ExternalServer');
 
-        // Browser wallets call the public routes from another origin; the allowed origins come from rest.corsOrigins.
+        // A browser application calls the public routes from another origin; the allowed origins come from rest.corsOrigins.
         // Without any configured origin the plugin is not loaded and the server sends no CORS headers.
         const corsOrigins = RestConfig().corsOrigins;
         if (corsOrigins.length > 0) {

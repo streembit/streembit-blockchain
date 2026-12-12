@@ -23,9 +23,9 @@ export abstract class TxValidator  {
     constructor() {
     }
 
-    abstract ValidateTx(tx: Transaction, options?: ValidateOptions): Promise<boolean>;
+    abstract validateTx(tx: Transaction, options?: ValidateOptions): Promise<boolean>;
 
-    public async baseValidatation(tx: Transaction, options: ValidateOptions = {}): Promise<boolean> {
+    public async baseValidation(tx: Transaction, options: ValidateOptions = {}): Promise<boolean> {
         // First check if we have a valid transaction object
         if (!tx || typeof tx !== 'object') {
             throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION,'Invalid transaction object');

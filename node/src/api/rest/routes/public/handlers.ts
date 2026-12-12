@@ -1,26 +1,26 @@
 /**
  * Public API route handlers
  *
- * Served on the external server without peer authentication: the routes a wallet (browser, desktop or
- * CLI) needs to read the chain and to submit a transaction it signed itself. The signature is the
- * authorisation of the one write route; the reads are public chain data. Errors are AppErrors, mapped to
+ * Served on the external server without peer authentication: the status and active routes, the faucet and the
+ * route a wallet (desktop or CLI) needs to submit a transaction it signed itself. The signature is the
+ * authorisation of the submit route. The node serves no chain reads: they go to the read mirror. Errors are AppErrors, mapped to
  * HTTP statuses by the server's error handler. Handlers return their payload so that the response-signing
  * hook signs the body that is actually transmitted.
  */
 
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
-import { AssetId, NSkey, SBRIT_FEE_AMOUNT, TxType } from 'streembit-bc-types';
-import type { BlockIndex, ContractCallTransaction, ContractMetadata, Transaction } from 'streembit-bc-types';
-import { computeTxId, createUserAddress, decodeDeterministic, isContractAddress, isUserAddress, validateAddress } from 'streembit-bc-sdk';
+import { AssetId, SBRIT_FEE_AMOUNT, TxType } from 'streembit-bc-types';
+import type { BlockIndex, Transaction } from 'streembit-bc-types';
+import { createUserAddress, isUserAddress, validateAddress } from 'streembit-bc-sdk';
 import { ChainId, Version, Network } from '../../../../common/services/config';
 import { getNodeStatus, NodeStatus } from '../../../../common/services/cluster';
 import { getCurrentNodeKey } from '../../../../common/services/registry';
 import { dec } from '../../../../common/services/decimal';
 import { AppError, ErrorCode } from '../../../../common/errors';
-import { get, getBlock, getBlockIndex, getTipHash } from '../../../../storage';
-import { getBalance, getSequence, hasBalance, verifyNewSequence } from '../../../../core/account/Account';
-import { txFromJSON, createTransaction, SubmitSignedTx } from '../../../../core/transaction/Transaction';
+import { getBlockIndex, getTipHash } from '../../../../storage';
+import { getSequence, hasBalance, verifyNewSequence } from '../../../../core/account/Account';
+import { txFromJSON, createTransaction, submitToPool } from '../../../../core/transaction/Transaction';
 import { verifySignatures } from '../../../../common/services/verifypool';
 import { validateTransactionAddressOwnership } from '../../../../core/transaction/common/addressValidator';
 import { askBlockNotApplied, askValidatorAvailability } from '../node-state';
@@ -30,13 +30,6 @@ import type { CreatorContact } from '../../../../net/http/HttpBlockTransport';
 import { lookupStatus } from '../../../../accountable_node/LookupClient';
 import type { LookupStatus } from '../../../../accountable_node/LookupClient';
 
-export interface AddressParams { address: string; }
-export interface TxidParams { txid: string; }
-export interface CidParams { cid: string; }
-
-export interface AddressContext { Params: AddressParams; }
-export interface TxidContext { Params: TxidParams; }
-export interface CidContext { Params: CidParams; }
 export interface SubmitContext { Body: unknown; }
 export interface FaucetContext { Body: unknown; }
 
@@ -65,31 +58,6 @@ export interface ActiveResponse {
     active: boolean;
 }
 
-export interface AccountResponse {
-    address: string;
-    balance: string;
-    sequence: number;
-}
-
-export interface TransactionRecord {
-    txid: string;
-    type: string;
-    from: string;
-    to: string;
-    amount: string;
-    asset: string;
-    timestamp: number;
-    blockCount: number;
-    method?: string;
-}
-
-export interface ContractResponse {
-    cid: string;
-    codeHash: string;
-    sandboxHash: string;
-    location: string;
-}
-
 export interface SubmitResponse {
     txid: string;
     status: 'included' | 'pending';
@@ -100,8 +68,6 @@ export interface FaucetResponse {
     status: 'included' | 'pending';
     amount: string;
 }
-
-const TXID_PATTERN = /^[0-9a-f]{64}$/;
 
 // Test SBRIT paid by one faucet grant: 50 transaction fees
 export const FAUCET_AMOUNT = '0.5';
@@ -159,62 +125,6 @@ export async function handleActive(_request: FastifyRequest, reply: FastifyReply
 }
 
 /**
- * GET /api/v1/accounts/:address - SBRIT balance and current sequence. A valid address always answers:
- * balance 0 and sequence 0 for an address the chain has not seen, the stored values otherwise, so an
- * account that spent its whole balance still reports its sequence.
- */
-export async function handleAccount(request: FastifyRequest<AddressContext>, _reply: FastifyReply): Promise<AccountResponse> {
-    const address = requireAddress(request.params.address);
-    const payload: AccountResponse = { address, balance: await getBalance(address, AssetId.SBRIT), sequence: await getSequence(address) };
-    return payload;
-}
-
-/**
- * GET /api/v1/transactions/:txid - one transaction with the block that holds it; 404 while it is not in a block.
- * There is no address history route on the node: the read mirror serves it from the state diffs.
- */
-export async function handleTransaction(request: FastifyRequest<TxidContext>, _reply: FastifyReply): Promise<TransactionRecord> {
-    const txid = String(request.params.txid ?? '').toLowerCase();
-    if (!TXID_PATTERN.test(txid)) {
-        throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, `Invalid transaction id: ${request.params.txid}`, { field: 'txid' });
-    }
-    const indexValue = await get(NSkey.txIndex(txid));
-    if (!indexValue) {
-        throw new AppError(ErrorCode.ERR_KEY_NOT_FOUND, `Transaction ${txid} not found`, { txid });
-    }
-    const record = await transactionRecordByBlockHash(decodeDeterministic(indexValue), txid);
-    if (!record) {
-        throw new AppError(ErrorCode.ERR_KEY_NOT_FOUND, `Transaction ${txid} not found`, { txid });
-    }
-    return record;
-}
-
-/**
- * GET /api/v1/contracts/:cid - the metadata a contract call must carry: code hash, sandbox hash and location
- * of the active version, as the contract engine selects it.
- */
-export async function handleContract(request: FastifyRequest<CidContext>, _reply: FastifyReply): Promise<ContractResponse> {
-    const cid = String(request.params.cid ?? '');
-    if (!validateAddress(cid) || !isContractAddress(cid)) {
-        throw new AppError(ErrorCode.ERR_INVALID_ADDRESS, `Invalid contract address: ${cid}`, { field: 'cid' });
-    }
-    const metaBytes = await get(NSkey.accountMeta(cid));
-    if (!metaBytes) {
-        throw new AppError(ErrorCode.ERR_CONTRACT_NOT_FOUND, `Contract ${cid} not found`, { cid });
-    }
-    const metadata = JSON.parse(decodeDeterministic(metaBytes)) as ContractMetadata;
-    if (metadata.type !== 'contract') {
-        throw new AppError(ErrorCode.ERR_CONTRACT_NOT_FOUND, `Address ${cid} is not a contract`, { cid });
-    }
-    const active = Array.isArray(metadata.versions) ? metadata.versions.find((v) => v.active === true) : undefined;
-    if (!active) {
-        throw new AppError(ErrorCode.ERR_CONTRACT_NOT_FOUND, `Contract ${cid} has no active version`, { cid });
-    }
-    const payload: ContractResponse = { cid, codeHash: active.codeHash, sandboxHash: active.sandboxHash, location: metadata.location };
-    return payload;
-}
-
-/**
  * POST /api/v1/transactions - a fully signed TRANSFER or CONTRACT_CALL. The cheap checks (shape, signature,
  * ownership, chain, sequence, balance) run before the attestation so that junk never reaches a validator.
  * 200 when the engine included it, 202 when it is still processing when the wait ends, 400 when rejected.
@@ -244,7 +154,7 @@ export async function handleSubmitTransaction(request: FastifyRequest<SubmitCont
         throw new AppError(ErrorCode.ERR_INSUFFICIENT_BALANCE, `Balance of ${tx.from} is below the amount plus fee of ${required} ${tx.asset}`, { field: 'amount', required });
     }
 
-    const result = await SubmitSignedTx(tx);
+    const result = await submitToPool(tx);
     if (result.status === 'rejected') {
         throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, (result.errors ?? []).join('; ') || 'Transaction rejected', { txid: result.txid });
     }
@@ -296,41 +206,11 @@ async function grantFaucet(address: string): Promise<FaucetResponse> {
     }
 
     const tx = await createTransaction({ type: TxType.TRANSFER, from, to: address, asset: AssetId.SBRIT, amount: FAUCET_AMOUNT, signer: nodeKey });
-    const result = await SubmitSignedTx(tx);
+    const result = await submitToPool(tx);
     if (result.status === 'rejected') {
         throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, (result.errors ?? []).join('; ') || 'Faucet transfer rejected', { txid: result.txid });
     }
     return { txid: result.txid, status: result.status, amount: FAUCET_AMOUNT };
-}
-
-function requireAddress(value: unknown): string {
-    const address = String(value ?? '');
-    if (!validateAddress(address)) {
-        throw new AppError(ErrorCode.ERR_INVALID_ADDRESS, `Invalid address: ${address}`, { field: 'address' });
-    }
-    return address;
-}
-
-/** The transaction txid of the block as the API reports it, null when the block does not hold it */
-async function transactionRecordByBlockHash(blockHash: string, txid: string): Promise<TransactionRecord | null> {
-    const block = await getBlock(blockHash);
-    if (!block) {
-        return null;
-    }
-    const index = await getBlockIndex(blockHash) as BlockIndex | null;
-    const blockCount = index ? index.blockCount : 0;
-    for (const tx of block.transactions) {
-        const id = computeTxId(tx);
-        if (id !== txid) {
-            continue;
-        }
-        const record: TransactionRecord = { txid: id, type: tx.type, from: tx.from, to: tx.to, amount: tx.amount, asset: tx.asset, timestamp: tx.timestamp, blockCount };
-        if (tx.type === TxType.CONTRACT_CALL || tx.type === TxType.BOOTSTRAP_CALL) {
-            record.method = (tx as ContractCallTransaction).method;
-        }
-        return record;
-    }
-    return null;
 }
 
 function parseSubmittedTransaction(body: unknown): Transaction {

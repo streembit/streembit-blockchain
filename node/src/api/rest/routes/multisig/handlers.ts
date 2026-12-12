@@ -14,7 +14,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { createPendingSigned, listPending, getPending, addSignature, expireOverduePending, isThresholdReached, isPendingExpired, collectedSignatures, markSubmitted, markStale, markExpired } from '../../../../coordinator/pendingstore';
 import { computeTxId, decodePublicKey } from 'streembit-bc-sdk';
-import { SubmitSignedTx } from '../../../../core/transaction/Transaction';
+import { submitToPool } from '../../../../core/transaction/Transaction';
 import { ContractCallTxCreator } from '../../../../core/transaction/txcreators/ContractCallTxCreator';
 import { getSequence } from '../../../../core/account/Account';
 import { readBootstrapCompletion } from '../../../../core/utils/genesis_helper';
@@ -225,7 +225,7 @@ async function submitWhenComplete(record: PendingMultisigTx, caller: string): Pr
 }
 
 /**
- * Assemble and submit a record whose threshold is reached, through SubmitSignedTx.
+ * Assemble and submit a record whose threshold is reached, through submitToPool.
  * The sender's sequence must still be the next one, otherwise the record is marked stale.
  * Included or still pending in the pool: the record is marked submitted. Rejected, or a submission failure:
  * the record stays pending for a retry and the outcome is reported as failed, never as submitted.
@@ -248,7 +248,7 @@ export async function submitRecord(record: PendingMultisigTx, caller: string): P
     const txId = computeTxId(signedTx);
 
     try {
-        const result = await SubmitSignedTx(signedTx);
+        const result = await submitToPool(signedTx);
         if (result.status === 'rejected') {
             const reason = (result.errors ?? []).join('; ') || 'Transaction rejected';
             logger.error(`[Multisig] ${id} rejected (submission by ${caller}), record stays pending for retry: ${reason}`);

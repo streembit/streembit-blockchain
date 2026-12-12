@@ -10,6 +10,7 @@
  * 3. Prefix iteration: Use gte/lte window, not post-hoc filtering
  * 4. Proper close: Must await all operations before closing
  * 5. Backpressure: Must await batch operations, no concurrent batches
+ * 6. Durability: every write (put, del, batch) is synced to disk before it returns (sync: true)
  */
 
 import { Level } from 'level';
@@ -154,7 +155,7 @@ export class LevelDB implements KVDatabase {
         await this.ensureOpen();
         await this.waitForPendingBatch();
 
-        await this.db.put(key, Buffer.from(value));
+        await this.db.put(key, Buffer.from(value), { sync: true });
         this.metrics.writes++;
         this.metrics.bytesWritten += value.length;
     }
@@ -163,7 +164,7 @@ export class LevelDB implements KVDatabase {
         await this.ensureOpen();
         await this.waitForPendingBatch();
 
-        await this.db.del(key);
+        await this.db.del(key, { sync: true });
         this.metrics.deletes++;
     }
 
@@ -185,7 +186,7 @@ export class LevelDB implements KVDatabase {
         }
 
         // Track the pending batch operation
-        this.pendingBatch = batch.write();
+        this.pendingBatch = batch.write({ sync: true });
         await this.pendingBatch;
         this.pendingBatch = null;
 

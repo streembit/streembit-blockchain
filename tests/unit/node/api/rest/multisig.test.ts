@@ -8,7 +8,7 @@
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, initTestConfig, cleanupTestEnvironment } from '../../../../setup/testEnv';
 // Load the transaction module first, as the application does, so the creator module cycle resolves in the same order
-import { CreateUnsignedMultisigTx } from '../../../../../node/src/core/transaction/Transaction';
+import '../../../../../node/src/core/transaction/Transaction';
 import * as Store from '../../../../../node/src/storage/index';
 import { buildExternalServer } from '../../../../../node/src/api/rest/external';
 import { initCluster, joinCluster } from '../../../../../node/src/common/services/cluster';
@@ -22,7 +22,7 @@ import { initRegistry, getCurrentNodeIdentity, getCurrentNodeKey } from '../../.
 import { createKeyPair, encodePublicKey } from 'streembit-bc-sdk';
 import { createUserAddress, createContractAddress } from 'streembit-bc-sdk';
 import { encodeDeterministic, encodeDeterministicJSON } from 'streembit-bc-sdk';
-import { NSkey, ContractLocation, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { NSkey, ContractLocation, SCHEME_SECP256K1, TxType } from 'streembit-bc-types';
 import type { ContractCallTransaction, TxSignParam, SignerPublicKey, NodeIdentity, PendingMultisigTx, TransactionSignature, MultisigCreateRequest, MultisigSignatureUpload, MultisigSubmission } from 'streembit-bc-types';
 import type { FastifyInstance } from 'fastify';
 
@@ -98,6 +98,11 @@ describe('Multisig routes', () => {
     let recordId = '';
     const creator = new ContractCallTxCreator();
 
+    /** The unsigned multisig call of a sender to the contract's transfer, built from state */
+    function unsignedCall(from: string, data: unknown): Promise<ContractCallTransaction> {
+        return creator.createTx({ type: TxType.CONTRACT_CALL, from, to: contract, amount: '0', asset: 'SBRIT', method: 'transfer', data, isMultisig: true });
+    }
+
     async function signatureOf(tx: ContractCallTransaction, signer: TxSignParam): Promise<TransactionSignature> {
         const [signature] = await creator.getRawTxSignatures(tx, [signer]);
         return signature;
@@ -139,7 +144,7 @@ describe('Multisig routes', () => {
     });
 
     it('refuses a request without the signature of its sender', async () => {
-        unsignedTx = await CreateUnsignedMultisigTx(senderAddress, contract, 'SBRIT', 'transfer', { to: senderAddress, amount: '1' });
+        unsignedTx = await unsignedCall(senderAddress, { to: senderAddress, amount: '1' });
 
         // Signed by another authorised signer, not the sender
         const notSender = await publicCall('POST', '/api/v1/multisig', { unsignedTx, signature: await signatureOf(unsignedTx, signer2) });
@@ -147,7 +152,7 @@ describe('Multisig routes', () => {
         expect(notSender.text).toContain('must carry the signature of its sender');
 
         // The sender's key, but a signature over another transaction
-        const otherTx = await CreateUnsignedMultisigTx(senderAddress, contract, 'SBRIT', 'transfer', { to: senderAddress, amount: '7' });
+        const otherTx = await unsignedCall(senderAddress, { to: senderAddress, amount: '7' });
         const wrongBytes = await publicCall('POST', '/api/v1/multisig', { unsignedTx, signature: await signatureOf(otherTx, sender) });
         expect(wrongBytes.status).toBeGreaterThanOrEqual(400);
         expect(wrongBytes.text).toContain('does not verify');
@@ -172,7 +177,7 @@ describe('Multisig routes', () => {
         expect(created.submission).toBeUndefined();
 
         // The sender has one open record
-        const again = await CreateUnsignedMultisigTx(senderAddress, contract, 'SBRIT', 'transfer', { to: senderAddress, amount: '8' });
+        const again = await unsignedCall(senderAddress, { to: senderAddress, amount: '8' });
         const second = await publicCall('POST', '/api/v1/multisig', { unsignedTx: again, signature: await signatureOf(again, sender) });
         expect(second.text).toContain('already has an open pending multisig transaction');
     });
@@ -218,7 +223,7 @@ describe('Multisig routes', () => {
         // The assembled transaction carries both signatures, the sender's among them, so ownership holds
         const signedTx = await creator.combineTxWithSigs(complete.unsignedTx, collectedSignatures(complete));
         expect(signedTx.signature.map(s => s.publickey[0])).toEqual([sender.publickey[0], signer2.publickey[0]].sort());
-        expect(await new ContractCallTxValidator().ValidateTx(signedTx)).toBe(true);
+        expect(await new ContractCallTxValidator().validateTx(signedTx)).toBe(true);
 
         // A submitted record takes no more signatures and is not submitted again
         const late = await publicCall('POST', `/api/v1/multisig/${recordId}/signatures`, { signature: await signatureOf(unsignedTx, signer3) });
@@ -229,13 +234,13 @@ describe('Multisig routes', () => {
         // A second record for another sender, with the sender's signature only
         const secondSender = createUserAddress(signer3);
         await Store.put(NSkey.accountSequence(secondSender), encodeDeterministic('0'));
-        const secondTx = await CreateUnsignedMultisigTx(secondSender, contract, 'SBRIT', 'transfer', { to: senderAddress, amount: '2' });
+        const secondTx = await unsignedCall(secondSender, { to: senderAddress, amount: '2' });
         const second = await publicCall('POST', '/api/v1/multisig', { unsignedTx: secondTx, signature: await signatureOf(secondTx, signer3) });
         const belowThreshold = await publicCall('POST', `/api/v1/multisig/${second.record!.id}/submit`, {});
         expect(belowThreshold.text).toContain('1 of 2 required signatures');
 
         // Automatic submission on the last signature detects a moved sequence
-        const thirdTx = await CreateUnsignedMultisigTx(senderAddress, contract, 'SBRIT', 'transfer', { to: senderAddress, amount: '3' });
+        const thirdTx = await unsignedCall(senderAddress, { to: senderAddress, amount: '3' });
         const third = await publicCall('POST', '/api/v1/multisig', { unsignedTx: thirdTx, signature: await signatureOf(thirdTx, sender) });
         await Store.put(NSkey.accountSequence(senderAddress), encodeDeterministic('9'));
         const auto = await publicCall('POST', `/api/v1/multisig/${third.record!.id}/signatures`, { signature: await signatureOf(thirdTx, signer2) });

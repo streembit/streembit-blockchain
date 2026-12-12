@@ -42,7 +42,7 @@ export class ContractUpgradeTxValidator extends TxValidator {
      * @param tx - Transaction to validate
      * @returns ValidationResult with valid flag and any errors
      */
-    async ValidateTx(tx: Transaction, options: ValidateOptions = {}): Promise<boolean> {
+    async validateTx(tx: Transaction, options: ValidateOptions = {}): Promise<boolean> {
 
         // 1. Type validation
         if (tx.type !== TxType.CONTRACT_UPGRADE) {
@@ -297,7 +297,7 @@ export class ContractUpgradeTxValidator extends TxValidator {
         }
 
         // Get base validation (includes salt, chainId, version, timestamp, signature verification)
-        const baseValidation = await super.baseValidatation(tx, options);
+        const baseValidation = await super.baseValidation(tx, options);
         if (!baseValidation) {
             throw new AppError(
                 ErrorCode.ERR_INVALID_TRANSACTION,

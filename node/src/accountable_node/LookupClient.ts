@@ -30,7 +30,7 @@ import { logger } from '../common/util/logger';
 import { Lookup, type LookupConfig } from '../common/services/config';
 import { getCurrentNodeIdentity, getCurrentNodeKey } from '../common/services/registry';
 import * as Store from '../storage/index';
-import { createTransaction, SubmitSignedTx } from '../core/transaction/Transaction';
+import { createTransaction, submitToPool } from '../core/transaction/Transaction';
 
 const DEFAULT_POLL_MS = 10_000;
 const DEFAULT_RESYNC_EVERY = 30;
@@ -317,7 +317,7 @@ export class LookupClient {
             data,
             signer: this.key!
         });
-        const submitted = await SubmitSignedTx(tx);
+        const submitted = await submitToPool(tx);
         this.lastCallbackAt = Date.now();
         this.lastCallbackVerdict = submitted.status;
         if (submitted.status === 'rejected') {

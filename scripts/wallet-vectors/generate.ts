@@ -10,7 +10,7 @@
  * hashing, key derivation, signing, transaction utilities). The vectors are of one signature scheme, named in
  * the file; a signature is made with fresh randomness, so a wallet verifies it and does not reproduce it.
  * The output file is committed to the
- * repository of each wallet implementation (the Foundation's web wallet in streembit-bc-web) together with
+ * repository of each wallet implementation together with
  * the node version it came from; the wallet's tests check against it. Regenerate after any change to the
  * signing preimage, the txid, the address format or the wallet file format, then update the wallets.
  *

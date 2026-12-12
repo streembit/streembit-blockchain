@@ -13,8 +13,8 @@ import * as governance from '../../../../node/smart-contracts/governance/governa
 import * as validators from '../../../../node/smart-contracts/validators/validator_v1';
 import * as acnode from '../../../../node/smart-contracts/consensus/accountable_node_v1';
 import { NSkey, ContractFiles, AccountableNodeStatus, SCHEME_SECP256K1 } from 'streembit-bc-types';
-import type { Transaction, ContractMethodResult, BootstrapPolicy, BootstrapCompletion, ValidatorData, ValidatorStatus, TxSignParam, SignerPublicKey } from 'streembit-bc-types';
-import { createKeyPair, createUserAddress, createContractAddress, encodeDeterministic, decodeDeterministicJSON, buildContractCallTx, buildBootstrapCallTx, signTransaction } from 'streembit-bc-sdk';
+import type { Transaction, ContractMethodResult, BootstrapPolicy, BootstrapCompletion, ValidatorData, ValidatorStatus, TxSignParam, SignerPublicKey, AccountableNodeKeyChangeParams } from 'streembit-bc-types';
+import { createKeyPair, encodePublicKey, createUserAddress, createContractAddress, encodeDeterministic, decodeDeterministicJSON, buildContractCallTx, buildBootstrapCallTx, signTransaction } from 'streembit-bc-sdk';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -22,6 +22,11 @@ const CHAIN_ID = 1337;
 const T0 = 1_700_000_000_000;
 
 interface Key { pair: TxSignParam; publicKey: SignerPublicKey; address: string }
+
+/** A public key string with its last character changed: the checksum no longer matches */
+function damaged(publicKeyString: string): string {
+    return `${publicKeyString.slice(0, -1)}${publicKeyString.endsWith('A') ? 'B' : 'A'}`;
+}
 
 function key(): Key {
     const pair = createKeyPair(SCHEME_SECP256K1);
@@ -203,7 +208,7 @@ describe('system contracts - Accountable Node methods during and after the boots
         const { rules } = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'contract_inputs/governance_rules.json'), 'utf8'));
         const application = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'contract_inputs/acnode_application.json'), 'utf8'));
 
-        async function register(publicKeys: SignerPublicKey[] | undefined): Promise<ContractMethodResult> {
+        async function register(publicKeys: Array<string | SignerPublicKey> | undefined): Promise<ContractMethodResult> {
             const params = { ...application, publicKeys };
             return acnode.register(await bootstrapCall([an], ACNODE, 'register', params), params, ACNODE);
         }
@@ -215,8 +220,8 @@ describe('system contracts - Accountable Node methods during and after the boots
 
         it('stores the public keys of the application', async () => {
             await readyForRegistration();
-            await apply(await register([an.publicKey, outsider.publicKey]));
-            const node = await readJSON<{ status: string; publicKeys: SignerPublicKey[]; deposit: { depositFrom: string } }>(NSkey.accountableNodeData('node1'));
+            await apply(await register([encodePublicKey(an.publicKey), encodePublicKey(outsider.publicKey)]));
+            const node = await readJSON<{ status: string; publicKeys: SignerPublicKey[]; deposit: { depositFrom: string } }>(NSkey.accountableNodeData(application.nodeId));
             expect(node!.publicKeys).toEqual([an.publicKey, outsider.publicKey]);
             expect(node!.status).toBe(AccountableNodeStatus.APPLICATION_PENDING);
             expect(node!.deposit.depositFrom).toBe(an.address);
@@ -226,12 +231,14 @@ describe('system contracts - Accountable Node methods during and after the boots
             await readyForRegistration();
             await refused(await register(undefined), 'publicKeys must be a non-empty array');
             await refused(await register([]), 'publicKeys must be a non-empty array');
-            await refused(await register([an.publicKey, { ...outsider.publicKey, publickey: ['ABCD'] }]), 'must be a well-formed public key of its scheme');
+            // A key is given as its public key string: the key object is refused, and so is a string that was changed
+            await refused(await register([encodePublicKey(an.publicKey), outsider.publicKey]), 'must be a public key string');
+            await refused(await register([encodePublicKey(an.publicKey), damaged(encodePublicKey(outsider.publicKey))]), 'Not a public key string');
         });
 
         it(`refuses a public key array without the sender's key`, async () => {
             await readyForRegistration();
-            await refused(await register([outsider.publicKey]), `must include the sender's key`);
+            await refused(await register([encodePublicKey(outsider.publicKey)]), `must include the sender's key`);
         });
     });
 
@@ -306,8 +313,9 @@ describe('system contracts - Accountable Node methods during and after the boots
     describe('accountable_node_v1.addKey and removeKey', () => {
         const newKey = key();
 
-        async function change(method: 'addKey' | 'removeKey', signers: Key[], publicKey: SignerPublicKey): Promise<ContractMethodResult> {
-            const params = { nodeId: 'node1', publicKey };
+        async function change(method: 'addKey' | 'removeKey', signers: Key[], publicKey: string | SignerPublicKey): Promise<ContractMethodResult> {
+            // The parameters as a caller sends them: a key object too, which the contract must refuse
+            const params = { nodeId: 'node1', publicKey } as AccountableNodeKeyChangeParams;
             const tx = await contractCall(signers, ACNODE, method, params);
             return method === 'addKey' ? acnode.addKey(tx, params, ACNODE) : acnode.removeKey(tx, params, ACNODE);
         }
@@ -328,43 +336,45 @@ describe('system contracts - Accountable Node methods during and after the boots
 
         it('refuses too few validator signatures, a signer that is not an ACTIVE validator, and a sender key that is not registered', async () => {
             await readyForKeyChange();
-            await refused(await change('addKey', [an], newKey.publicKey), 'needs 2 validator signatures, got 0');
-            await refused(await change('addKey', [an, v1], newKey.publicKey), 'needs 2 validator signatures, got 1');
-            await refused(await change('addKey', [an, v1, v3], newKey.publicKey), 'is not an ACTIVE validator');
-            await refused(await change('addKey', [an, v1, outsider], newKey.publicKey), 'is not an ACTIVE validator');
-            await refused(await change('addKey', [outsider, v1, v2], newKey.publicKey), 'registered key of node node1');
+            await refused(await change('addKey', [an], encodePublicKey(newKey.publicKey)), 'needs 2 validator signatures, got 0');
+            await refused(await change('addKey', [an, v1], encodePublicKey(newKey.publicKey)), 'needs 2 validator signatures, got 1');
+            await refused(await change('addKey', [an, v1, v3], encodePublicKey(newKey.publicKey)), 'is not an ACTIVE validator');
+            await refused(await change('addKey', [an, v1, outsider], encodePublicKey(newKey.publicKey)), 'is not an ACTIVE validator');
+            await refused(await change('addKey', [outsider, v1, v2], encodePublicKey(newKey.publicKey)), 'registered key of node node1');
             // Two validators alone, without the node: the sender is no registered key of the node
-            await refused(await change('addKey', [v1, v2], newKey.publicKey), 'registered key of node node1');
+            await refused(await change('addKey', [v1, v2], encodePublicKey(newKey.publicKey)), 'registered key of node node1');
             expect(await registeredKeys()).toEqual([an.publicKey]);
         });
 
         it('adds a key with the node key and two ACTIVE validators; the added key then acts for the node', async () => {
             await readyForKeyChange();
-            await refused(await change('addKey', [an, v1, v2], { ...newKey.publicKey, publickey: ['ABCD'] }), 'must be a well-formed public key of its scheme');
-            await refused(await change('addKey', [an, v1, v2], an.publicKey), 'already a registered key');
+            // A key is given as its public key string: the key object is refused, and so is a string that was changed
+            await refused(await change('addKey', [an, v1, v2], newKey.publicKey), 'must be a public key string');
+            await refused(await change('addKey', [an, v1, v2], damaged(encodePublicKey(newKey.publicKey))), 'Not a public key string');
+            await refused(await change('addKey', [an, v1, v2], encodePublicKey(an.publicKey)), 'already a registered key');
 
-            await apply(await change('addKey', [an, v1, v2], newKey.publicKey));
+            await apply(await change('addKey', [an, v1, v2], encodePublicKey(newKey.publicKey)));
             expect(await registeredKeys()).toEqual([an.publicKey, newKey.publicKey]);
 
             // The added key is an Accountable Node key: it approves a validator and sends a key change itself
             await putValidator('newcomer', applicant.publicKey, 'APPROVAL_REQUESTED');
             const approval = { validator_id: 'newcomer' };
             await apply(await validators.approve(await contractCall([newKey], VALIDATOR, 'approve', approval), approval, VALIDATOR));
-            await apply(await change('addKey', [newKey, v1, v2], outsider.publicKey));
+            await apply(await change('addKey', [newKey, v1, v2], encodePublicKey(outsider.publicKey)));
             expect(await registeredKeys()).toHaveLength(3);
         });
 
         it('removes a key, which then no longer acts for the node, and refuses an unregistered key and the last key', async () => {
             await readyForKeyChange();
-            await refused(await change('removeKey', [an, v1, v2], an.publicKey), 'last registered key');
-            await apply(await change('addKey', [an, v1, v2], newKey.publicKey));
-            await refused(await change('removeKey', [an, v1, v2], outsider.publicKey), 'is not a registered key');
+            await refused(await change('removeKey', [an, v1, v2], encodePublicKey(an.publicKey)), 'last registered key');
+            await apply(await change('addKey', [an, v1, v2], encodePublicKey(newKey.publicKey)));
+            await refused(await change('removeKey', [an, v1, v2], encodePublicKey(outsider.publicKey)), 'is not a registered key');
 
             // The new key removes the old one
-            await apply(await change('removeKey', [newKey, v1, v2], an.publicKey));
+            await apply(await change('removeKey', [newKey, v1, v2], encodePublicKey(an.publicKey)));
             expect(await registeredKeys()).toEqual([newKey.publicKey]);
 
-            await refused(await change('addKey', [an, v1, v2], outsider.publicKey), 'registered key of node node1');
+            await refused(await change('addKey', [an, v1, v2], encodePublicKey(outsider.publicKey)), 'registered key of node node1');
             await putValidator('newcomer', applicant.publicKey, 'APPROVAL_REQUESTED');
             const approval = { validator_id: 'newcomer' };
             await refused(await validators.approve(await contractCall([an], VALIDATOR, 'approve', approval), approval, VALIDATOR), 'is not an Accountable Node');

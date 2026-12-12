@@ -1,11 +1,12 @@
 // tests/unit/node/core/transaction/MultisigSubmission.test.ts
-// Verifies the multisig path of a contract that records its own signer policy: CreateUnsignedMultisigTx
-// builds the unsigned transaction from state, and signatures collected signer by signer through the pending
-// store assemble into a transaction the contract call validator accepts.
+// Verifies the multisig path of a contract that records its own signer policy: the contract call creator
+// builds the unsigned multisig transaction from state, and signatures collected signer by signer through the
+// pending store assemble into a transaction the contract call validator accepts.
 
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
-import { CreateUnsignedMultisigTx } from '../../../../../node/src/core/transaction/Transaction';
+// Load the transaction module first, as the application does, so the creator module cycle resolves in the same order
+import '../../../../../node/src/core/transaction/Transaction';
 import * as Store from '../../../../../node/src/storage/index';
 import { ContractCallTxCreator } from '../../../../../node/src/core/transaction/txcreators/ContractCallTxCreator';
 import { ContractCallTxValidator } from '../../../../../node/src/core/transaction/validators/ContractCallTxValidator';
@@ -46,6 +47,9 @@ describe('Multisig submission path', () => {
     const creator = new ContractCallTxCreator();
     const validator = new ContractCallTxValidator();
 
+    // The unsigned multisig call of signer 1 to the contract's publishRules, built from state
+    const unsignedCall = (data: unknown) => creator.createTx({ type: TxType.CONTRACT_CALL, from: signer1.address, to: CONTRACT, amount: '0', asset: 'SBRIT', method: 'publishRules', data, isMultisig: true });
+
     beforeAll(async () => {
         setupTests('multisig-submission');
         const db = await Store.makeStorage('memory', { type: 'memory' });
@@ -75,7 +79,7 @@ describe('Multisig submission path', () => {
     });
 
     it('builds the unsigned transaction from state with the protocol fee and no signatures', async () => {
-        const unsignedTx = await CreateUnsignedMultisigTx(signer1.address, CONTRACT, 'SBRIT', 'publishRules', RULES);
+        const unsignedTx = await unsignedCall(RULES);
 
         expect(unsignedTx.type).toBe(TxType.CONTRACT_CALL);
         expect(unsignedTx.from).toBe(signer1.address);
@@ -98,13 +102,8 @@ describe('Multisig submission path', () => {
         expect(decoded).toEqual(RULES);
     });
 
-    it('rejects missing parameters before touching state', async () => {
-        await expect(CreateUnsignedMultisigTx('', CONTRACT, 'SBRIT', 'publishRules', RULES)).rejects.toThrow('Missing required parameters');
-        await expect(CreateUnsignedMultisigTx(signer1.address, CONTRACT, 'SBRIT', '', RULES)).rejects.toThrow('Missing required parameters');
-    });
-
     it('assembles signer signatures collected through the pending store into a transaction the validator accepts', async () => {
-        const unsignedTx = await CreateUnsignedMultisigTx(signer1.address, CONTRACT, 'SBRIT', 'publishRules', RULES);
+        const unsignedTx = await unsignedCall(RULES);
         const signedBytes = serializeForSigning(unsignedTx);
 
         // Park, then two signers sign on their own and upload
@@ -125,15 +124,15 @@ describe('Multisig submission path', () => {
         // The transaction carries the fixed protocol fee; the recipient is the attester named in the block header
         signedTx.fee = { amount: SBRIT_FEE_AMOUNT, asset: AssetId.SBRIT };
 
-        expect(await validator.ValidateTx(signedTx)).toBe(true);
+        expect(await validator.validateTx(signedTx)).toBe(true);
     });
 
     it('rejects a transaction signed by signers who do not own the sender address', async () => {
-        const unsignedTx = await CreateUnsignedMultisigTx(signer1.address, CONTRACT, 'SBRIT', 'publishRules', { rules: { notes: 'other' } });
+        const unsignedTx = await unsignedCall({ rules: { notes: 'other' } });
         const signatures = await creator.getRawTxSignatures(unsignedTx, [signParam(signer2), signParam(signer3)]);
         const signedTx = await creator.combineTxWithSigs(unsignedTx, signatures);
         signedTx.fee = { amount: SBRIT_FEE_AMOUNT, asset: AssetId.SBRIT };
 
-        await expect(validator.ValidateTx(signedTx)).rejects.toThrow();
+        await expect(validator.validateTx(signedTx)).rejects.toThrow();
     });
 });

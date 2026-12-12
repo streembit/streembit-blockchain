@@ -117,7 +117,7 @@ The node reads one JSON file. Command line flags: `--config <file>`, `--data-dir
 | `dataDir` | LevelDB directory. Precedence: `--data-dir`, `STREEMBIT_DATA_DIR`, `dataDir`, `./data/<network>/blockchain`. |
 | `identity` | This node: `nodeId`, `role` (`creator` or `validator`), `publicKey` (33-byte compressed, hex) and `privkeyEnv`, the environment variable that holds the private key. For a creator or validator, the node checks at start that the key pair matches. |
 | `rest.host`, `rest.publicPort` | Bind address (default `0.0.0.0`; `--rest-host` and `STREEMBIT_REST_HOST` override it) and port of the public and peer API. |
-| `rest.corsOrigins` | Browser origins allowed on the public API, such as `https://wallet.sbrit.org`. Default none. |
+| `rest.corsOrigins` | Browser origins allowed on the public API, such as `https://app.example.org`. Default none. |
 | `peers` | Nodes this node exchanges requests with: `nodeId`, `name`, `roles`, `baseUrl`, `publicKey`. |
 | `policyMode` | Where the node takes its policy file from: `registry`, the installed `streembit-blockchain-registry` package, or `local`, a file on disk. `local` is allowed on `devnet` only. |
 | `policyFile` | The policy file of the network, identical on every node: the bootstrap policy (the Accountable Node, the genesis validators, the approval threshold and the approval sender) and the genesis timestamp. In `registry` mode the name of a published policy, for example `devnet-1`; in `local` mode the path of the file, for example `node/config/devnet-policy.json`. A node writes its content into a store that has no policy yet. |
@@ -134,10 +134,20 @@ The node reads one JSON file. Command line flags: `--config <file>`, `--data-dir
 
 ## Operator commands
 
-A running node takes commands from its operator on a local socket, named by `commandSocket` in the config. No port is opened: the socket is a file on the node's machine (a Unix domain socket), its mode is set to the node's user only, and a command needs no signature. The operator runs the node's own script on that machine, as the node's user, with the node's config; the script sends the command, prints the node's answer as JSON and ends with exit code 0 when the node carried it out.
+A running node takes commands from its operator on a local socket: a socket file on Linux, a named pipe on Windows. `commandSocket` in the node's config sets the path; without it the node takes no commands. No port is opened and no signature is needed: only the node's own user can connect to the socket.
+
+The operator sends one command per call, on the node's machine, as the node's user, from the node's folder. `CONFIG_PATH` names the node's config. The script reads only `commandSocket` from it, with no key and no database, sends the command, prints the node's answer as JSON and exits with 0 when the node carried out the command, 1 otherwise.
+
+On a server (Debian 13), where the node runs as the user `streembit` with the config `/etc/streembit/node.json`:
 
 ```
-CONFIG_PATH=/etc/streembit/node.json npm run node:cmd -- status
+sudo -u streembit CONFIG_PATH=/etc/streembit/node.json npm run -s node:cmd -- status
+```
+
+On the development PC, each devnet config has its own socket:
+
+```
+CONFIG_PATH=node/config/devnet-node1.json npm run -s node:cmd -- status
 ```
 
 | Command | Node | What it does |
@@ -201,7 +211,7 @@ All on `rest.publicPort`. A node serves the routes of its role only; a route of 
 |---|---|---|
 | `GET /api/v1/status` | Every node | Public. Chain id, version, network, height and tip; on the Accountable Node also the validators' availability, on a validator its contact with the Accountable Node and, while it cannot apply the Accountable Node's next block, that block's height, hash and the reason (`notApplied`); the validator attests no set until the block is applied. |
 | `GET /api/v1/active` | Accountable Node | Public. 200 with `{ "active": true }` on the active machine of the Accountable Node, 503 with `{ "active": false }` on a machine that is not active. For the proxy in front of the machines, which sends client requests to the machine that answers 200. |
-| `GET /api/v1/accounts/:address`, `/api/v1/transactions/:txid`, `/api/v1/contracts/:cid`; `POST /api/v1/transactions` | Accountable Node | Public. The submit route takes a signed TRANSFER, CONTRACT_CALL or BOOTSTRAP_CALL, authorised by its own signature. The status carries the chain id, version, network, height and tip hash. On the active machine of the Accountable Node it also carries `validators`: the number of network validators, the configured minimum, the ids of the unavailable and excluded ones, the validators that report a block they cannot apply (`notApplied`, with the block's height, hash and the reason), and every validator's state (`available`, `unavailable`, `excluded`, `unable-to-apply-block`). A validator that cannot be reached for a set is unavailable at once; an available one is probed on `/p2p/latest` after 5 seconds of silence, one that is out every 2 seconds. An uptime monitor can alert on the keyword `"unavailable":[]` going missing. On a validator the status carries `creator`, the Accountable Node's reachability; a halted node reports `halted`; an Accountable Node with a `lookup` section reports `lookup`. |
+| `POST /api/v1/transactions` | Accountable Node | Public. The submit route takes a signed TRANSFER, CONTRACT_CALL or BOOTSTRAP_CALL, authorised by its own signature. The node serves no chain reads: accounts, transactions and contracts are read from the read mirror (`streembit-bc-mirror`). The status carries the chain id, version, network, height and tip hash. On the active machine of the Accountable Node it also carries `validators`: the number of network validators, the configured minimum, the ids of the unavailable and excluded ones, the validators that report a block they cannot apply (`notApplied`, with the block's height, hash and the reason), and every validator's state (`available`, `unavailable`, `excluded`, `unable-to-apply-block`). A validator that cannot be reached for a set is unavailable at once; an available one is probed on `/p2p/latest` after 5 seconds of silence, one that is out every 2 seconds. An uptime monitor can alert on the keyword `"unavailable":[]` going missing. On a validator the status carries `creator`, the Accountable Node's reachability; a halted node reports `halted`; an Accountable Node with a `lookup` section reports `lookup`. |
 | `POST /api/v1/faucet` | Accountable Node | Public, test networks only. Body `{ "address": "<user address>" }`. The Accountable Node of `devnet` or `testnet` sends 0.5 test SBRIT from its own address to an address that holds less than 0.5, so that a new participant can pay the fee of its first transactions; the answer carries `txid`, `status` and `amount`. On `mainnet` every call is rejected with 403, and a validator rejects it with 403 as well. The request is not signed. It is refused with 400 when the address already holds 0.5 SBRIT or more, or when the node's address holds less than 0.5 SBRIT plus the fee. |
 | `POST /p2p/latest` | Every node | Signed; peers with role `creator`, `validator` or `mirror`. |
 | `POST /p2p/blocks`, `/p2p/statediffs` | Accountable Node | Signed; peers with role `creator`, `validator` or `mirror`. |
@@ -210,9 +220,9 @@ All on `rest.publicPort`. A node serves the routes of its role only; a route of 
 | `POST /api/v1/multisig`; `GET /api/v1/multisig?signer=<publicKey>`, `/api/v1/multisig/:id`; `POST /api/v1/multisig/:id/signatures`, `/api/v1/multisig/:id/submit` | Accountable Node | Public. Collects the signatures of a multisig contract call, such as a key change of the Accountable Node, for `streembit-cli` and the wallets. A request is parked only with its sender's own signature; every uploaded signature is checked against the record's signers; the last one submits the transaction. A transaction carries at most 3 signatures in Phase 1. |
 | `POST /multisig/list`, `/multisig/signature` | Accountable Node | Signed; peers with role `creator` or `validator`. Collects the validators' signatures for the Accountable Node's approval during the bootstrap; refused once the bootstrap is complete. |
 
-**Key change of the Accountable Node.** Send a key change (`addKey`, `removeKey`) from a registered key that the node does not use, not from the node's identity key. The node sends transactions from the identity key's address on its own, and each one moves the sequence, which makes an open request stale. The first `addKey`, when the identity key is the only registered key, is the one exception.
+**Key change of the Accountable Node.** The parameters are `{ "nodeId": ..., "publicKey": ... }`, where `publicKey` is the public key string of the key to add or remove (it begins with `P`). Send a key change (`addKey`, `removeKey`) from a registered key that the node does not use, not from the node's identity key. The node sends transactions from the identity key's address on its own, and each one moves the sequence, which makes an open request stale. The first `addKey`, when the identity key is the only registered key, is the one exception.
 
-**Key change of a validator.** A validator adds or removes a registered key with `addKey` or `removeKey` on the validator contract, with the parameters `{ "validatorId": ..., "publicKey": ... }`. The request is sent from the address of a registered key of the validator and signed by that key, and an ACTIVE Accountable Node co-signs it: two signatures in all. The last registered key cannot be removed. When the removed key's address is the validator's reward address and deposit owner, both move to the address of the first remaining key.
+**Key change of a validator.** A validator adds or removes a registered key with `addKey` or `removeKey` on the validator contract, with the parameters `{ "validatorId": ..., "publicKey": ... }`, where `publicKey` is the public key string of the key (it begins with `P`). The request is sent from the address of a registered key of the validator and signed by that key, and an ACTIVE Accountable Node co-signs it: two signatures in all. The last registered key cannot be removed. When the removed key's address is the validator's reward address and deposit owner, both move to the address of the first remaining key.
 
 ## Development
 
@@ -223,11 +233,10 @@ npm run type-check    # tsc --noEmit
 
 | Path | Content |
 |---|---|
-| `index.ts` | Entry point: starts the node, optionally the console |
+| `index.ts` | Entry point: starts the node |
 | `node/src/` | Node: consensus, core types, storage, REST API, services |
 | `node/smart-contracts/` | Governance, Accountable Node, validator and external payment contracts |
 | `node/config/` | Devnet configs |
-| `cli/src/` | Node console commands |
 | `scripts/bootstrap/` | Chain bootstrap (contract deployments and registrations) |
 | `contract_inputs/` | Governance rules, mint rules and the Accountable Node application template used by the bootstrap |
 | `tests/unit/` | Unit tests |

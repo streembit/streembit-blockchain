@@ -1,11 +1,11 @@
 // tests/unit/node/api/rest/public.test.ts
-// Verifies the public API routes of the external server: status, account, lookup through the transaction
-// index (no address history: the read mirror serves it), contract metadata, the CORS preflight for the configured wallet origin, and the
+// Verifies the public API routes of the external server: status, no chain reads (the read mirror serves
+// accounts, transactions, contracts and the address history), the CORS preflight for the configured origin, and the
 // submission route's rejections before the mempool (bad signature, wrong signer, wrong sequence,
 // insufficient balance, wrong chain, wrong type, non-canonical body). No mempool or engine runs, so a
 // transaction that passes every check waits for its response until the timeout and is answered 202 pending.
 // The active route answers 200 on the active machine; on a machine of a cluster that is not active it answers 503,
-// the write routes refuse with 503 before any work, and the reads still answer.
+// the write routes refuse with 503 before any work, and the status route still answers.
 
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, initTestConfig, cleanupTestEnvironment } from '../../../../setup/testEnv';
@@ -20,21 +20,18 @@ import { computeBlockHash, createBlockIndex } from '../../../../../node/src/core
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
 import { initRegistry, getCurrentNodeIdentity } from '../../../../../node/src/common/services/registry';
 import { createKeyPair, encodePublicKey, createUserAddress, createContractAddress, buildTransferTx, signTransaction, getTxSignatures, computeTxId, txToString, encodeDeterministic } from 'streembit-bc-sdk';
-import { NSkey, AssetId, ContractLocation, SBRIT_FEE_AMOUNT, GENESIS_PARENT_HASH, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { NSkey, AssetId, SBRIT_FEE_AMOUNT, GENESIS_PARENT_HASH, SCHEME_SECP256K1 } from 'streembit-bc-types';
 import type { Block, TransferTransaction, TransactionSignature } from 'streembit-bc-types';
 import type { FastifyInstance } from 'fastify';
 
 const PORT = 19979;
-const WALLET_ORIGIN = 'http://localhost:3000';
+const ALLOWED_ORIGIN = 'http://localhost:3000';
 const baseUrl = `http://127.0.0.1:${PORT}`;
-const CODE_HASH = 'ab'.repeat(32);
-const SANDBOX_HASH = 'cd'.repeat(32);
 
 const alice = createKeyPair(SCHEME_SECP256K1);
 const bob = createKeyPair(SCHEME_SECP256K1);
 const ALICE = createUserAddress(alice);
 const BOB = createUserAddress(bob);
-const NOBODY = createUserAddress(createKeyPair(SCHEME_SECP256K1));
 /** A signature envelope without a key and without a signature, for a stored block that is only looked up */
 const NO_SIGNATURE: TransactionSignature = { keysource: 'key', publickey: [], scheme: SCHEME_SECP256K1, signature: [], signaturesource: 'signature' };
 
@@ -74,12 +71,11 @@ async function persistBlock(tx: TransferTransaction, blockCount: number): Promis
 
 describe('Public API routes', () => {
     let server: FastifyInstance | null = null;
-    let contract = '';
     let tipHash = '';
     const txids: string[] = [];
 
     beforeAll(async () => {
-        setupTests('public-routes', { corsOrigins: [WALLET_ORIGIN] });
+        setupTests('public-routes', { corsOrigins: [ALLOWED_ORIGIN] });
         // One machine, no cluster section: it starts standby and becomes the active machine when it joins
         await initCluster();
         await joinCluster();
@@ -96,16 +92,6 @@ describe('Public API routes', () => {
             tipHash = await persistBlock(tx, blockCount);
             txids.push(computeTxId(tx));
         }
-
-        contract = createContractAddress('dist/node/smart-contracts/test.js', alice, ChainId());
-        await Store.put(NSkey.accountMeta(contract), encodeDeterministic(JSON.stringify({
-            type: 'contract', cid: contract, filePath: 'dist/node/smart-contracts/test.js', deployer: ALICE, location: ContractLocation.FS,
-            codeHash: 'old', sandboxHash: 'old',
-            versions: [
-                { version: 1, codeHash: 'old', sandboxHash: 'old', deployedAt: 1, deployer: ALICE, active: false },
-                { version: 2, codeHash: CODE_HASH, sandboxHash: SANDBOX_HASH, deployedAt: 2, deployer: ALICE, active: true }
-            ]
-        })));
 
         server = buildExternalServer();
         await server.listen({ port: PORT, host: '127.0.0.1' });
@@ -135,64 +121,24 @@ describe('Public API routes', () => {
         expect(headers.get('x-sb-signature')).toBe(null);
     });
 
-    it('answers balance and sequence for any valid address, 0 and 0 for one the chain has not seen', async () => {
-        const known = await getJson(`/api/v1/accounts/${ALICE}`);
-        expect(known.status).toBe(200);
-        expect(known.body).toEqual({ address: ALICE, balance: '5', sequence: 2 });
-
-        const unseen = await getJson(`/api/v1/accounts/${NOBODY}`);
-        expect(unseen.status).toBe(200);
-        expect(unseen.body).toEqual({ address: NOBODY, balance: '0', sequence: 0 });
-
-        const invalid = await getJson('/api/v1/accounts/notanaddress');
-        expect(invalid.status).toBe(400);
-        expect(invalid.body.error).toBe('ERR_INVALID_ADDRESS');
+    it('serves no chain reads: the read mirror serves accounts, transactions, contracts and the address history', async () => {
+        for (const path of [`/api/v1/accounts/${ALICE}`, `/api/v1/accounts/${BOB}/transactions`, `/api/v1/transactions/${txids[0]}`, `/api/v1/contracts/${createContractAddress('dist/node/smart-contracts/test.js', alice, ChainId())}`]) {
+            const read = await getJson(path);
+            expect(read.status).toBe(404);
+        }
     });
 
-    it('has no address history route: the read mirror serves it', async () => {
-        const history = await getJson(`/api/v1/accounts/${BOB}/transactions`);
-        expect(history.status).toBe(404);
-    });
-
-    it('finds a transaction by its id and reports unknown and malformed ids', async () => {
-        const found = await getJson(`/api/v1/transactions/${txids[0]}`);
-        expect(found.status).toBe(200);
-        expect(found.body).toMatchObject({ txid: txids[0], from: ALICE, to: BOB, blockCount: 2 });
-
-        const unknown = await getJson(`/api/v1/transactions/${'0'.repeat(64)}`);
-        expect(unknown.status).toBe(404);
-        expect(unknown.body.error).toBe('ERR_KEY_NOT_FOUND');
-
-        const malformed = await getJson('/api/v1/transactions/xyz');
-        expect(malformed.status).toBe(400);
-        expect(malformed.body.error).toBe('ERR_INVALID_TRANSACTION');
-    });
-
-    it('answers the active version of a contract and rejects unknown and user addresses', async () => {
-        const found = await getJson(`/api/v1/contracts/${contract}`);
-        expect(found.status).toBe(200);
-        expect(found.body).toEqual({ cid: contract, codeHash: CODE_HASH, sandboxHash: SANDBOX_HASH, location: ContractLocation.FS });
-
-        const unknown = await getJson(`/api/v1/contracts/${createContractAddress('dist/node/smart-contracts/other.js', bob, ChainId())}`);
-        expect(unknown.status).toBe(404);
-        expect(unknown.body.error).toBe('ERR_CONTRACT_NOT_FOUND');
-
-        const user = await getJson(`/api/v1/contracts/${ALICE}`);
-        expect(user.status).toBe(400);
-        expect(user.body.error).toBe('ERR_INVALID_ADDRESS');
-    });
-
-    it('answers the CORS preflight for the configured wallet origin only', async () => {
-        const allowed = await fetch(`${baseUrl}${PUBLIC_ROUTES.submit}`, { method: 'OPTIONS', headers: { Origin: WALLET_ORIGIN, 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type' } });
+    it('answers the CORS preflight for the configured origin only', async () => {
+        const allowed = await fetch(`${baseUrl}${PUBLIC_ROUTES.submit}`, { method: 'OPTIONS', headers: { Origin: ALLOWED_ORIGIN, 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type' } });
         expect(allowed.status).toBe(204);
-        expect(allowed.headers.get('access-control-allow-origin')).toBe(WALLET_ORIGIN);
+        expect(allowed.headers.get('access-control-allow-origin')).toBe(ALLOWED_ORIGIN);
         expect(allowed.headers.get('access-control-allow-methods')).toBe('GET, POST');
 
         const other = await fetch(`${baseUrl}${PUBLIC_ROUTES.submit}`, { method: 'OPTIONS', headers: { Origin: 'https://evil.example', 'Access-Control-Request-Method': 'POST' } });
         expect(other.headers.get('access-control-allow-origin')).toBeNull();
 
-        const read = await getJson(PUBLIC_ROUTES.status, { Origin: WALLET_ORIGIN });
-        expect(read.headers.get('access-control-allow-origin')).toBe(WALLET_ORIGIN);
+        const read = await getJson(PUBLIC_ROUTES.status, { Origin: ALLOWED_ORIGIN });
+        expect(read.headers.get('access-control-allow-origin')).toBe(ALLOWED_ORIGIN);
     });
 
     it('rejects a tampered transaction, a wrong signer and a wrong chain before attestation', async () => {
@@ -300,10 +246,8 @@ describe('Public API routes on a machine of the Accountable Node that is not act
         }
     });
 
-    it('the reads still answer', async () => {
+    it('the status route still answers', async () => {
         const status = await fetch(`${standbyUrl}${PUBLIC_ROUTES.status}`, { signal: AbortSignal.timeout(5000) });
         expect(status.status).toBe(200);
-        const account = await fetch(`${standbyUrl}/api/v1/accounts/${NOBODY}`, { signal: AbortSignal.timeout(5000) });
-        expect(account.status).toBe(200);
     });
 });

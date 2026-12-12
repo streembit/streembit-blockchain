@@ -3,7 +3,7 @@
  *
  * Centralized service for account operations, balance queries, and metadata.
  * This provides a high-level API that abstracts storage details for use by
- * CLI, REST API, consensus, and other components.
+ * the REST API, consensus, and other components.
  *
  * CRITICAL: All monetary values use decimal strings, NOT BigInt
  * Service Pattern: Direct imports, no dependency injection
@@ -362,7 +362,7 @@ export async function isContract(address: string): Promise<boolean> {
 
 /**
  * Get all balances for an account
- * Note: This is inefficient without an index, suitable for CLI/debugging
+ * Note: This is inefficient without an index, suitable for debugging
  */
 export async function getAllBalances(address: string): Promise<Map<string, string>> {
     if (!validateAddress(address)) {

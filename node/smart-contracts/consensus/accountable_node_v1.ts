@@ -93,20 +93,21 @@ async function enforceGovernanceRules(
 }
 
 /**
- * The public keys of an application: a non-empty array of public keys, each well formed for its scheme, one of
- * which owns the sender address. Returned as they are stored: the key object alone. Throws on failure.
+ * The public keys of an application: a non-empty array of public key strings, one of which owns the sender
+ * address. Returned as they are stored: the key object of each string. Throws on failure, also for a string that
+ * is cut off or changed.
  */
-async function applicationPublicKeys(tx: Transaction, publicKeys: SignerPublicKey[]): Promise<SignerPublicKey[]> {
+async function applicationPublicKeys(tx: Transaction, publicKeys: string[]): Promise<SignerPublicKey[]> {
     if (!Array.isArray(publicKeys) || publicKeys.length === 0) {
         throw new Error('publicKeys must be a non-empty array');
     }
 
     const keys: SignerPublicKey[] = [];
     for (const key of publicKeys) {
-        if (!key || typeof key !== 'object' || !(await crypto.isPublicKey(key))) {
-            throw new Error('Every publicKeys entry must be a well-formed public key of its scheme');
+        if (!key || typeof key !== 'string') {
+            throw new Error('Every publicKeys entry must be a public key string');
         }
-        keys.push({ keysource: key.keysource, publickey: key.publickey, scheme: key.scheme });
+        keys.push(await crypto.publicKeyOfString(key));
     }
 
     let ownsSender = false;
@@ -999,11 +1000,12 @@ async function changeKey(tx: Transaction, params: AccountableNodeKeyChangeParams
         if (!nodeId || typeof nodeId !== 'string') {
             throw new Error('nodeId required');
         }
-        if (!publicKey || typeof publicKey !== 'object' || !(await crypto.isPublicKey(publicKey))) {
-            throw new Error('publicKey must be a well-formed public key of its scheme');
+        if (!publicKey || typeof publicKey !== 'string') {
+            throw new Error('publicKey must be a public key string');
         }
-        // The key as it is stored, and its key string for the comparisons and the messages
-        const newKey: SignerPublicKey = { keysource: publicKey.keysource, publickey: publicKey.publickey, scheme: publicKey.scheme };
+        // The key as it is stored: the key object of the string; a string that is cut off or changed is refused.
+        // Its key string, written anew from the key, serves the comparisons and the messages.
+        const newKey: SignerPublicKey = await crypto.publicKeyOfString(publicKey);
         const key = await crypto.publicKeyString(newKey);
 
         const nodeDataRaw = await storage.get(NSkey.accountableNodeData(nodeId));
@@ -1071,7 +1073,7 @@ async function changeKey(tx: Transaction, params: AccountableNodeKeyChangeParams
  * Register one more public key of an Accountable Node. Sent from the address of a registered key of the node,
  * signed by that key and co-signed by at least approvalThreshold ACTIVE validators.
  *
- * params: { nodeId: string, publicKey: string }
+ * params: { nodeId: string, publicKey: the public key string }
  */
 export async function addKey(tx: Transaction, params: AccountableNodeKeyChangeParams, cid: string): Promise<ContractMethodResult> {
     void cid;
@@ -1082,7 +1084,7 @@ export async function addKey(tx: Transaction, params: AccountableNodeKeyChangePa
  * Remove a registered public key of an Accountable Node, under the same authorisation as addKey. The last
  * registered key cannot be removed.
  *
- * params: { nodeId: string, publicKey: string }
+ * params: { nodeId: string, publicKey: the public key string }
  */
 export async function removeKey(tx: Transaction, params: AccountableNodeKeyChangeParams, cid: string): Promise<ContractMethodResult> {
     void cid;
