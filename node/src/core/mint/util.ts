@@ -16,10 +16,11 @@
  * An Accountable Node names its reward address in the mint: any address of one of its registered keys
  * (publicKeys). A validator is paid at its deposit_from address.
  *
- * Issuance ends MINT_ISSUANCE_END_MILLISECONDS after genesis: a slot ending later is not minted.
+ * Issuance ends at MINT_MAX_SUPPLY: the SBRIT minted is counted in chain state (NSkey.mintTotalMinted) and a mint
+ * that would take the total above the maximum is not issued. There is no end date.
  */
 
-import { MintRuleset, MintTx, MintReward, NSkey, MINT_ISSUANCE_END_MILLISECONDS } from 'streembit-bc-types';
+import { MintRuleset, MintTx, MintReward, NSkey, MINT_MAX_SUPPLY } from 'streembit-bc-types';
 import { get } from '../../storage';
 import { decodeDeterministic, createUserAddress } from 'streembit-bc-sdk';
 import { readActiveAccountableNodes, readActiveValidators } from '../../common/services/registry';
@@ -101,10 +102,18 @@ export function getMintSlot(rules: MintRuleset, slot: number): MintSlot {
 }
 
 /**
- * Issuance has ended for a slot that ends after the issuance limit counted from genesis
+ * Total SBRIT minted on the chain, from chain state. '0' before the first mint.
  */
-export function isIssuanceEnded(slot: MintSlot): boolean {
-    return slot.endOffset > MINT_ISSUANCE_END_MILLISECONDS;
+export async function getMintedTotal(): Promise<string> {
+    const raw = await get(NSkey.mintTotalMinted());
+    return raw ? decodeDeterministic(raw) : '0';
+}
+
+/**
+ * A mint of issuedTotal on top of mintedTotal would take the total above the maximum supply
+ */
+export function exceedsMaxSupply(mintedTotal: string, issuedTotal: string): boolean {
+    return dec(mintedTotal).plus(issuedTotal).gt(MINT_MAX_SUPPLY);
 }
 
 /**
@@ -184,12 +193,12 @@ export async function loadMintRecipients(): Promise<MintRecipients> {
  * Consensus check of a mint transaction against the published schedule and the recipients in chain state.
  * Used by the mint transaction validator and the mint state builder. Throws AppError on violation.
  *
- * Checks: the slot (epochId) has ended at the transaction timestamp, the slot ends within the issuance limit,
- * the allocations are exactly one per ACTIVE participant with the exact piece of its role, and issuedTotal
- * equals the distribution total. An Accountable Node's allocation goes to an address of one of its registered
+ * Checks: the slot (epochId) has ended at the transaction timestamp, the allocations are exactly one per ACTIVE
+ * participant with the exact piece of its role, issuedTotal equals the distribution total, and the mint does not
+ * take the minted total (mintedTotal, from chain state) above the maximum supply. An Accountable Node's allocation goes to an address of one of its registered
  * keys; a validator's to its reward address.
  */
-export function verifyMintSchedule(tx: MintTx, rules: MintRuleset, genesisTimestamp: number, recipients: MintRecipients): MintSlot {
+export function verifyMintSchedule(tx: MintTx, rules: MintRuleset, genesisTimestamp: number, recipients: MintRecipients, mintedTotal: string): MintSlot {
     const offset = tx.timestamp - genesisTimestamp;
     if (offset < 0) {
         throw new AppError(ErrorCode.ERR_INVALID_MINT, `Mint timestamp ${tx.timestamp} precedes the genesis timestamp ${genesisTimestamp}`, { timestamp: tx.timestamp, genesisTimestamp });
@@ -201,9 +210,6 @@ export function verifyMintSchedule(tx: MintTx, rules: MintRuleset, genesisTimest
     }
 
     const slot = getMintSlot(rules, tx.epochId);
-    if (isIssuanceEnded(slot)) {
-        throw new AppError(ErrorCode.ERR_INVALID_MINT, `SBRIT issuance has ended: slot ${tx.epochId} ends ${slot.endOffset} ms after genesis, past the limit of ${MINT_ISSUANCE_END_MILLISECONDS} ms`, { epochId: tx.epochId, endOffset: slot.endOffset });
-    }
 
     const expected = computeMintDistribution(rules, recipients.accountableNodes.length, recipients.validators.length);
 
@@ -252,6 +258,10 @@ export function verifyMintSchedule(tx: MintTx, rules: MintRuleset, genesisTimest
 
     if (!dec(tx.issuedTotal).eq(expected.issuedTotal)) {
         throw new AppError(ErrorCode.ERR_INVALID_MINT, `Issued total ${tx.issuedTotal} does not match the distribution total ${expected.issuedTotal}`, { actual: tx.issuedTotal, expected: expected.issuedTotal });
+    }
+
+    if (exceedsMaxSupply(mintedTotal, tx.issuedTotal)) {
+        throw new AppError(ErrorCode.ERR_INVALID_MINT, `SBRIT issuance has ended: the mint of ${tx.issuedTotal} would take the minted total ${mintedTotal} above the maximum supply ${MINT_MAX_SUPPLY}`, { epochId: tx.epochId, issuedTotal: tx.issuedTotal, mintedTotal });
     }
 
     return slot;

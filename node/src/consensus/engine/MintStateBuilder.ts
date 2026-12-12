@@ -13,7 +13,7 @@ import { AppError, ErrorCode } from '../../common/errors';
 import { logger } from '../../common/util/logger';
 import { get, requireView } from '../../storage';
 import { encodeDeterministic, decodeDeterministic, decodeDeterministicJSON, encodeDeterministicJSON } from 'streembit-bc-sdk';
-import { getGenesisTimestamp, loadMintRecipients, verifyMintSchedule } from '../../core/mint/util';
+import { getGenesisTimestamp, getMintedTotal, loadMintRecipients, verifyMintSchedule } from '../../core/mint/util';
 import { Execute } from '../../core/contract/ContractEngine';
 import { handleBalanceChanges } from './BatchOpHelper';
 
@@ -129,10 +129,11 @@ export async function processMint(tx: Transaction): Promise<void> {
     const rules = decodeDeterministicJSON<MintRuleset>(rulesData);
 
     // 3a. CRITICAL: Verify the mint against the published schedule and the ACTIVE participants (defense in depth, deterministic)
-    // The slot (epochId) must have ended at the tx timestamp and end within the issuance limit,
-    // the allocations must be exactly one per ACTIVE participant with the exact piece of its role and issuedTotal must match
+    // The slot (epochId) must have ended at the tx timestamp, the allocations must be exactly one per ACTIVE participant
+    // with the exact piece of its role, issuedTotal must match and the mint must not take the minted total above the maximum supply
     const genesisTimestamp = await getGenesisTimestamp();
-    verifyMintSchedule(mintTx, rules, genesisTimestamp, await loadMintRecipients());
+    const mintedTotal = await getMintedTotal();
+    verifyMintSchedule(mintTx, rules, genesisTimestamp, await loadMintRecipients(), mintedTotal);
 
     // 4. Route creator and validator rewards through their deposit-holding contracts.
     //    While a deposit is below the governance target the contract locks most of the reward and pays out a small part; after that the reward is paid out in full.
@@ -159,6 +160,9 @@ export async function processMint(tx: Transaction): Promise<void> {
 
     // 5. Mark epoch as processed
     await view.put(NSkey.mintLastProcessedEpoch(), encodeDeterministic(mintTx.epochId.toString()));
+
+    // 5a. Count the SBRIT minted: issuance ends at the maximum supply
+    await view.put(NSkey.mintTotalMinted(), encodeDeterministic(dec(mintedTotal).plus(mintTx.issuedTotal).toString()));
 
     // 6. DETERMINISTIC: Use transaction timestamp, NOT Date.now()
     await view.put(NSkey.mintLastProcessingTime(), encodeDeterministic(mintTx.timestamp.toString()));

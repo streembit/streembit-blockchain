@@ -14,7 +14,7 @@ import { get } from '../../storage';
 import { createTransaction, submitToPool } from '../../core/transaction/Transaction';
 import { getCurrentNodeKey } from "../../common/services/registry"
 import { decodeDeterministic, decodeDeterministicJSON } from 'streembit-bc-sdk';
-import { getGenesisTimestamp, getLatestEndedSlot, getMintSlot, isIssuanceEnded } from '../../core/mint/util';
+import { getGenesisTimestamp, getLatestEndedSlot, getMintSlot, getMintedTotal, exceedsMaxSupply, computeMintDistribution, loadMintRecipients } from '../../core/mint/util';
 
 // Module state
 let timer: NodeJS.Timeout | null = null;
@@ -123,9 +123,12 @@ async function tick(): Promise<void> {
         const lastEpoch = lastEpochData ? parseInt(decodeDeterministic(lastEpochData), 10) : 0;
 
         if (latestEnded >= 1 && latestEnded > lastEpoch) {
-            const slot = getMintSlot(rules, latestEnded);
-            if (isIssuanceEnded(slot)) {
-                logger.info(`[MintScheduler] SBRIT issuance has ended: slot ${latestEnded} ends after the issuance limit, stopping scheduler`);
+            // Issuance ends at the maximum supply: a mint that would take the minted total above it is not issued
+            const recipients = await loadMintRecipients();
+            const distribution = computeMintDistribution(rules, recipients.accountableNodes.length, recipients.validators.length);
+            const mintedTotal = await getMintedTotal();
+            if (exceedsMaxSupply(mintedTotal, distribution.issuedTotal)) {
+                logger.info(`[MintScheduler] SBRIT issuance has ended: the mint of ${distribution.issuedTotal} for slot ${latestEnded} would take the minted total ${mintedTotal} above the maximum supply, stopping scheduler`);
                 stopMintScheduler();
                 return;
             }
@@ -151,11 +154,6 @@ async function tick(): Promise<void> {
         // Schedule the tick for the end of the next slot
         const nextSlotNumber = Math.max(latestEnded, lastEpoch) + 1;
         const nextSlot = getMintSlot(rules, nextSlotNumber);
-        if (isIssuanceEnded(nextSlot)) {
-            logger.info(`[MintScheduler] SBRIT issuance has ended: slot ${nextSlotNumber} ends after the issuance limit, stopping scheduler`);
-            stopMintScheduler();
-            return;
-        }
 
         const delay = Math.max(genesisTimestamp + nextSlot.endOffset - Date.now(), 1000);
         logger.debug('[MintScheduler] Next slot scheduled', { slot: nextSlotNumber, delayMs: delay });

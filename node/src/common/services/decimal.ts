@@ -243,7 +243,6 @@ export function isValidDecimal(x: string): boolean {
  * Economic constants (configurable per network)
  */
 export const DUST_THRESHOLD = "0.000001";   // Minimum transaction amount
-export const TOTAL_SUPPLY = "10000000";   // Maximum SBRIT supply
 
 /**
  * Utility functions for common operations

@@ -9,7 +9,8 @@
  *    are not started
  * 2. Waits until a bootstrap policy validator is available to attest
  * 3. Deploys the governance, Accountable Node and validator contracts (BOOTSTRAP_DEPLOY); the first is block 1
- * 4. Initializes them, publishes the governance and mint rules, registers the Accountable Node (BOOTSTRAP_CALL)
+ * 4. Initializes them, publishes the governance and mint rules, registers the Accountable Node (BOOTSTRAP_CALL);
+ *    on devnet the application is registered with the node ID and public key of the bootstrap policy
  * 5. Waits for the bootstrap policy validators' registrations and approves each of them
  * 6. Parks the unsigned genesis approval (approveApplication) for the validators' signatures
  * 7. Waits for the bootstrap completion record and the Accountable Node ACTIVE
@@ -54,11 +55,11 @@ import { ContractCallTxCreator } from '../../node/src/core/transaction/txcreator
 import { getSequence } from '../../node/src/core/account/Account';
 import { submitRecord } from '../../node/src/api/rest/routes/multisig/handlers';
 import { initValidatorSrvc, getValidatorAvailability } from '../../node/src/consensus/validators/ValidatorService';
-import { ChainId, DataDir, GetNodeIdentity, GetBootstrapPolicy } from '../../node/src/common/services/config';
+import { ChainId, DataDir, Network, GetNodeIdentity, GetBootstrapPolicy } from '../../node/src/common/services/config';
 import * as Store from '../../node/src/storage/index';
 import { NSkey, ContractFiles, TxType, AccountableNodeStatus } from 'streembit-bc-types';
 import type { BootstrapPolicy, BootstrapCompletion, ValidatorData, AccountableNodeData, Transaction, TxSignParam } from 'streembit-bc-types';
-import { createUserAddress, createContractAddress, decodeSecret, samePublicKey } from 'streembit-bc-sdk';
+import { createUserAddress, createContractAddress, decodeSecret, encodePublicKey, samePublicKey } from 'streembit-bc-sdk';
 
 // Contract inputs
 const GOVERNANCE_RULES_PATH = './contract_inputs/governance_rules.json';
@@ -299,6 +300,12 @@ async function PublishMintRules(key: AccountableNodeKey): Promise<void> {
 async function RegisterAccountableNode(key: AccountableNodeKey, policy: BootstrapPolicy): Promise<void> {
     console.log('\nRegistering the Accountable Node application...');
     const applicationData = JSON.parse(readFileSync(ACNODE_APPLICATION_PATH, 'utf-8'));
+    // Devnet only: the application file holds the real applicant, so the node ID and the key come from the devnet policy
+    if (Network() === 'devnet' && applicationData.nodeId !== policy.accountableNode.nodeId) {
+        console.log(`Devnet: registering the application of ${applicationData.nodeId} with the node ID and public key of the bootstrap policy Accountable Node ${policy.accountableNode.nodeId}`);
+        applicationData.nodeId = policy.accountableNode.nodeId;
+        applicationData.publicKeys = [encodePublicKey(policy.accountableNode.publicKey)];
+    }
     if (applicationData.nodeId !== policy.accountableNode.nodeId) {
         throw new Error(`The application nodeId ${applicationData.nodeId} is not the bootstrap policy Accountable Node ${policy.accountableNode.nodeId}`);
     }

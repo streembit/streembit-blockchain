@@ -8,7 +8,7 @@ import { dec } from '../../../common/services/decimal';
 import { get } from '../../../storage';
 import { NSkey } from 'streembit-bc-types';
 import { decodeDeterministic, decodeDeterministicJSON } from 'streembit-bc-sdk';
-import { getGenesisTimestamp, loadMintRecipients, verifyMintSchedule } from '../../mint/util';
+import { getGenesisTimestamp, getMintedTotal, loadMintRecipients, verifyMintSchedule } from '../../mint/util';
 import { isActiveAccountableNodeKey } from '../../../common/services/registry';
 
 export class MintTxValidator extends TxValidator {
@@ -124,15 +124,15 @@ export class MintTxValidator extends TxValidator {
             }
 
             // CRITICAL: Verify the mint against the published schedule and the ACTIVE participants in chain state
-            // Slot (epochId) must have ended at tx.timestamp and end within the issuance limit,
-            // and the allocations must be exactly one per ACTIVE participant with the exact piece of its role
+            // Slot (epochId) must have ended at tx.timestamp, the allocations must be exactly one per ACTIVE participant
+            // with the exact piece of its role, and the mint must not take the minted total above the maximum supply
             const rulesData = await get(NSkey.governanceMintRules(tx.policyVersion));
             if (!rulesData) {
                 throw new AppError(ErrorCode.ERR_MINT_RULES_NOT_FOUND, `Mint rules version ${tx.policyVersion} not found`, { policyVersion: tx.policyVersion });
             }
             const rules = decodeDeterministicJSON<MintRuleset>(rulesData);
             const genesisTimestamp = await getGenesisTimestamp();
-            verifyMintSchedule(tx, rules, genesisTimestamp, await loadMintRecipients());
+            verifyMintSchedule(tx, rules, genesisTimestamp, await loadMintRecipients(), await getMintedTotal());
         }
 
         // Get base validation (includes salt, chainId, version, signatures, timestamp)

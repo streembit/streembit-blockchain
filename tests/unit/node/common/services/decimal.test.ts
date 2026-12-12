@@ -5,7 +5,8 @@
 import { describe, it, expect } from '../../../../helper';
 
 import { validateAmount } from 'streembit-bc-sdk';
-import { dec, sum, normalize, compare, isValidDecimal, percentage, min, max, floorDiv, mod, round, floor, ceil, encodeDecimal, decodeDecimal, decodeToDec, DUST_THRESHOLD, TOTAL_SUPPLY } from '../../../../../node/src/common/services/decimal';
+import { MINT_MAX_SUPPLY } from 'streembit-bc-types';
+import { dec, sum, normalize, compare, isValidDecimal, percentage, min, max, floorDiv, mod, round, floor, ceil, encodeDecimal, decodeDecimal, decodeToDec, DUST_THRESHOLD } from '../../../../../node/src/common/services/decimal';
 
 describe("Decimal Service - Comprehensive Tests", () => {
 
@@ -413,8 +414,8 @@ describe("Decimal Service - Comprehensive Tests", () => {
     });
 
     it("should check maximum amount", () => {
-      expect(validateAmount("10000000", { maxAmount: TOTAL_SUPPLY })).toBe(true);
-      expect(validateAmount("10000001", { maxAmount: TOTAL_SUPPLY })).toBe(false);
+      expect(validateAmount("10000000", { maxAmount: MINT_MAX_SUPPLY })).toBe(true);
+      expect(validateAmount("10000001", { maxAmount: MINT_MAX_SUPPLY })).toBe(false);
     });
 
     it("should check both min and max", () => {
@@ -644,7 +645,7 @@ describe("Decimal Service - Comprehensive Tests", () => {
     });
 
     it("should have correct total supply", () => {
-      expect(TOTAL_SUPPLY).toBe("10000000");
+      expect(MINT_MAX_SUPPLY).toBe("10000000");
     });
   });
 

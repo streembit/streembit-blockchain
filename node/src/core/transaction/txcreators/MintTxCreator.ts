@@ -14,7 +14,7 @@ import { get } from '../../../storage';
 import { dec } from '../../../common/services/decimal';
 import { logger } from '../../../common/util/logger';
 import { decodeDeterministic, decodeDeterministicJSON, createUserAddress } from 'streembit-bc-sdk';
-import { getGenesisTimestamp, getLatestEndedSlot, getMintSlot, isIssuanceEnded, computeMintDistribution, loadMintRecipients } from '../../mint/util';
+import { getGenesisTimestamp, getLatestEndedSlot, getMintedTotal, exceedsMaxSupply, computeMintDistribution, loadMintRecipients } from '../../mint/util';
 
 
 export class MintTxCreator extends TxCreator {
@@ -53,13 +53,14 @@ export class MintTxCreator extends TxCreator {
             throw Error(`Mint slot ${epochId} already processed (last processed: ${lastEpoch})`);
         }
 
-        const slot = getMintSlot(rules, epochId);
-        if (isIssuanceEnded(slot)) {
-            throw Error(`SBRIT issuance has ended: slot ${epochId} ends after the issuance limit counted from genesis`);
-        }
-
         // Compute allocations from chain state
         const { allocations, issuedTotal } = await this.computeAllocations(rules, version);
+
+        // Issuance ends at the maximum supply: a mint that would take the minted total above it is not issued
+        const mintedTotal = await getMintedTotal();
+        if (exceedsMaxSupply(mintedTotal, issuedTotal)) {
+            throw Error(`SBRIT issuance has ended: the mint of ${issuedTotal} for slot ${epochId} would take the minted total ${mintedTotal} above the maximum supply`);
+        }
 
         // Get chainId from config
         const chainId = ChainId();

@@ -1,6 +1,6 @@
 // tests/unit/node/core/mint/util.test.ts
 // Verifies the SBRIT mint schedule utility: slot arithmetic, the allocation rule of the protocol,
-// the issuance limit and the check of a mint against the ACTIVE participants.
+// the maximum supply and the check of a mint against the ACTIVE participants.
 // The rules are defined here with the protocol values, so the tests do not depend on contract_inputs/mint_rules.json.
 
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
@@ -9,7 +9,8 @@ import * as Store from '../../../../../node/src/storage/index';
 import { encodeDeterministic, createKeyPair, createUserAddress } from 'streembit-bc-sdk';
 import {
     getGenesisTimestamp,
-    isIssuanceEnded,
+    getMintedTotal,
+    exceedsMaxSupply,
     getLatestEndedSlot,
     getMintSlot,
     computeMintDistribution,
@@ -17,7 +18,7 @@ import {
     verifyMintSchedule
 } from '../../../../../node/src/core/mint/util';
 import type { MintRecipients } from '../../../../../node/src/core/mint/util';
-import { NSkey, MintReward, TxType, SYSTEM_MINT_ADDRESS, AssetId, AccountableNodeStatus, MINT_ISSUANCE_END_MILLISECONDS, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { NSkey, MintReward, TxType, SYSTEM_MINT_ADDRESS, AssetId, AccountableNodeStatus, MINT_MAX_SUPPLY, SCHEME_SECP256K1 } from 'streembit-bc-types';
 import type { MintRuleset, MintTx, SignerPublicKey } from 'streembit-bc-types';
 
 function newPublicKey(): SignerPublicKey {
@@ -114,7 +115,7 @@ describe('Mint schedule utility', () => {
 
         it('counts slots at the same constant interval for the whole schedule', () => {
             expect(getLatestEndedSlot(rules, 365 * 24 * HOUR_MS)).toBe(8760);
-            expect(getLatestEndedSlot(rules, MINT_ISSUANCE_END_MILLISECONDS)).toBe(LAST_SLOT);
+            expect(getLatestEndedSlot(rules, LAST_SLOT * HOUR_MS)).toBe(LAST_SLOT);
         });
 
         it('rejects a negative offset', () => {
@@ -122,7 +123,7 @@ describe('Mint schedule utility', () => {
         });
     });
 
-    describe('getMintSlot and the issuance limit', () => {
+    describe('getMintSlot', () => {
         it('maps slot numbers to their time window', () => {
             const first = getMintSlot(rules, 1);
             expect(first.startOffset).toBe(0);
@@ -137,11 +138,29 @@ describe('Mint schedule utility', () => {
             expect(() => getMintSlot(rules, 0)).toThrow('positive integer');
         });
 
-        it('ends issuance 100,000 hours after genesis', () => {
-            expect(MINT_ISSUANCE_END_MILLISECONDS).toBe(LAST_SLOT * HOUR_MS);
-            expect(isIssuanceEnded(getMintSlot(rules, 1))).toBe(false);
-            expect(isIssuanceEnded(getMintSlot(rules, LAST_SLOT))).toBe(false);
-            expect(isIssuanceEnded(getMintSlot(rules, LAST_SLOT + 1))).toBe(true);
+        it('has no end date: a slot after 100,000 hours is a slot like any other', () => {
+            expect(getMintSlot(rules, LAST_SLOT + 1).endOffset).toBe((LAST_SLOT + 1) * HOUR_MS);
+        });
+    });
+
+    describe('the maximum supply', () => {
+        it('is 10,000,000 SBRIT', () => {
+            expect(MINT_MAX_SUPPLY).toBe('10000000');
+        });
+
+        it('reads the minted total from chain state, 0 before the first mint', async () => {
+            expect(await getMintedTotal()).toBe('0');
+            await Store.put(NSkey.mintTotalMinted(), encodeDeterministic('1234.5'));
+            expect(await getMintedTotal()).toBe('1234.5');
+            await Store.del(NSkey.mintTotalMinted());
+        });
+
+        it('allows a mint below the maximum and one that reaches it exactly, and refuses one that passes it', () => {
+            expect(exceedsMaxSupply('0', '100')).toBe(false);
+            expect(exceedsMaxSupply('9999980', '20')).toBe(false);
+            expect(exceedsMaxSupply('9999980', '20.000001')).toBe(true);
+            expect(exceedsMaxSupply('9999990', '20')).toBe(true);
+            expect(exceedsMaxSupply('10000000', '0.000001')).toBe(true);
         });
     });
 
@@ -223,61 +242,74 @@ describe('Mint schedule utility', () => {
 
         it('accepts a correct mint one interval after genesis', () => {
             const tx = makeMintTx(1, GENESIS_TIMESTAMP + HOUR_MS, '20', correct());
-            expect(verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients).slot).toBe(1);
+            expect(verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients, '0').slot).toBe(1);
         });
 
         it('accepts the same amounts in a much later slot: the rate is constant', () => {
             const tx = makeMintTx(50000, GENESIS_TIMESTAMP + 50000 * HOUR_MS, '20', correct());
-            expect(verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients).slot).toBe(50000);
+            expect(verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients, '0').slot).toBe(50000);
         });
 
-        it('accepts the last slot and rejects the slot after the issuance limit', () => {
-            const last = makeMintTx(LAST_SLOT, GENESIS_TIMESTAMP + LAST_SLOT * HOUR_MS, '20', correct());
-            expect(verifyMintSchedule(last, rules, GENESIS_TIMESTAMP, recipients).slot).toBe(LAST_SLOT);
-
+        it('accepts a slot after 100,000 hours while the minted total is below the maximum', () => {
             const after = makeMintTx(LAST_SLOT + 1, GENESIS_TIMESTAMP + (LAST_SLOT + 1) * HOUR_MS, '20', correct());
-            expect(() => verifyMintSchedule(after, rules, GENESIS_TIMESTAMP, recipients)).toThrow('issuance has ended');
+            expect(verifyMintSchedule(after, rules, GENESIS_TIMESTAMP, recipients, '3000000').slot).toBe(LAST_SLOT + 1);
+        });
+
+        it('accepts the mint that reaches the maximum supply exactly and rejects the mint that would pass it', () => {
+            const tx = makeMintTx(1, GENESIS_TIMESTAMP + HOUR_MS, '20', correct());
+            expect(verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients, '9999980').slot).toBe(1);
+            expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients, '9999980.000001')).toThrow('issuance has ended');
+            expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients, '10000000')).toThrow('issuance has ended');
+        });
+
+        it('accepts a smaller mint that fits after a larger one was refused', () => {
+            const larger = makeMintTx(1, GENESIS_TIMESTAMP + HOUR_MS, '20', correct());
+            expect(() => verifyMintSchedule(larger, rules, GENESIS_TIMESTAMP, recipients, '9999985')).toThrow('issuance has ended');
+
+            const oneValidator: MintRecipients = { accountableNodes: recipients.accountableNodes, validators: [recipients.validators[0]] };
+            const smaller = makeMintTx(2, GENESIS_TIMESTAMP + 2 * HOUR_MS, '15', correct().slice(0, 2));
+            expect(verifyMintSchedule(smaller, rules, GENESIS_TIMESTAMP, oneValidator, '9999985').slot).toBe(2);
         });
 
         it('rejects a slot that has not ended at the transaction timestamp', () => {
             const tx = makeMintTx(2, GENESIS_TIMESTAMP + HOUR_MS, '20', correct());
-            expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients)).toThrow('has not ended');
+            expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients, '0')).toThrow('has not ended');
         });
 
         it('rejects a mint timestamped before genesis', () => {
             const tx = makeMintTx(1, GENESIS_TIMESTAMP - 1, '20', correct());
-            expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients)).toThrow('precedes the genesis');
+            expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients, '0')).toThrow('precedes the genesis');
         });
 
         it('accepts the Accountable Node allocation at the address of another registered key', () => {
             const tx = makeMintTx(1, GENESIS_TIMESTAMP + HOUR_MS, '20', [{ address: node1Cold, amount: '10', reason: MintReward.CREATOR }, ...correct().slice(1)]);
-            expect(verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients).slot).toBe(1);
+            expect(verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients, '0').slot).toBe(1);
         });
 
         it('rejects an Accountable Node allocation to an address of no registered key', () => {
             const stranger = createUserAddress(newPublicKey());
             const tx = makeMintTx(1, GENESIS_TIMESTAMP + HOUR_MS, '20', [{ address: stranger, amount: '10', reason: MintReward.CREATOR }, ...correct().slice(1)]);
-            expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients)).toThrow('belongs to no registered key of an ACTIVE Accountable Node');
+            expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients, '0')).toThrow('belongs to no registered key of an ACTIVE Accountable Node');
         });
 
         it('rejects an Accountable Node paid twice, at two of its addresses', () => {
             const tx = makeMintTx(1, GENESIS_TIMESTAMP + HOUR_MS, '30', [...correct(), { address: node1Cold, amount: '10', reason: MintReward.CREATOR }]);
-            expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients)).toThrow('is not owed');
+            expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients, '0')).toThrow('is not owed');
         });
 
         it('rejects an Accountable Node allocation repeated for the same address', () => {
             const tx = makeMintTx(1, GENESIS_TIMESTAMP + HOUR_MS, '30', [...correct(), { address: node1, amount: '10', reason: MintReward.CREATOR }]);
-            expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients)).toThrow('is not owed');
+            expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients, '0')).toThrow('is not owed');
         });
 
         it('rejects an allocation to an address that is not an ACTIVE participant', () => {
             const tx = makeMintTx(1, GENESIS_TIMESTAMP + HOUR_MS, '25', [...correct(), { address: 'SUnknownAddress', amount: '5', reason: MintReward.VALIDATOR }]);
-            expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients)).toThrow('is not owed');
+            expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients, '0')).toThrow('is not owed');
         });
 
         it('rejects a mint that leaves an ACTIVE validator unpaid', () => {
             const tx = makeMintTx(1, GENESIS_TIMESTAMP + HOUR_MS, '15', correct().slice(0, 2));
-            expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients)).toThrow('missing 1 allocation');
+            expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients, '0')).toThrow('missing 1 allocation');
         });
 
         it('rejects the unallocated issuance redirected to the Accountable Node', () => {
@@ -286,12 +318,12 @@ describe('Mint schedule utility', () => {
                 { address: validator1, amount: '5', reason: MintReward.VALIDATOR },
                 { address: validator2, amount: '5', reason: MintReward.VALIDATOR }
             ]);
-            expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients)).toThrow('does not match the piece 10');
+            expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients, '0')).toThrow('does not match the piece 10');
         });
 
         it('rejects an issued total that does not match the distribution', () => {
             const tx = makeMintTx(1, GENESIS_TIMESTAMP + HOUR_MS, '100', correct());
-            expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients)).toThrow('Issued total');
+            expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients, '0')).toThrow('Issued total');
         });
     });
 });
