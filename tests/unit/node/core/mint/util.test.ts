@@ -43,7 +43,7 @@ const rules: MintRuleset = {
     excludeUnbonding: false
 };
 
-// The Accountable Node registered two keys: the first is the key it registered from, the second a cold wallet key
+// The Accountable Node's registration address, and another address it may set as its mint reward address
 const node1Key = newPublicKey();
 const node1ColdKey = newPublicKey();
 const node1 = createUserAddress(node1Key);
@@ -53,7 +53,7 @@ const validator2 = 'SValidator2Address';
 
 // One Accountable Node and two validators, the protocol's first example
 const recipients: MintRecipients = {
-    accountableNodes: [{ id: 'node1', address: node1, addresses: [node1, node1Cold] }],
+    accountableNodes: [{ id: 'node1', address: node1 }],
     validators: [{ id: 'validator1', address: validator1 }, { id: 'validator2', address: validator2 }]
 };
 
@@ -215,7 +215,12 @@ describe('Mint schedule utility', () => {
     });
 
     describe('loadMintRecipients', () => {
-        it('returns the ACTIVE Accountable Nodes and the ACTIVE validators with their reward addresses', async () => {
+        it('returns the ACTIVE Accountable Nodes and the ACTIVE validators with their mint reward addresses', async () => {
+            await Store.put(NSkey.mintRewardAddress('node1'), encodeDeterministic(node1));
+            await Store.put(NSkey.mintRewardAddress('node2'), encodeDeterministic('SPendingNodeAddress'));
+            await Store.put(NSkey.mintRewardAddress('validator1'), encodeDeterministic(validator1));
+            await Store.put(NSkey.mintRewardAddress('validator2'), encodeDeterministic(validator2));
+            await Store.put(NSkey.mintRewardAddress('validator3'), encodeDeterministic('SValidator3Address'));
             await putJSON(NSkey.accountableNodeList(), ['node1', 'node2']);
             await putJSON(NSkey.accountableNodeData('node1'), { nodeId: 'node1', status: AccountableNodeStatus.ACTIVE, publicKeys: [node1Key, node1ColdKey], deposit: { amount: '0', depositFrom: node1 } });
             await putJSON(NSkey.accountableNodeData('node2'), { nodeId: 'node2', status: AccountableNodeStatus.APPLICATION_PENDING, publicKeys: [newPublicKey()], deposit: { amount: '0', depositFrom: 'SPendingNodeAddress' } });
@@ -230,6 +235,18 @@ describe('Mint schedule utility', () => {
 
             const loaded = await loadMintRecipients();
             expect(loaded).toEqual(recipients);
+        });
+
+        it('returns the reward address a participant has set, not its registration address', async () => {
+            await Store.put(NSkey.mintRewardAddress('node1'), encodeDeterministic(node1Cold));
+            await Store.put(NSkey.mintRewardAddress('validator2'), encodeDeterministic('SValidator2Wallet'));
+
+            const loaded = await loadMintRecipients();
+            expect(loaded.accountableNodes).toEqual([{ id: 'node1', address: node1Cold }]);
+            expect(loaded.validators).toEqual([{ id: 'validator1', address: validator1 }, { id: 'validator2', address: 'SValidator2Wallet' }]);
+
+            await Store.put(NSkey.mintRewardAddress('node1'), encodeDeterministic(node1));
+            await Store.put(NSkey.mintRewardAddress('validator2'), encodeDeterministic(validator2));
         });
     });
 
@@ -281,15 +298,23 @@ describe('Mint schedule utility', () => {
             expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients, '0')).toThrow('precedes the genesis');
         });
 
-        it('accepts the Accountable Node allocation at the address of another registered key', () => {
+        it('accepts the Accountable Node allocation at the reward address the node has set, and no longer at its registration address', () => {
+            const changed: MintRecipients = { accountableNodes: [{ id: 'node1', address: node1Cold }], validators: recipients.validators };
             const tx = makeMintTx(1, GENESIS_TIMESTAMP + HOUR_MS, '20', [{ address: node1Cold, amount: '10', reason: MintReward.CREATOR }, ...correct().slice(1)]);
-            expect(verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients, '0').slot).toBe(1);
+            expect(verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, changed, '0').slot).toBe(1);
+
+            const old = makeMintTx(1, GENESIS_TIMESTAMP + HOUR_MS, '20', correct());
+            expect(() => verifyMintSchedule(old, rules, GENESIS_TIMESTAMP, changed, '0')).toThrow('is not owed');
         });
 
-        it('rejects an Accountable Node allocation to an address of no registered key', () => {
-            const stranger = createUserAddress(newPublicKey());
-            const tx = makeMintTx(1, GENESIS_TIMESTAMP + HOUR_MS, '20', [{ address: stranger, amount: '10', reason: MintReward.CREATOR }, ...correct().slice(1)]);
-            expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients, '0')).toThrow('belongs to no registered key of an ACTIVE Accountable Node');
+        it('rejects an Accountable Node allocation to an address that is not its reward address', () => {
+            const tx = makeMintTx(1, GENESIS_TIMESTAMP + HOUR_MS, '20', [{ address: node1Cold, amount: '10', reason: MintReward.CREATOR }, ...correct().slice(1)]);
+            expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients, '0')).toThrow('is not owed');
+        });
+
+        it('rejects a validator allocation named as an Accountable Node allocation', () => {
+            const tx = makeMintTx(1, GENESIS_TIMESTAMP + HOUR_MS, '20', [correct()[0], { address: validator1, amount: '5', reason: MintReward.CREATOR }, correct()[2]]);
+            expect(() => verifyMintSchedule(tx, rules, GENESIS_TIMESTAMP, recipients, '0')).toThrow('is not owed');
         });
 
         it('rejects an Accountable Node paid twice, at two of its addresses', () => {

@@ -23,7 +23,7 @@ import * as path from "path";
 
 import { type PeerRole, type BootstrapPolicy, type BootstrapPolicyFile, type SignerPublicKey, BOOTSTRAP_MIN_VALIDATORS, MAX_ALLOWED_SIGNATURES } from 'streembit-bc-types';
 import { AppError, ErrorCode } from '../errors/index';
-import { decodePublicKey, decodeSecret, isKeyPair, samePublicKey, validateAddress } from 'streembit-bc-sdk';
+import { decodePublicKey, decodeSecret, isKeyPair, samePublicKey } from 'streembit-bc-sdk';
 import { logger, type LogLevel } from "../util/logger";
 
 export type NetworkName = "devnet" | "testnet" | "mainnet";
@@ -87,9 +87,6 @@ export interface NodeIdentityConfig {
     publicKey: SignerPublicKey;
     privkeyEnv: string;  // Environment variable name for the secret string of the node's key
     deposit: string; // Deposit amount in SBRIT
-    // The address this Accountable Node names in a mint for its own reward; it must belong to one of the node's
-    // registered keys. Absent: the address of the identity key
-    rewardAddress?: string;
 }
 
 /**
@@ -532,11 +529,6 @@ function loadValidatedConfig(configPath: string, networkSource: ResolutionSource
             'identity section must contain: nodeId, role, publicKey, privkeyEnv',
             { identity: file.identity }
         );
-    }
-
-    const rewardAddress = file.identity.rewardAddress;
-    if (rewardAddress !== undefined && (typeof rewardAddress !== 'string' || !validateAddress(rewardAddress))) {
-        throw new AppError(ErrorCode.ERR_ENV_VAR_INVALID, 'identity.rewardAddress must be a valid address', { rewardAddress });
     }
 
     // The keys of the file, each read once into its key object

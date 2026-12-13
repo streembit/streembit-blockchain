@@ -13,8 +13,8 @@
  * scheduled amount; each ACTIVE validator receives `validatorShare` percent, or an equal part of the
  * remainder after the Accountable Node allocations when that is less. What is not allocated is not minted.
  *
- * An Accountable Node names its reward address in the mint: any address of one of its registered keys
- * (publicKeys). A validator is paid at its deposit_from address.
+ * Every participant is paid at its mint reward address in chain state (NSkey.mintRewardAddress): the address it
+ * registered from, recorded at its approval, until it sets another with setRewardAddress of its contract.
  *
  * Issuance ends at MINT_MAX_SUPPLY: the SBRIT minted is counted in chain state (NSkey.mintTotalMinted) and a mint
  * that would take the total above the maximum is not issued. There is no end date.
@@ -22,7 +22,7 @@
 
 import { MintRuleset, MintTx, MintReward, NSkey, MINT_MAX_SUPPLY } from 'streembit-bc-types';
 import { get } from '../../storage';
-import { decodeDeterministic, createUserAddress } from 'streembit-bc-sdk';
+import { decodeDeterministic } from 'streembit-bc-sdk';
 import { readActiveAccountableNodes, readActiveValidators } from '../../common/services/registry';
 import { dec } from '../../common/services/decimal';
 import { AppError, ErrorCode } from '../../common/errors';
@@ -42,17 +42,11 @@ export interface MintSlot {
 
 export interface MintRecipient {
     id: string;             // Accountable Node ID or validator ID
-    address: string;        // reward address
-}
-
-export interface MintNodeRecipient {
-    id: string;             // Accountable Node ID
-    address: string;        // deposit.depositFrom, the address the node registered from
-    addresses: string[];    // the addresses of the node's registered keys: a reward to any one of them is the node's
+    address: string;        // mint reward address
 }
 
 export interface MintRecipients {
-    accountableNodes: MintNodeRecipient[];
+    accountableNodes: MintRecipient[];
     validators: MintRecipient[];
 }
 
@@ -156,17 +150,16 @@ export function computeMintDistribution(rules: MintRuleset, accountableNodeCount
 }
 
 /**
- * The participants a mint pays, read from chain state: every ACTIVE Accountable Node with the addresses of its
- * registered keys, and every ACTIVE validator with its reward address. Used to create a mint and to verify one,
- * so both sides derive the same set.
+ * The participants a mint pays, read from chain state: every ACTIVE Accountable Node and every ACTIVE validator
+ * with its mint reward address. Used to create a mint and to verify one, so both sides derive the same set.
  */
 export async function loadMintRecipients(): Promise<MintRecipients> {
-    // Only ACTIVE nodes earn rewards; the reward address is one of the addresses of the node's registered keys
-    const accountableNodes: MintNodeRecipient[] = [];
+    // Only ACTIVE nodes earn rewards
+    const accountableNodes: MintRecipient[] = [];
     for (const node of await readActiveAccountableNodes()) {
-        if (node.deposit?.depositFrom) {
-            const addresses = (Array.isArray(node.publicKeys) ? node.publicKeys : []).map(key => createUserAddress(key));
-            accountableNodes.push({ id: node.nodeId, address: node.deposit.depositFrom, addresses });
+        const address = await readRewardAddress(node.nodeId);
+        if (address) {
+            accountableNodes.push({ id: node.nodeId, address });
         }
     }
 
@@ -174,13 +167,7 @@ export async function loadMintRecipients(): Promise<MintRecipients> {
     // and one rejected address would fail the whole mint
     const validators: MintRecipient[] = [];
     for (const validator of await readActiveValidators()) {
-        // The reward address is the validator's deposit_from address
-        const depositFromData = await get(NSkey.validatorDeposit(validator.id));
-        if (!depositFromData) {
-            logger.warn('[Mint] Validator deposit_from not found', { validatorId: validator.id });
-            continue;
-        }
-        const address = decodeDeterministic(depositFromData);
+        const address = await readRewardAddress(validator.id);
         if (address) {
             validators.push({ id: validator.id, address });
         }
@@ -195,8 +182,8 @@ export async function loadMintRecipients(): Promise<MintRecipients> {
  *
  * Checks: the slot (epochId) has ended at the transaction timestamp, the allocations are exactly one per ACTIVE
  * participant with the exact piece of its role, issuedTotal equals the distribution total, and the mint does not
- * take the minted total (mintedTotal, from chain state) above the maximum supply. An Accountable Node's allocation goes to an address of one of its registered
- * keys; a validator's to its reward address.
+ * take the minted total (mintedTotal, from chain state) above the maximum supply. Every allocation goes to the
+ * participant's mint reward address.
  */
 export function verifyMintSchedule(tx: MintTx, rules: MintRuleset, genesisTimestamp: number, recipients: MintRecipients, mintedTotal: string): MintSlot {
     const offset = tx.timestamp - genesisTimestamp;
@@ -213,46 +200,35 @@ export function verifyMintSchedule(tx: MintTx, rules: MintRuleset, genesisTimest
 
     const expected = computeMintDistribution(rules, recipients.accountableNodes.length, recipients.validators.length);
 
-    // The Accountable Nodes still owed their allocation, and the validator allocations still owed, counted per
-    // address; a role whose piece is zero is owed nothing
-    const unpaidNodes: MintNodeRecipient[] = dec(expected.accountableNodePiece).gt('0') ? [...recipients.accountableNodes] : [];
+    // The allocations still owed, counted per role and mint reward address; a role whose piece is zero is owed nothing
+    const pieces: Record<string, string> = { [MintReward.CREATOR]: expected.accountableNodePiece, [MintReward.VALIDATOR]: expected.validatorPiece };
     const owed = new Map<string, number>();
-    if (dec(expected.validatorPiece).gt('0')) {
-        for (const recipient of recipients.validators) {
-            owed.set(recipient.address, (owed.get(recipient.address) ?? 0) + 1);
+    const owe = (reason: MintReward, list: MintRecipient[]): void => {
+        if (dec(pieces[reason]).gt('0')) {
+            for (const recipient of list) {
+                const key = `${reason}|${recipient.address}`;
+                owed.set(key, (owed.get(key) ?? 0) + 1);
+            }
         }
-    }
+    };
+    owe(MintReward.CREATOR, recipients.accountableNodes);
+    owe(MintReward.VALIDATOR, recipients.validators);
 
     for (const allocation of tx.allocations) {
-        if (allocation.reason === MintReward.CREATOR) {
-            // The node names its reward address: any address of one of its registered keys
-            const index = unpaidNodes.findIndex(node => node.addresses.includes(allocation.address));
-            if (index === -1) {
-                throw new AppError(ErrorCode.ERR_INVALID_MINT, `Mint allocation to ${allocation.address} (${allocation.reason}) is not owed: the address belongs to no registered key of an ACTIVE Accountable Node or the node is paid more than once`, { address: allocation.address, reason: allocation.reason });
-            }
-            if (!dec(allocation.amount).eq(expected.accountableNodePiece)) {
-                throw new AppError(ErrorCode.ERR_INVALID_MINT, `Mint allocation ${allocation.amount} to ${allocation.address} (${allocation.reason}) does not match the piece ${expected.accountableNodePiece}`, { actual: allocation.amount, expected: expected.accountableNodePiece, reason: allocation.reason });
-            }
-            unpaidNodes.splice(index, 1);
-            continue;
-        }
-
-        const remaining = owed.get(allocation.address) ?? 0;
+        const key = `${allocation.reason}|${allocation.address}`;
+        const remaining = owed.get(key) ?? 0;
         if (remaining < 1) {
-            throw new AppError(ErrorCode.ERR_INVALID_MINT, `Mint allocation to ${allocation.address} (${allocation.reason}) is not owed: the address is not an ACTIVE participant of that role or is paid more than once`, { address: allocation.address, reason: allocation.reason });
+            throw new AppError(ErrorCode.ERR_INVALID_MINT, `Mint allocation to ${allocation.address} (${allocation.reason}) is not owed: the address is not the mint reward address of an ACTIVE participant of that role or is paid more than once`, { address: allocation.address, reason: allocation.reason });
         }
-        if (!dec(allocation.amount).eq(expected.validatorPiece)) {
-            throw new AppError(ErrorCode.ERR_INVALID_MINT, `Mint allocation ${allocation.amount} to ${allocation.address} (${allocation.reason}) does not match the piece ${expected.validatorPiece}`, { actual: allocation.amount, expected: expected.validatorPiece, reason: allocation.reason });
+        if (!dec(allocation.amount).eq(pieces[allocation.reason])) {
+            throw new AppError(ErrorCode.ERR_INVALID_MINT, `Mint allocation ${allocation.amount} to ${allocation.address} (${allocation.reason}) does not match the piece ${pieces[allocation.reason]}`, { actual: allocation.amount, expected: pieces[allocation.reason], reason: allocation.reason });
         }
-        owed.set(allocation.address, remaining - 1);
+        owed.set(key, remaining - 1);
     }
 
-    if (unpaidNodes.length > 0) {
-        throw new AppError(ErrorCode.ERR_INVALID_MINT, `Mint is missing ${unpaidNodes.length} allocation(s) for Accountable Node(s) ${unpaidNodes.map(node => node.id).join(', ')}: every ACTIVE participant must be paid`, { nodes: unpaidNodes.map(node => node.id) });
-    }
-    for (const [address, remaining] of owed) {
+    for (const [key, remaining] of owed) {
         if (remaining > 0) {
-            throw new AppError(ErrorCode.ERR_INVALID_MINT, `Mint is missing ${remaining} allocation(s) for ${MintReward.VALIDATOR}|${address}: every ACTIVE participant must be paid`, { address, remaining });
+            throw new AppError(ErrorCode.ERR_INVALID_MINT, `Mint is missing ${remaining} allocation(s) for ${key}: every ACTIVE participant must be paid`, { participant: key, remaining });
         }
     }
 
@@ -268,6 +244,16 @@ export function verifyMintSchedule(tx: MintTx, rules: MintRuleset, genesisTimest
 }
 
 // ============= internal helpers =============
+
+/** The mint reward address of a participant in chain state; null, with a warning, when none is recorded */
+async function readRewardAddress(id: string): Promise<string | null> {
+    const raw = await get(NSkey.mintRewardAddress(id));
+    if (!raw) {
+        logger.warn('[Mint] Mint reward address not found', { id });
+        return null;
+    }
+    return decodeDeterministic(raw);
+}
 
 function getInterval(rules: MintRuleset): number {
     if (!rules || !Number.isInteger(rules.intervalMilliSeconds) || rules.intervalMilliSeconds <= 0) {

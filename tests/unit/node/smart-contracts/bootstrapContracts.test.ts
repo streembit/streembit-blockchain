@@ -69,6 +69,11 @@ async function readJSON<T>(keyName: string): Promise<T | null> {
     return raw ? decodeDeterministicJSON<T>(raw) : null;
 }
 
+async function readText(keyName: string): Promise<string | null> {
+    const raw = await Store.get(keyName);
+    return raw ? Buffer.from(raw).toString() : null;
+}
+
 async function apply(result: ContractMethodResult): Promise<ContractMethodResult> {
     if (!result.success) {
         throw new Error(`Contract call failed: ${result.error}`);
@@ -103,6 +108,8 @@ async function contractCall(signers: Key[], to: string, method: string, data: Re
 async function putValidator(validatorId: string, publicKey: SignerPublicKey, status: ValidatorStatus): Promise<void> {
     const data: ValidatorData = { vid: validatorId, publicKeys: [publicKey], status, deposit: '0', joinedAt: T0 };
     await putJSON(NSkey.validatorData(validatorId), data);
+    // The deposit owner: the address the validator registered from, as register writes it
+    await Store.put(NSkey.validatorDeposit(validatorId), encodeDeterministic(createUserAddress(publicKey)));
 }
 
 async function putNode(nodeId: string, owner: Key, status: AccountableNodeStatus, publicKeys: SignerPublicKey[] = [owner.publicKey]): Promise<void> {
@@ -167,6 +174,8 @@ describe('system contracts - Accountable Node methods during and after the boots
             await refused(await validators.approve(await bootstrapCall([outsider], VALIDATOR, 'approve', { validator_id: 'validator1' }), { validator_id: 'validator1' }, VALIDATOR), 'is not an Accountable Node');
             await apply(await validators.approve(await bootstrapCall([an], VALIDATOR, 'approve', { validator_id: 'validator1' }), { validator_id: 'validator1' }, VALIDATOR));
             expect((await readJSON<ValidatorData>(NSkey.validatorData('validator1')))!.status).toBe('ACTIVE');
+            // The approval records the registering address as the mint reward address
+            expect(await readText(NSkey.mintRewardAddress('validator1'))).toBe(v1.address);
         });
 
         it('during the bootstrap: refuses a validator outside the policy and a registered key that is not the policy key', async () => {
@@ -209,7 +218,7 @@ describe('system contracts - Accountable Node methods during and after the boots
         const application = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'contract_inputs/acnode_application.json'), 'utf8'));
 
         async function register(publicKeys: Array<string | SignerPublicKey> | undefined): Promise<ContractMethodResult> {
-            const params = { ...application, publicKeys };
+            const params = { ...application, nodeId: 'node1', publicKeys };
             return acnode.register(await bootstrapCall([an], ACNODE, 'register', params), params, ACNODE);
         }
 
@@ -221,10 +230,21 @@ describe('system contracts - Accountable Node methods during and after the boots
         it('stores the public keys of the application', async () => {
             await readyForRegistration();
             await apply(await register([encodePublicKey(an.publicKey), encodePublicKey(outsider.publicKey)]));
-            const node = await readJSON<{ status: string; publicKeys: SignerPublicKey[]; deposit: { depositFrom: string } }>(NSkey.accountableNodeData(application.nodeId));
+            const node = await readJSON<{ status: string; publicKeys: SignerPublicKey[]; deposit: { depositFrom: string } }>(NSkey.accountableNodeData('node1'));
             expect(node!.publicKeys).toEqual([an.publicKey, outsider.publicKey]);
             expect(node!.status).toBe(AccountableNodeStatus.APPLICATION_PENDING);
             expect(node!.deposit.depositFrom).toBe(an.address);
+            // The mint reward address is recorded at the approval, not at the registration
+            expect(await readText(NSkey.mintRewardAddress('node1'))).toBe(null);
+        });
+
+        it('during the bootstrap: refuses another node id and a sender that is not the policy Accountable Node key', async () => {
+            await readyForRegistration();
+            const other = { ...application, nodeId: 'node9', publicKeys: [encodePublicKey(an.publicKey)] };
+            await refused(await acnode.register(await bootstrapCall([an], ACNODE, 'register', other), other, ACNODE), `is not the bootstrap policy id of the sender's key`);
+            const taken = { ...application, nodeId: 'node1', publicKeys: [encodePublicKey(v1.publicKey)] };
+            await refused(await acnode.register(await bootstrapCall([v1], ACNODE, 'register', taken), taken, ACNODE), `is not the bootstrap policy id of the sender's key`);
+            expect(await Store.get(NSkey.accountableNodeData('node1')) ?? null).toBeNull();
         });
 
         it('refuses a missing, empty or malformed public key array', async () => {
@@ -296,6 +316,8 @@ describe('system contracts - Accountable Node methods during and after the boots
             expect((await readJSON<{ status: string }>(NSkey.accountableNodeData('node1')))!.status).toBe(AccountableNodeStatus.ACTIVE);
             expect(await readJSON<string[]>(NSkey.accountableNodeList())).toEqual(['node1']);
             expect(await readJSON<BootstrapCompletion>(NSkey.bootstrapCompletion())).toEqual({ completedAt: tx.timestamp });
+            // The approval records the registering address as the mint reward address
+            expect(await readText(NSkey.mintRewardAddress('node1'))).toBe(an.address);
         });
 
         it('after the bootstrap: an ACTIVE Accountable Node approves a pending applicant, without a completion record', async () => {
@@ -307,6 +329,80 @@ describe('system contracts - Accountable Node methods during and after the boots
             await apply(await acnode.approveApplication(await contractCall([an], ACNODE, 'approveApplication', next), next, ACNODE));
             expect((await readJSON<{ status: string }>(NSkey.accountableNodeData('applicant')))!.status).toBe(AccountableNodeStatus.ACTIVE);
             expect(await Store.get(NSkey.bootstrapCompletion()) ?? null).toBeNull();
+        });
+    });
+
+    describe('setRewardAddress of the Accountable Node and validator contracts', () => {
+        const wallet = key();
+
+        async function readyForRewardAddress(): Promise<void> {
+            await freshStore();
+            await activateNode('node1', an);
+            await putJSON(NSkey.validatorList(), ['validator1']);
+            await putValidator('validator1', v1.publicKey, 'ACTIVE');
+        }
+
+        async function nodeSet(signers: Key[], rewardAddress: string, nodeId: string = 'node1'): Promise<ContractMethodResult> {
+            const params = { nodeId, rewardAddress };
+            return acnode.setRewardAddress(await contractCall(signers, ACNODE, 'setRewardAddress', params), params, ACNODE);
+        }
+
+        async function validatorSet(signers: Key[], rewardAddress: string, validatorId: string = 'validator1'): Promise<ContractMethodResult> {
+            const params = { validatorId, rewardAddress };
+            return validators.setRewardAddress(await contractCall(signers, VALIDATOR, 'setRewardAddress', params), params, VALIDATOR);
+        }
+
+        it('validator_v1.register records the deposit owner; the mint reward address is recorded at the approval', async () => {
+            await freshStore();
+            const params = { validatorId: 'validator1', signing_pubkey: encodePublicKey(v1.publicKey) };
+            await apply(await validators.register(await bootstrapCall([v1], VALIDATOR, 'register', params), params, VALIDATOR));
+            expect(await readText(NSkey.validatorDeposit('validator1'))).toBe(v1.address);
+            expect(await readText(NSkey.mintRewardAddress('validator1'))).toBe(null);
+            await apply(await validators.approve(await bootstrapCall([an], VALIDATOR, 'approve', { validator_id: 'validator1' }), { validator_id: 'validator1' }, VALIDATOR));
+            expect(await readText(NSkey.mintRewardAddress('validator1'))).toBe(v1.address);
+        });
+
+        it('validator_v1.register during the bootstrap: refuses the id of another policy validator, of the Accountable Node, and an id outside the policy', async () => {
+            await freshStore();
+            for (const validatorId of ['validator2', 'node1', 'validator9']) {
+                const params = { validatorId, signing_pubkey: encodePublicKey(v1.publicKey) };
+                await refused(await validators.register(await bootstrapCall([v1], VALIDATOR, 'register', params), params, VALIDATOR), `is not the bootstrap policy id of the sender's key`);
+            }
+            expect(await Store.get(NSkey.validatorData('validator2')) ?? null).toBeNull();
+        });
+
+        it('an Accountable Node sets any valid address with its own registered key', async () => {
+            await readyForRewardAddress();
+            await apply(await nodeSet([an], wallet.address));
+            expect(await readText(NSkey.mintRewardAddress('node1'))).toBe(wallet.address);
+        });
+
+        it('an Accountable Node: refuses another sender, a co-signed call, an invalid address and an unknown node', async () => {
+            await readyForRewardAddress();
+            await refused(await nodeSet([outsider], wallet.address), 'registered key of node node1');
+            await refused(await nodeSet([v1], wallet.address), 'registered key of node node1');
+            await refused(await nodeSet([an, v1], wallet.address), 'signed by that key alone');
+            await refused(await nodeSet([an], 'SNotAnAddress'), 'rewardAddress must be a valid address');
+            await refused(await nodeSet([an], wallet.address, 'node9'), 'Node node9 not found');
+            expect(await readText(NSkey.mintRewardAddress('node1'))).toBe(null);
+        });
+
+        it('a validator sets any valid address with its own registered key; the deposit owner is unchanged', async () => {
+            await readyForRewardAddress();
+            await Store.put(NSkey.validatorDeposit('validator1'), encodeDeterministic(v1.address));
+            await apply(await validatorSet([v1], wallet.address));
+            expect(await readText(NSkey.mintRewardAddress('validator1'))).toBe(wallet.address);
+            expect(await readText(NSkey.validatorDeposit('validator1'))).toBe(v1.address);
+        });
+
+        it('a validator: refuses another sender, a co-signed call, an invalid address and an unknown validator', async () => {
+            await readyForRewardAddress();
+            await refused(await validatorSet([outsider], wallet.address), 'registered key of validator validator1');
+            await refused(await validatorSet([an], wallet.address), 'registered key of validator validator1');
+            await refused(await validatorSet([v1, an], wallet.address), 'signed by that key alone');
+            await refused(await validatorSet([v1], 'SNotAnAddress'), 'rewardAddress must be a valid address');
+            await refused(await validatorSet([v1], wallet.address, 'validator9'), `Validator 'validator9' not found`);
+            expect(await readText(NSkey.mintRewardAddress('validator1'))).toBe(null);
         });
     });
 

@@ -27,6 +27,7 @@ import type {
     ValidatorData,
     ValidatorStatus,
     ValidatorKeyChangeParams,
+    ValidatorRewardAddressParams,
     ContractCallTransaction,
     ContractMethodResult,
     BalanceChange,
@@ -307,9 +308,20 @@ export async function register(contractTx: Transaction, params: any, cid: string
         // The key as it is stored: the key object of the string; a string that is cut off or changed is refused
         const signingKey: SignerPublicKey = await crypto.publicKeyOfString(signing_pubkey);
 
-        // Only the key's owner registers it: the sender (the reward address) is the signing key's address
+        // Only the key's owner registers it: the sender (the deposit owner) is the signing key's address
         if (!(await address.ownsAddress(contractTx.from, signingKey))) {
             throw new Error(`signing_pubkey is not the sender's key`);
+        }
+
+        // During the bootstrap a validator registers only under the id the bootstrap policy gives its key
+        if (contractTx.type === TxType.BOOTSTRAP_CALL) {
+            const policyRaw = await storage.get(NSkey.bootstrapPolicy());
+            const bootstrapPolicy: BootstrapPolicy | null = policyRaw ? JSON.parse(policyRaw.toString()) : null;
+            const listed = bootstrapPolicy?.validators.find(v => v.validatorId === validatorId);
+            // Keys are compared by their key strings: equal strings are the same key
+            if (!listed || (await crypto.publicKeyString(listed.publicKey)) !== (await crypto.publicKeyString(signingKey))) {
+                throw new Error(`Validator register error, '${validatorId}' is not the bootstrap policy id of the sender's key`);
+            }
         }
 
         const exists = await isValidatorExist(validatorId);
@@ -335,7 +347,7 @@ export async function register(contractTx: Transaction, params: any, cid: string
                 key: NSkey.validatorData(validatorData.vid),
                 value: await encoding.encodeDeterministic(json)
             },
-            // Store deposit_from address for reward distribution
+            // The deposit owner: the address the validator registered from
             {
                 type: 'put',
                 key: NSkey.validatorDeposit(validatorData.vid),
@@ -415,6 +427,12 @@ export async function approve(tx: Transaction, params: any, cid: string): Promis
             throw new Error(`Validator approve error, policy is missing`);
         }
 
+        // The address the validator registered from: its first mint reward address
+        const registeredFrom = await storage.get(NSkey.validatorDeposit(validatorData.vid));
+        if (!registeredFrom) {
+            throw new Error(`Validator approve error, '${params.validator_id}' has no registering address`);
+        }
+
         // update the status to ACTIVE
         validatorData.status = 'ACTIVE';
         const validatorDataJson = await encoding.toJSON(validatorData);
@@ -425,6 +443,12 @@ export async function approve(tx: Transaction, params: any, cid: string): Promis
                 type: 'put',
                 key: NSkey.validatorData(validatorData.vid),
                 value: await encoding.encodeDeterministic(validatorDataJson)
+            },
+            // The mint reward address: the registering address until the validator sets another (setRewardAddress)
+            {
+                type: 'put',
+                key: NSkey.mintRewardAddress(validatorData.vid),
+                value: await encoding.encodeDeterministic(registeredFrom.toString())
             }
         ];
 
@@ -462,7 +486,7 @@ export async function approve(tx: Transaction, params: any, cid: string): Promis
  * Invoked by the mint state transition with a contract call whose sender is SYSTEM_MINT_ADDRESS and
  * whose type is SBRIT_MINT. No user transaction can carry that sender.
  *
- * params: { rewards: Array<{ address: string, amount: string }> }   address = the validator's deposit_from
+ * params: { rewards: Array<{ address: string, amount: string }> }   address = the validator's mint reward address
  * result: { credits: Array<{ address, validatorId, locked, payout }>, totalLocked }
  */
 export async function creditRewards(tx: Transaction, params: any, cid: string): Promise<ContractMethodResult> {
@@ -488,7 +512,7 @@ export async function creditRewards(tx: Transaction, params: any, cid: string): 
             throw new Error('Validator deposit target (minimumDepositSBRIT) not published');
         }
 
-        // 4. Active validators indexed by their reward address (deposit_from)
+        // 4. Active validators indexed by their mint reward address
         const validatorIds = await getValidatorList();
         const validatorsByAddress = new Map<string, ValidatorData>();
         const validatorsById = new Map<string, ValidatorData>();
@@ -497,14 +521,14 @@ export async function creditRewards(tx: Transaction, params: any, cid: string): 
             if (!validatorData || validatorData.status !== 'ACTIVE') {
                 continue;
             }
-            const depositFromData = await storage.get(NSkey.validatorDeposit(validatorId));
-            if (!depositFromData) {
+            const rewardAddressData = await storage.get(NSkey.mintRewardAddress(validatorId));
+            if (!rewardAddressData) {
                 continue;
             }
-            const depositFrom = depositFromData.toString();
+            const rewardAddress = rewardAddressData.toString();
             validatorsById.set(validatorId, validatorData);
-            if (!validatorsByAddress.has(depositFrom)) {
-                validatorsByAddress.set(depositFrom, validatorData);
+            if (!validatorsByAddress.has(rewardAddress)) {
+                validatorsByAddress.set(rewardAddress, validatorData);
             }
         }
 
@@ -593,6 +617,71 @@ export async function creditRewards(tx: Transaction, params: any, cid: string): 
 }
 
 
+// ============= MINT REWARD ADDRESS =============
+
+/**
+ * Set the address a validator's mint reward is paid to. Sent from the address of a registered key of the validator
+ * and signed by that key alone. Any valid address is accepted.
+ *
+ * params: { validatorId: string, rewardAddress: string }
+ */
+export async function setRewardAddress(tx: Transaction, params: ValidatorRewardAddressParams, cid: string): Promise<ContractMethodResult> {
+    void cid;
+    try {
+        if (!params || typeof params !== 'object') {
+            throw new Error('Missing reward address parameters');
+        }
+        const { validatorId, rewardAddress } = params;
+        if (!validatorId || typeof validatorId !== 'string') {
+            throw new Error('validatorId is required');
+        }
+        if (!rewardAddress || typeof rewardAddress !== 'string' || !(await address.isAddress(rewardAddress))) {
+            throw new Error('rewardAddress must be a valid address');
+        }
+
+        const validatorData = await getValidatorData(validatorId);
+        if (!validatorData) {
+            throw new Error(`Validator '${validatorId}' not found`);
+        }
+
+        // Keys are compared by their key strings: equal strings are the same key
+        const signerKeys = await Promise.all((tx.signature ?? []).map(sig => crypto.publicKeyString(sig)));
+        const registeredSenderKey = await registry.validatorKeyOfAddress(validatorId, tx.from);
+        const senderKey = registeredSenderKey ? await crypto.publicKeyString(registeredSenderKey) : null;
+        if (!senderKey || signerKeys.length !== 1 || signerKeys[0] !== senderKey) {
+            throw new Error(`The reward address must be set from the address of a registered key of validator ${validatorId} and signed by that key alone`);
+        }
+        await transaction.validateSignatures(tx);
+
+        const ops: BatchOp[] = [
+            {
+                type: 'put',
+                key: NSkey.mintRewardAddress(validatorId),
+                value: await encoding.encodeDeterministic(rewardAddress)
+            }
+        ];
+
+        console.log('[Validator] Mint reward address set', { validatorId, rewardAddress, by: tx.from });
+
+        return {
+            success: true,
+            ops,
+            balanceChanges: [],
+            result: { validatorId, rewardAddress }
+        };
+    }
+    catch (err) {
+        return {
+            success: false,
+            ops: [],
+            balanceChanges: [],
+            result: {},
+            error: (err as Error).message
+        };
+    }
+}
+
+
 // ============= KEY CHANGE =============
 
 /**
@@ -635,8 +724,8 @@ async function verifyKeyChange(tx: Transaction, validatorId: string): Promise<vo
 
 /**
  * Add (add = true) or remove a registered public key of a validator, under verifyKeyChange. When the removed key's
- * address is the validator's reward address and deposit owner (the validatorDeposit cell), that cell moves to the
- * address of the first remaining key.
+ * address is the validator's deposit owner (the validatorDeposit cell), that cell moves to the address of the first
+ * remaining key. The mint reward address is not touched: the validator sets it with setRewardAddress.
  */
 async function changeKey(tx: Transaction, params: ValidatorKeyChangeParams, add: boolean): Promise<ContractMethodResult> {
     try {
@@ -679,7 +768,7 @@ async function changeKey(tx: Transaction, params: ValidatorKeyChangeParams, add:
             }
             validatorData.publicKeys = registeredKeys.filter((_, index) => registered[index] !== key);
 
-            // The reward address and deposit owner follow the keys: when it was the removed key's address, it becomes the first remaining key's
+            // The deposit owner follows the keys: when it was the removed key's address, it becomes the first remaining key's
             const depositFromData = await storage.get(NSkey.validatorDeposit(validatorId));
             if (depositFromData && depositFromData.toString() === await address.ofPublicKey(newKey)) {
                 ops.push({

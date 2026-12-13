@@ -18,6 +18,7 @@ import type {
     AccountableNodeRegisterParams,
     AccountableNodeDepositParams,
     AccountableNodeKeyChangeParams,
+    AccountableNodeRewardAddressParams,
     AccountableNodeApprovalResult,
     AccountableNodeDisclosure,
     AccountableNodeVerification,
@@ -450,6 +451,15 @@ export async function register(tx: Transaction, params: AccountableNodeRegisterP
         }
         const keys = await applicationPublicKeys(tx, publicKeys);
 
+        // During the bootstrap only the policy's Accountable Node registers, under its policy id and from its policy key's address
+        if (tx.type === TxType.BOOTSTRAP_CALL) {
+            const policyRaw = await storage.get(NSkey.bootstrapPolicy());
+            const bootstrapPolicy: BootstrapPolicy | null = policyRaw ? JSON.parse(policyRaw.toString()) : null;
+            if (!bootstrapPolicy || nodeId !== bootstrapPolicy.accountableNode.nodeId || !(await address.ownsAddress(tx.from, bootstrapPolicy.accountableNode.publicKey))) {
+                throw new Error(`Node ${nodeId} is not the bootstrap policy id of the sender's key`);
+            }
+        }
+
         // 2. Check if node already registered
         const existingNode = await storage.get(NSkey.accountableNodeData(nodeId));
         if (existingNode) {
@@ -628,6 +638,11 @@ export async function approveApplication(tx: Transaction, params: any, cid: stri
             }
         }
 
+        // The address the node registered from: its first mint reward address
+        if (!nodeData.deposit?.depositFrom) {
+            throw new Error(`Node ${nodeId} has no registering address`);
+        }
+
         // 5. Update node status to ACTIVE
         nodeData.status = AccountableNodeStatus.ACTIVE;
 
@@ -655,6 +670,12 @@ export async function approveApplication(tx: Transaction, params: any, cid: stri
                 type: 'put',
                 key: NSkey.accountableNodeData(nodeId),
                 value: await encoding.encodeDeterministic(serializedNode)
+            },
+            // The mint reward address: the registering address until the node sets another (setRewardAddress)
+            {
+                type: 'put',
+                key: NSkey.mintRewardAddress(nodeId),
+                value: await encoding.encodeDeterministic(nodeData.deposit.depositFrom)
             }
         ];
 
@@ -761,10 +782,11 @@ export async function creditRewards(tx: Transaction, params: any, cid: string): 
             throw new Error('Accountable node deposit target (baseAmount) not published');
         }
 
-        // 4. The ACTIVE nodes; a reward address is an address of one of a node's registered keys
+        // 4. The ACTIVE nodes, indexed by their mint reward address
         const listData = await storage.get(NSkey.accountableNodeList());
         const nodeIds: string[] = listData ? JSON.parse(listData.toString()) : [];
         const nodesById = new Map<string, AccountableNodeData>();
+        const nodesByAddress = new Map<string, AccountableNodeData>();
         for (const nodeId of nodeIds) {
             const raw = await storage.get(NSkey.accountableNodeData(nodeId));
             if (!raw) {
@@ -774,7 +796,15 @@ export async function creditRewards(tx: Transaction, params: any, cid: string): 
             if (node.status !== AccountableNodeStatus.ACTIVE) {
                 continue;
             }
+            const rewardAddressData = await storage.get(NSkey.mintRewardAddress(node.nodeId));
+            if (!rewardAddressData) {
+                continue;
+            }
             nodesById.set(node.nodeId, node);
+            const rewardAddress = rewardAddressData.toString();
+            if (!nodesByAddress.has(rewardAddress)) {
+                nodesByAddress.set(rewardAddress, node);
+            }
         }
 
         // 5. Split every reward between the locked deposit and the payout
@@ -790,11 +820,9 @@ export async function creditRewards(tx: Transaction, params: any, cid: string): 
                 throw new Error(`Reward amount must be positive for ${reward.address}`);
             }
 
-            // The node that owns the reward address, answered by the node's registry
-            const ownerId = await registry.accountableNodeIdOfAddress(reward.address);
-            const node = ownerId ? nodesById.get(ownerId) : undefined;
+            const node = nodesByAddress.get(reward.address);
             if (!node) {
-                throw new Error(`Reward address ${reward.address} belongs to no registered key of an ACTIVE Accountable Node`);
+                throw new Error(`Reward address ${reward.address} is not the reward address of an ACTIVE Accountable Node`);
             }
 
             const shortfall = (await math.compare(node.deposit.amount, target)) >= 0 ? '0' : await math.subtract(target, node.deposit.amount);
@@ -944,6 +972,70 @@ export async function dismissCase(_tx: Transaction, _params: any, _cid: string):
     throw new Error("Dismiss case function not yet implemented");
 }
 
+
+// ============= MINT REWARD ADDRESS =============
+
+/**
+ * Set the address a node's mint reward is paid to. Sent from the address of a registered key of the node and signed
+ * by that key alone. Any valid address is accepted.
+ *
+ * params: { nodeId: string, rewardAddress: string }
+ */
+export async function setRewardAddress(tx: Transaction, params: AccountableNodeRewardAddressParams, cid: string): Promise<ContractMethodResult> {
+    void cid;
+    try {
+        if (!params || typeof params !== 'object') {
+            throw new Error('Missing reward address parameters');
+        }
+        const { nodeId, rewardAddress } = params;
+        if (!nodeId || typeof nodeId !== 'string') {
+            throw new Error('nodeId required');
+        }
+        if (!rewardAddress || typeof rewardAddress !== 'string' || !(await address.isAddress(rewardAddress))) {
+            throw new Error('rewardAddress must be a valid address');
+        }
+
+        const existing = await storage.get(NSkey.accountableNodeData(nodeId));
+        if (!existing) {
+            throw new Error(`Node ${nodeId} not found`);
+        }
+
+        // Keys are compared by their key strings: equal strings are the same key
+        const signerKeys = await Promise.all((tx.signature ?? []).map(sig => crypto.publicKeyString(sig)));
+        const registeredSenderKey = await registry.accountableNodeKeyOfAddress(nodeId, tx.from);
+        const senderKey = registeredSenderKey ? await crypto.publicKeyString(registeredSenderKey) : null;
+        if (!senderKey || signerKeys.length !== 1 || signerKeys[0] !== senderKey) {
+            throw new Error(`The reward address must be set from the address of a registered key of node ${nodeId} and signed by that key alone`);
+        }
+        await transaction.validateSignatures(tx);
+
+        const ops: BatchOp[] = [
+            {
+                type: 'put',
+                key: NSkey.mintRewardAddress(nodeId),
+                value: await encoding.encodeDeterministic(rewardAddress)
+            }
+        ];
+
+        console.log('[AccountableNode] Mint reward address set', { nodeId, rewardAddress, by: tx.from });
+
+        return {
+            success: true,
+            ops,
+            balanceChanges: [],
+            result: { nodeId, rewardAddress }
+        };
+    }
+    catch (err) {
+        return {
+            success: false,
+            ops: [],
+            balanceChanges: [],
+            result: {},
+            error: (err as Error).message
+        };
+    }
+}
 
 // ============= KEY CHANGE =============
 

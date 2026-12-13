@@ -134,6 +134,9 @@ export const address = {
         callService('address', 'isBitcoinAddress', { address: value, network }),
     ownsAddress: (value: string, publicKey: SignerPublicKey): Promise<boolean> =>
         callService('address', 'ownsAddress', { address: value, publicKey }),
+    /** True when the value is a valid SBRIT address */
+    isAddress: (value: string): Promise<boolean> =>
+        call<boolean>('sdk.validateAddress', value),
     /** The SBRIT address of a public key */
     ofPublicKey: (publicKey: SignerPublicKey): Promise<string> =>
         callService('address', 'ofPublicKey', { publicKey })

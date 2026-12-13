@@ -26,9 +26,8 @@ const AN_CONTRACT = createContractAddress(ContractFiles.ACCOUNTABLE_NODE, DEPLOY
 const VALIDATOR_CONTRACT = createContractAddress(ContractFiles.VALIDATOR, DEPLOYER_PUBKEY, 1337);
 const FOUNDER_PUBKEY = newPublicKey();
 const FOUNDER_ADDRESS = createUserAddress(FOUNDER_PUBKEY);
-// A second registered key of the node, a cold wallet key: its address is a valid reward address
-const COLD_PUBKEY = newPublicKey();
-const COLD_ADDRESS = createUserAddress(COLD_PUBKEY);
+// An address of no registered key: a participant may set any valid address as its mint reward address
+const COLD_ADDRESS = createUserAddress(newPublicKey());
 const VALIDATOR_PUBKEY = newPublicKey();
 const VALIDATOR1_ADDRESS = createUserAddress(newPublicKey());
 const VALIDATOR2_ADDRESS = createUserAddress(newPublicKey());
@@ -76,11 +75,11 @@ async function applyOps(ops: BatchOp[]): Promise<void> {
     }
 }
 
-async function setFounderDeposit(amount: string): Promise<void> {
+async function setFounderDeposit(amount: string, rewardAddress: string = FOUNDER_ADDRESS): Promise<void> {
     const node: AccountableNodeData = {
         nodeId: 'node1',
         status: AccountableNodeStatus.ACTIVE,
-        publicKeys: [FOUNDER_PUBKEY, COLD_PUBKEY],
+        publicKeys: [FOUNDER_PUBKEY],
         disclosure: {} as AccountableNodeData['disclosure'],
         verifications: [],
         deposit: { amount, depositFrom: FOUNDER_ADDRESS },
@@ -88,9 +87,10 @@ async function setFounderDeposit(amount: string): Promise<void> {
         metadata: { contractVersion: 'accountable-node-v1', lastUpdatedAt: TIMESTAMP - 1000, lastUpdatedBy: FOUNDER_ADDRESS }
     };
     await putJSON(NSkey.accountableNodeData('node1'), node);
+    await putText(NSkey.mintRewardAddress('node1'), rewardAddress);
 }
 
-async function setValidatorDeposit(vid: string, address: string, amount: string, status: ValidatorData['status'] = 'ACTIVE'): Promise<void> {
+async function setValidatorDeposit(vid: string, address: string, amount: string, status: ValidatorData['status'] = 'ACTIVE', rewardAddress: string = address): Promise<void> {
     const validator: ValidatorData = {
         vid,
         publicKeys: [VALIDATOR_PUBKEY],
@@ -100,6 +100,7 @@ async function setValidatorDeposit(vid: string, address: string, amount: string,
     };
     await putJSON(NSkey.validatorData(vid), validator);
     await putText(NSkey.validatorDeposit(vid), address);
+    await putText(NSkey.mintRewardAddress(vid), rewardAddress);
 }
 
 describe('creditRewards (system mint reward routing)', () => {
@@ -191,8 +192,13 @@ describe('creditRewards (system mint reward routing)', () => {
             expect(result.balanceChanges).toHaveLength(0);
         });
 
-        it('credits a reward named at the address of another registered key: locked into the same deposit, paid out to that address', async () => {
-            await setFounderDeposit('0');
+        it('credits a reward at the reward address the node has set: locked into the same deposit, paid out to that address', async () => {
+            await setFounderDeposit('0', COLD_ADDRESS);
+
+            // The registration address is no longer the node's reward address
+            const old = await creditAccountableNodeRewards(mintTx(), { rewards: [{ address: FOUNDER_ADDRESS, amount: '500' }] }, AN_CONTRACT);
+            expect(old.success).toBe(false);
+            expect(old.error).toContain('is not the reward address of an ACTIVE Accountable Node');
 
             const result = await creditAccountableNodeRewards(mintTx(), { rewards: [{ address: COLD_ADDRESS, amount: '500' }] }, AN_CONTRACT);
             expect(result.success).toBe(true);
@@ -214,7 +220,7 @@ describe('creditRewards (system mint reward routing)', () => {
         it('rejects an address that is not an active accountable node', async () => {
             const result = await creditAccountableNodeRewards(mintTx(), { rewards: [{ address: 'SUnknownAddress', amount: '500' }] }, AN_CONTRACT);
             expect(result.success).toBe(false);
-            expect(result.error).toContain('belongs to no registered key of an ACTIVE Accountable Node');
+            expect(result.error).toContain('is not the reward address of an ACTIVE Accountable Node');
         });
 
         it('rejects a non-positive reward', async () => {
@@ -287,6 +293,23 @@ describe('creditRewards (system mint reward routing)', () => {
             expect(result.result.credits[0].payout).toBe('250');
             expect(result.ops).toHaveLength(0);
             expect(result.balanceChanges).toHaveLength(0);
+        });
+
+        it('credits a validator at the reward address it has set: locked into its deposit, the deposit owner unchanged', async () => {
+            await setValidatorDeposit('validator1', VALIDATOR1_ADDRESS, '0', 'ACTIVE', COLD_ADDRESS);
+
+            const old = await creditValidatorRewards(mintTx(), { rewards: [{ address: VALIDATOR1_ADDRESS, amount: '250' }] }, VALIDATOR_CONTRACT);
+            expect(old.success).toBe(false);
+            expect(old.error).toContain('not the reward address of an active validator');
+
+            const result = await creditValidatorRewards(mintTx(), { rewards: [{ address: COLD_ADDRESS, amount: '250' }] }, VALIDATOR_CONTRACT);
+            expect(result.success).toBe(true);
+            expect(result.result.credits).toEqual([{ address: COLD_ADDRESS, validatorId: 'validator1', locked: '237.5', payout: '12.5' }]);
+
+            await applyOps(result.ops);
+            expect((await readJSON<ValidatorData>(NSkey.validatorData('validator1'))).deposit).toBe('237.5');
+            expect(Buffer.from((await Store.get(NSkey.validatorDeposit('validator1')))!).toString()).toBe(VALIDATOR1_ADDRESS);
+            await setValidatorDeposit('validator1', VALIDATOR1_ADDRESS, '0');
         });
 
         it('rejects a validator that is not ACTIVE', async () => {

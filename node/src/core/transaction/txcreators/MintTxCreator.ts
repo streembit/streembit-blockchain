@@ -9,11 +9,11 @@ import {
     MintReward, AssetId, NSkey,
     TxSignParam, MintRuleset
 } from 'streembit-bc-types';
-import { ChainId, Version, GetNodeIdentity } from '../../../common/services/config';
+import { ChainId, Version } from '../../../common/services/config';
 import { get } from '../../../storage';
 import { dec } from '../../../common/services/decimal';
 import { logger } from '../../../common/util/logger';
-import { decodeDeterministic, decodeDeterministicJSON, createUserAddress } from 'streembit-bc-sdk';
+import { decodeDeterministic, decodeDeterministicJSON } from 'streembit-bc-sdk';
 import { getGenesisTimestamp, getLatestEndedSlot, getMintedTotal, exceedsMaxSupply, computeMintDistribution, loadMintRecipients } from '../../mint/util';
 
 
@@ -119,19 +119,8 @@ export class MintTxCreator extends TxCreator {
         }
 
         if (dec(distribution.accountableNodePiece).gt('0')) {
-            // This node names its own reward address: identity.rewardAddress, else the address of its identity key;
-            // it must belong to one of the node's registered keys. Any other Accountable Node is paid at the address
-            // it registered from.
-            const identity = GetNodeIdentity();
             for (const node of recipients.accountableNodes) {
-                let address = node.address;
-                if (node.id === identity.nodeId) {
-                    address = identity.rewardAddress ?? createUserAddress(identity.publicKey);
-                    if (!node.addresses.includes(address)) {
-                        throw Error(`The mint reward address ${address} of Accountable Node ${node.id} belongs to none of its registered keys`);
-                    }
-                }
-                allocations.push({ address, amount: distribution.accountableNodePiece, reason: MintReward.CREATOR });
+                allocations.push({ address: node.address, amount: distribution.accountableNodePiece, reason: MintReward.CREATOR });
             }
         }
 
