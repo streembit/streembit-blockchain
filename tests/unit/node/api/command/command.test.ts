@@ -3,7 +3,7 @@
 // socket on Linux, a named pipe on Windows) and answers POST /command/<name>. A machine of the Accountable Node
 // answers status, set-active and set-standby; the two set commands change the machine's status and announce it
 // once each; set-active waits for the catch-up, which a listener of the test answers in place of the block
-// transport. A validator answers status only. An unknown command is answered 404 with the list of commands. A
+// transport. Every node answers get with the value it stores under one storage key. A validator answers status and get only. An unknown command is answered 404 with the list of commands. A
 // node without commandSocket takes no commands. The client side takes the socket path as a value, as the operator's
 // script does: it reads it from the config file without the config service. The test runs the channel of the
 // system it runs on.
@@ -12,8 +12,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
-import { createKeyPair, encodePublicKey } from 'streembit-bc-sdk';
-import { SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { createKeyPair, encodePublicKey, encodeDeterministic, encodeDeterministicJSON } from 'streembit-bc-sdk';
+import { SCHEME_SECP256K1, NSkey, AssetId } from 'streembit-bc-types';
 // Load the transaction module first, as the application does, so the creator module cycle resolves in the same order
 import '../../../../../node/src/core/transaction/Transaction';
 import * as Store from '../../../../../node/src/storage/index';
@@ -128,7 +128,45 @@ describe('Operator command channel on a machine of the Accountable Node', () => 
         expect(answer.status).toBe(404);
         const body = answer.body as Record<string, unknown>;
         expect(body.error).toBe('ERR_KEY_NOT_FOUND');
-        expect(String(body.message)).toContain('set-active, set-standby, status');
+        expect(String(body.message)).toContain('get, set-active, set-standby, status');
+    });
+
+    it('get answers a text value, a JSON record and a block as the node stores them', async () => {
+        const balanceKey = NSkey.accountBalance('SSomeAddress', AssetId.SBRIT);
+        await Store.put(balanceKey, encodeDeterministic('12.5'));
+        await Store.put(NSkey.metaTip(), encodeDeterministic('ab'.repeat(32)));
+        await Store.put(NSkey.validatorData('validator1'), encodeDeterministicJSON({ vid: 'validator1', status: 'ACTIVE', deposit: '237.5' }));
+        const block = { header: { height: 1, previousHash: GENESIS_PARENT_HASH }, transactions: [{ type: 'TRANSFER', amount: '1' }] };
+        await Store.put(NSkey.blockData('cd'.repeat(32)), encodeDeterministicJSON(block));
+
+        const balance = await sendCommand(socketPath('command-an'), 'get', { key: balanceKey });
+        expect(balance.status).toBe(200);
+        expect(balance.body).toEqual({ key: balanceKey, value: '12.5' });
+
+        const tip = await sendCommand(socketPath('command-an'), 'get', { key: NSkey.metaTip() });
+        expect((tip.body as Record<string, unknown>).value).toBe('ab'.repeat(32));
+
+        const record = await sendCommand(socketPath('command-an'), 'get', { key: NSkey.validatorData('validator1') });
+        expect((record.body as Record<string, unknown>).value).toEqual({ vid: 'validator1', status: 'ACTIVE', deposit: '237.5' });
+
+        const stored = await sendCommand(socketPath('command-an'), 'get', { key: NSkey.blockData('cd'.repeat(32)) });
+        expect((stored.body as Record<string, unknown>).value).toEqual(block);
+    });
+
+    it('get answers bytes that are not text as hex', async () => {
+        await Store.put('test/bytes', new Uint8Array([255, 254, 0, 1]));
+        const answer = await sendCommand(socketPath('command-an'), 'get', { key: 'test/bytes' });
+        expect(answer.body).toEqual({ key: 'test/bytes', value: 'fffe0001' });
+    });
+
+    it('get answers 404 for a key the store does not hold and refuses a call without a key', async () => {
+        const missing = await sendCommand(socketPath('command-an'), 'get', { key: 'acct/SNobody/balance/SBRIT' });
+        expect(missing.status).toBe(404);
+        expect((missing.body as Record<string, unknown>).error).toBe('ERR_KEY_NOT_FOUND');
+
+        const noKey = await sendCommand(socketPath('command-an'), 'get');
+        expect(noKey.status).toBe(400);
+        expect(String((noKey.body as Record<string, unknown>).message)).toContain('key=<storage key>');
     });
 
     it('a second node cannot listen on the same command socket', async () => {
@@ -174,8 +212,16 @@ describe('Operator command channel on a validator', () => {
         for (const name of ['set-active', 'set-standby']) {
             const answer = await sendCommand(socketPath('command-validator'), name);
             expect(answer.status).toBe(404);
-            expect(String((answer.body as Record<string, unknown>).message)).toContain('the commands of this node: status');
+            expect(String((answer.body as Record<string, unknown>).message)).toContain('the commands of this node: get, status');
         }
+    });
+
+    it('get answers on a validator', async () => {
+        await Store.put(NSkey.metaBlockCount(), encodeDeterministic('7'));
+        const answer = await sendCommand(socketPath('command-validator'), 'get', { key: NSkey.metaBlockCount() });
+        expect(answer.status).toBe(200);
+        expect(answer.body).toEqual({ key: NSkey.metaBlockCount(), value: '7' });
+        await Store.del(NSkey.metaBlockCount());
     });
 });
 

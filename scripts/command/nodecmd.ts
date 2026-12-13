@@ -8,7 +8,8 @@
  * Usage:
  *   CONFIG_PATH=<config file> npm run node:cmd -- <command> [name=value ...]
  *
- * Commands: status on every node; set-active and set-standby on a machine of the Accountable Node. An unknown
+ * Commands: status and get key=<storage key> on every node (get answers the value the node stores under one
+ * storage key, for example get key=meta/blockcount); set-active and set-standby on a machine of the Accountable Node. An unknown
  * command is answered by the node with the list of its commands.
  */
 

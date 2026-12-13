@@ -27,6 +27,7 @@ import type { KVDatabase, RangeOptions } from './database';
 import { deserializeBlock } from '../core/block/Block';
 import type { Block, BlockIndex, BatchOp } from 'streembit-bc-types';
 import { NSkey, GENESIS_PARENT_HASH } from 'streembit-bc-types';
+import { decodeDeterministic, bytesToHex } from 'streembit-bc-sdk';
 import { AppError, ErrorCode } from '../common/errors';
 import { StateView } from './StateView';
 
@@ -98,6 +99,30 @@ export async function get(key: string) {
     }
     const active = ensureConfigured();
     return active.get(key);
+}
+/**
+ * The value of one key, decoded for reading: the object or array when the stored text is a JSON object or array
+ * (a block, a record, a list), otherwise the text exactly as stored (an amount, a count, a hash), and lowercase
+ * hex when the stored bytes are not text. Throws ERR_KEY_NOT_FOUND
+ * when the store holds no such key.
+ */
+export async function readValue(key: string): Promise<unknown> {
+    const raw = await get(key);
+    if (!raw) {
+        throw new AppError(ErrorCode.ERR_KEY_NOT_FOUND, `The store holds no key ${key}`, { key });
+    }
+    let text: string;
+    try {
+        text = decodeDeterministic(raw);
+    } catch {
+        return bytesToHex(raw);
+    }
+    try {
+        const parsed: unknown = JSON.parse(text);
+        return parsed !== null && typeof parsed === 'object' ? parsed : text;
+    } catch {
+        return text;
+    }
 }
 export async function has(key: string) {
     const view = passContext.getStore();

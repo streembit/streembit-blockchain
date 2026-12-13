@@ -9,6 +9,8 @@
 import { IsCreatorIdentity, GetNodeIdentity } from '../../common/services/config';
 import { getNodeStatus, makeActive, makeStandby } from '../../common/services/cluster';
 import { nodeStatusPayload } from '../rest/routes/public/handlers';
+import { readValue } from '../../storage';
+import { AppError, ErrorCode } from '../../common/errors';
 
 export type CommandParams = Record<string, unknown>;
 export type CommandResult = Record<string, unknown>;
@@ -42,6 +44,19 @@ const statusCommand: CommandDef = {
     }
 };
 
+/** The node's own stored state for one storage key (the key formats: NSkey in streembit-bc-types), as last committed */
+const getValueCommand: CommandDef = {
+    name: 'get',
+    summary: 'The value this node stores under one storage key: get key=<storage key>',
+    handler: async (params) => {
+        const key = params.key;
+        if (typeof key !== 'string' || key.length === 0) {
+            throw new AppError(ErrorCode.ERR_INVALID_JSON, 'The get command needs the parameter key=<storage key>');
+        }
+        return { key, value: await readValue(key) };
+    }
+};
+
 const setActiveCommand: CommandDef = {
     name: 'set-active',
     summary: 'Make this machine the active machine of the Accountable Node',
@@ -55,12 +70,13 @@ const setStandbyCommand: CommandDef = {
 };
 
 /**
- * Fill the table with the commands of this node's role. Every node answers status; only a machine of the
+ * Fill the table with the commands of this node's role. Every node answers status and get; only a machine of the
  * Accountable Node has an active or standby status to set.
  */
 export function registerCommands(): void {
     table.clear();
     table.set(statusCommand.name, statusCommand);
+    table.set(getValueCommand.name, getValueCommand);
     if (IsCreatorIdentity()) {
         table.set(setActiveCommand.name, setActiveCommand);
         table.set(setStandbyCommand.name, setStandbyCommand);
