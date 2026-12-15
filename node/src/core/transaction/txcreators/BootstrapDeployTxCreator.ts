@@ -53,7 +53,7 @@ export class BootstrapDeployTxCreator extends TxCreator {
         const chainid = ChainId();
         const timestamp = Date.now();
         const sequence = (await getSequence(params.from)) + 1;
-        const contractAddress = createContractAddress(filePath, deployerPubKey, chainid);
+        const contractAddress = createContractAddress(filePath, deployerPubKey);
 
         const initialVersion: ContractVersion = {
             version: 1,

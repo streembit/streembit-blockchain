@@ -21,12 +21,13 @@
 import * as fs from "fs";
 import * as path from "path";
 
-import { type PeerRole, type BootstrapPolicy, type BootstrapPolicyFile, type SignerPublicKey, BOOTSTRAP_MIN_VALIDATORS, MAX_ALLOWED_SIGNATURES } from 'streembit-bc-types';
+import { type PeerRole, type BootstrapPolicy, type BootstrapPolicyFile, type SignerPublicKey, type NetworkName, BOOTSTRAP_MIN_VALIDATORS, MAX_ALLOWED_SIGNATURES, NETWORKS, NETWORK_VERSION, CHAIN_SCHEMES } from 'streembit-bc-types';
 import { AppError, ErrorCode } from '../errors/index';
-import { decodePublicKey, decodeSecret, isKeyPair, samePublicKey } from 'streembit-bc-sdk';
+import { decodePublicKey, decodeSecret, isKeyPair, samePublicKey, configureNetwork, configuredChainId } from 'streembit-bc-sdk';
 import { logger, type LogLevel } from "../util/logger";
 
-export type NetworkName = "devnet" | "testnet" | "mainnet";
+// The networks are those of streembit-bc-types; the name is exported for the callers of this service
+export type { NetworkName };
 
 // Where the node takes its policy file from: the installed registry package, or a local file (devnet only)
 export type PolicyMode = "local" | "registry";
@@ -127,9 +128,9 @@ export interface EtcdConfig {
 }
 
 export interface NodeConfig {
-    version: number;
     network: NetworkName;
-    chainId: number;
+    // The chain of the network this node runs, one of NETWORK_CHAIN_IDS of streembit-bc-types; the first of the network when left out
+    chainId?: number;
     // optional in file; will be resolved to an absolute path
     dataDir?: string;
     // Current node's identity
@@ -198,7 +199,7 @@ let cliParams: ConfigInitParams = {};
 function resolveNetwork(): ValueResolution<NetworkName> {
     const envNet = (process.env.STREEMBIT_NETWORK || "").toLowerCase();
     const cliNet = cliParams.network?.toLowerCase();
-    const allowed = new Set<NetworkName>(["devnet", "testnet", "mainnet"]);
+    const allowed = new Set<NetworkName>(NETWORKS);
 
     if (cliNet) {
         if (!allowed.has(cliNet as NetworkName)) {
@@ -327,7 +328,7 @@ function resolveRestHost(cfg: NodeConfig): ValueResolution<string> {
     return { value: fallback, source: "default" };
 }
 
-type ResolvedNodeConfig = NodeConfig & { dataDir: string; rest: NodeRestConfig & { host: string; corsOrigins: string[] } };
+type ResolvedNodeConfig = NodeConfig & { chainId: number; dataDir: string; rest: NodeRestConfig & { host: string; corsOrigins: string[] } };
 
 // The package that holds the published policy files
 const REGISTRY_PACKAGE = 'streembit-blockchain-registry';
@@ -339,11 +340,11 @@ let policyFileInstance: BootstrapPolicyFile | null = null;
 let configMeta: ConfigResolutionMeta | null = null;
 
 function ensureValidNetworkName(network: string): asserts network is NetworkName {
-    if (network !== 'devnet' && network !== 'testnet' && network !== 'mainnet') {
+    if (!(NETWORKS as readonly string[]).includes(network)) {
         throw new AppError(
             ErrorCode.ERR_CONFIG_INVALID_NETWORK,
             `Invalid network value in configuration file: ${network}`,
-            { network, allowed: ['devnet', 'testnet', 'mainnet'] }
+            { network, allowed: [...NETWORKS] }
         );
     }
 }
@@ -512,6 +513,13 @@ function loadValidatedConfig(configPath: string, networkSource: ResolutionSource
 
     ensureValidNetworkName(file.network);
 
+    // The network and its chain id are registered with the SDK here, once: every transaction is built, and everything is signed and verified, for them
+    try {
+        configureNetwork(file.network, file.chainId);
+    } catch (error) {
+        throw new AppError(ErrorCode.ERR_CONFIG_INVALID_NETWORK, `Invalid config: ${error instanceof Error ? error.message : String(error)}`, { network: file.network, chainId: file.chainId });
+    }
+
     // Validate identity section exists
     if (!file.identity) {
         throw new AppError(
@@ -571,6 +579,11 @@ function loadValidatedConfig(configPath: string, networkSource: ResolutionSource
         if (!matches) {
             throw new AppError(ErrorCode.ERR_ENV_VAR_INVALID, 'Key pair validation failed: the public key of the config does not belong to the secret', { privkeyEnv, role });
         }
+        // A key of a scheme the protocol version of the network does not accept could sign nothing
+        const version = NETWORK_VERSION[file.network];
+        if (!CHAIN_SCHEMES[version].includes(publicKey.scheme)) {
+            throw new AppError(ErrorCode.ERR_INVALID_PUBLIC_KEY, `Invalid config: the signature scheme "${publicKey.scheme}" of identity.publicKey is not accepted by protocol version ${version} of ${file.network}; the accepted schemes are ${CHAIN_SCHEMES[version].join(', ')}`, { field: 'identity.publicKey', scheme: publicKey.scheme });
+        }
         logger.debug(`Key pair validation succeeded for nodeId=${nodeId}, role=${role}`);
     }
 
@@ -626,6 +639,7 @@ function loadValidatedConfig(configPath: string, networkSource: ResolutionSource
     return {
         config: {
             ...base,
+            chainId: configuredChainId(),
             dataDir: dataDirResolution.value,
             rest: { ...base.rest, host: restHost, corsOrigins }
         },
@@ -667,8 +681,11 @@ function getConfigInstance(): ResolvedNodeConfig {
 // Export individual getter functions for each config value
 
 
+/**
+ * The protocol version of this node's network, NETWORK_VERSION of streembit-bc-types
+ */
 export function Version(): number {
-    return getConfigInstance().version || 1;
+    return NETWORK_VERSION[getConfigInstance().network];
 }
 
 /**
@@ -676,7 +693,7 @@ export function Version(): number {
  * @returns The chain ID number
  */
 export function ChainId(): number {
-    return getConfigInstance().chainId || 1337;
+    return getConfigInstance().chainId;
 }
 
 /**

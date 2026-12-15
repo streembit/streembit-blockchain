@@ -11,7 +11,6 @@ import { TxCreator, CreateTxParams } from './TxCreator';
 import { BootstrapCallTx, ContractMetadata, ContractLocation, NSkey } from 'streembit-bc-types';
 import { AssetId } from 'streembit-bc-types';
 
-import { ChainId, Version } from '../../../common/services/config';
 import { buildBootstrapCallTx } from 'streembit-bc-sdk';
 import { getSequence } from '../../account/Account';
 import { get } from '../../../storage';
@@ -59,8 +58,6 @@ export class BootstrapCallTxCreator extends TxCreator {
         }
 
         return buildBootstrapCallTx({
-            chainId: ChainId(),
-            version: Version(),
             from: params.from,
             to: params.to,
             method: params.method,

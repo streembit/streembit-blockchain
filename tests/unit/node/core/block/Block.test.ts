@@ -19,7 +19,7 @@ import {
 } from '../../../../../node/src/core/block/Block';
 import { attesterFeeAddress } from '../../../../../node/src/consensus/validators/ValidatorService';
 import { Validator } from '../../../../../node/src/consensus/validators/Validator';
-import { Block, GENESIS_PARENT_HASH, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { Block, GENESIS_PARENT_HASH, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
 import { Transaction, TxType, SetAttestation } from 'streembit-bc-types';
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
 import { AssetId } from 'streembit-bc-types';
@@ -27,13 +27,13 @@ import { createKeyPair, createUserAddress, buildTransferTx, computeTxId } from '
 import type { TransactionSignature } from 'streembit-bc-types';
 
 const PARENT = 'ab'.repeat(32);
-const SENDER = createUserAddress(createKeyPair(SCHEME_SECP256K1));
-const RECEIVER = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+const SENDER = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
+const RECEIVER = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 
 /** A signature envelope without a key and without a signature, for the blocks that only need a header */
-const NO_SIGNATURE: TransactionSignature = { keysource: 'key', publickey: [], scheme: SCHEME_SECP256K1, signature: [], signaturesource: 'signature' };
+const NO_SIGNATURE: TransactionSignature = { keysource: 'key', publickey: [], scheme: SCHEME_ED25519_MLDSA65, signature: [], signaturesource: 'signature' };
 /** A signature envelope of placeholder texts, for the totals */
-const MOCK_SIGNATURE: TransactionSignature = { keysource: 'key', publickey: ['pubkey'], scheme: SCHEME_SECP256K1, signature: ['sig'], signaturesource: 'signature' };
+const MOCK_SIGNATURE: TransactionSignature = { keysource: 'key', publickey: ['pubkey'], scheme: SCHEME_ED25519_MLDSA65, signature: ['sig'], signaturesource: 'signature' };
 
 /** An attestation without verdicts, for the blocks that only need a header */
 const EMPTY_ATTESTATION: SetAttestation = { setNumber: 0, parentHash: GENESIS_PARENT_HASH, validatorId: '', verdicts: [], ...NO_SIGNATURE };
@@ -47,7 +47,7 @@ function emptyBlock(): Block {
 }
 
 function transfer(sequence: number): Transaction {
-    return buildTransferTx({ chainId: 1337, version: 1, from: SENDER, to: RECEIVER, amount: '3', asset: AssetId.SBRIT, sequence, timestamp: 1760700000000 + sequence });
+    return buildTransferTx({ from: SENDER, to: RECEIVER, amount: '3', asset: AssetId.SBRIT, sequence, timestamp: 1760700000000 + sequence });
 }
 
 describe('Block', () => {
@@ -174,9 +174,9 @@ describe('Block', () => {
     });
 
     describe('set attestation in the header', () => {
-        const validatorKeys = createKeyPair(SCHEME_SECP256K1);
+        const validatorKeys = createKeyPair(SCHEME_ED25519_MLDSA65);
         const validator = new Validator('validator1', validatorKeys);
-        const creatorKeys = createKeyPair(SCHEME_SECP256K1);
+        const creatorKeys = createKeyPair(SCHEME_ED25519_MLDSA65);
         const txs = [transfer(1), transfer(2)];
         let attestation: SetAttestation;
 
@@ -242,7 +242,7 @@ describe('Block', () => {
         });
 
         it('the fees go to the attesting validator address', async () => {
-            const other = createKeyPair(SCHEME_SECP256K1);
+            const other = createKeyPair(SCHEME_ED25519_MLDSA65);
             expect(await attesterFeeAddress({ ...attestation, publickey: other.publickey })).toBe(createUserAddress(other));
         });
     });

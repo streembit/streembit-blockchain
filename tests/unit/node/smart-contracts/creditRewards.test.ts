@@ -9,21 +9,21 @@ import { initializeContractServiceHandlers } from '../../../../node/src/core/con
 import { encodeDeterministic, decodeDeterministicJSON } from 'streembit-bc-sdk';
 import { creditRewards as creditAccountableNodeRewards } from '../../../../node/smart-contracts/consensus/accountable_node_v1';
 import { creditRewards as creditValidatorRewards } from '../../../../node/smart-contracts/validators/validator_v1';
-import { NSkey, TxType, SYSTEM_MINT_ADDRESS, AssetId, AccountableNodeStatus, ContractFiles, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { NSkey, TxType, SYSTEM_MINT_ADDRESS, AssetId, AccountableNodeStatus, ContractFiles, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
 import type { Transaction, AccountableNodeData, ValidatorData, BatchOp, SignerPublicKey } from 'streembit-bc-types';
 import { createUserAddress, createContractAddress } from 'streembit-bc-sdk';
 import { createKeyPair } from 'streembit-bc-sdk';
 
 /** The public key of a new key pair, alone */
 function newPublicKey(): SignerPublicKey {
-    const pair = createKeyPair(SCHEME_SECP256K1);
+    const pair = createKeyPair(SCHEME_ED25519_MLDSA65);
     return { keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme };
 }
 
 // Real Base58Check addresses: the balance service rejects malformed addresses
 const DEPLOYER_PUBKEY = newPublicKey();
-const AN_CONTRACT = createContractAddress(ContractFiles.ACCOUNTABLE_NODE, DEPLOYER_PUBKEY, 1337);
-const VALIDATOR_CONTRACT = createContractAddress(ContractFiles.VALIDATOR, DEPLOYER_PUBKEY, 1337);
+const AN_CONTRACT = createContractAddress(ContractFiles.ACCOUNTABLE_NODE, DEPLOYER_PUBKEY);
+const VALIDATOR_CONTRACT = createContractAddress(ContractFiles.VALIDATOR, DEPLOYER_PUBKEY);
 const FOUNDER_PUBKEY = newPublicKey();
 const FOUNDER_ADDRESS = createUserAddress(FOUNDER_PUBKEY);
 // An address of no registered key: a participant may set any valid address as its mint reward address

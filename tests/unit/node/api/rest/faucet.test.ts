@@ -14,11 +14,10 @@ import { buildExternalServer } from '../../../../../node/src/api/rest/external';
 import { initCluster, joinCluster } from '../../../../../node/src/common/services/cluster';
 import { PUBLIC_ROUTES } from '../../../../../node/src/api/rest/routes/public';
 import { FAUCET_AMOUNT } from '../../../../../node/src/api/rest/routes/public/handlers';
-import { ChainId } from '../../../../../node/src/common/services/config';
 import { initRegistry, getCurrentNodeIdentity } from '../../../../../node/src/common/services/registry';
 import eventBus, { EVENTS } from 'streembit-bc-events';
 import { createKeyPair, encodePublicKey, createUserAddress, createContractAddress, computeTxId, encodeDeterministic } from 'streembit-bc-sdk';
-import { NSkey, AssetId, TxType, SBRIT_FEE_AMOUNT, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { NSkey, AssetId, TxType, SBRIT_FEE_AMOUNT, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
 import type { Transaction } from 'streembit-bc-types';
 import type { FastifyInstance } from 'fastify';
 
@@ -27,12 +26,12 @@ let nextPort = 19981;
 let baseUrl = '';
 
 // A validator's config must name an Accountable Node peer
-const CREATOR_PEER = { nodeId: 'creator-node', name: 'Creator Node', roles: ['creator', 'public'], baseUrl: 'http://127.0.0.1:19980', publicKey: encodePublicKey(createKeyPair(SCHEME_SECP256K1)) };
+const CREATOR_PEER = { nodeId: 'creator-node', name: 'Creator Node', roles: ['creator', 'public'], baseUrl: 'http://127.0.0.1:19980', publicKey: encodePublicKey(createKeyPair(SCHEME_ED25519_MLDSA65)) };
 
 interface FaucetAnswer { status: number; body: any; }
 
 function newAddress(): string {
-    return createUserAddress(createKeyPair(SCHEME_SECP256K1));
+    return createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 }
 
 async function postFaucet(body: string | null): Promise<FaucetAnswer> {
@@ -125,7 +124,7 @@ for (const network of ['devnet', 'testnet'] as const) {
 
         it('rejects an invalid address, a contract address and a body without an address, and submits nothing', async () => {
             const before = suite.submitted.length;
-            const contract = createContractAddress('dist/node/smart-contracts/test.js', createKeyPair(SCHEME_SECP256K1), ChainId());
+            const contract = createContractAddress('dist/node/smart-contracts/test.js', createKeyPair(SCHEME_ED25519_MLDSA65));
             for (const body of [JSON.stringify({ address: 'not-an-address' }), JSON.stringify({ address: contract }), '{}', '[]']) {
                 const result = await postFaucet(body);
                 expect(result.status).toBe(400);

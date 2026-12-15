@@ -20,7 +20,7 @@ import { computeBlockHash, createBlockIndex } from '../../../../../node/src/core
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
 import { initRegistry, getCurrentNodeIdentity } from '../../../../../node/src/common/services/registry';
 import { createKeyPair, encodePublicKey, createUserAddress, createContractAddress, buildTransferTx, signTransaction, getTxSignatures, computeTxId, txToString, encodeDeterministic } from 'streembit-bc-sdk';
-import { NSkey, AssetId, SBRIT_FEE_AMOUNT, GENESIS_PARENT_HASH, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { NSkey, AssetId, SBRIT_FEE_AMOUNT, GENESIS_PARENT_HASH, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
 import type { Block, TransferTransaction, TransactionSignature } from 'streembit-bc-types';
 import type { FastifyInstance } from 'fastify';
 
@@ -28,12 +28,12 @@ const PORT = 19979;
 const ALLOWED_ORIGIN = 'http://localhost:3000';
 const baseUrl = `http://127.0.0.1:${PORT}`;
 
-const alice = createKeyPair(SCHEME_SECP256K1);
-const bob = createKeyPair(SCHEME_SECP256K1);
+const alice = createKeyPair(SCHEME_ED25519_MLDSA65);
+const bob = createKeyPair(SCHEME_ED25519_MLDSA65);
 const ALICE = createUserAddress(alice);
 const BOB = createUserAddress(bob);
 /** A signature envelope without a key and without a signature, for a stored block that is only looked up */
-const NO_SIGNATURE: TransactionSignature = { keysource: 'key', publickey: [], scheme: SCHEME_SECP256K1, signature: [], signaturesource: 'signature' };
+const NO_SIGNATURE: TransactionSignature = { keysource: 'key', publickey: [], scheme: SCHEME_ED25519_MLDSA65, signature: [], signaturesource: 'signature' };
 
 async function getJson(path: string, headers: Record<string, string> = {}): Promise<{ status: number; body: any; headers: Headers }> {
     const response = await fetch(`${baseUrl}${path}`, { headers, signal: AbortSignal.timeout(5000) });
@@ -46,7 +46,7 @@ async function postRaw(body: string): Promise<{ status: number; body: any }> {
 }
 
 function transfer(amount: string, sequence: number, chainId = ChainId()): TransferTransaction {
-    return buildTransferTx({ chainId, version: Version(), from: ALICE, to: BOB, amount, asset: AssetId.SBRIT, sequence });
+    return { ...buildTransferTx({ from: ALICE, to: BOB, amount, asset: AssetId.SBRIT, sequence }), chainId };
 }
 
 async function signedByAlice(amount: string, sequence: number, chainId = ChainId()): Promise<TransferTransaction> {
@@ -122,7 +122,7 @@ describe('Public API routes', () => {
     });
 
     it('serves no chain reads: the read mirror serves accounts, transactions, contracts and the address history', async () => {
-        for (const path of [`/api/v1/accounts/${ALICE}`, `/api/v1/accounts/${BOB}/transactions`, `/api/v1/transactions/${txids[0]}`, `/api/v1/contracts/${createContractAddress('dist/node/smart-contracts/test.js', alice, ChainId())}`]) {
+        for (const path of [`/api/v1/accounts/${ALICE}`, `/api/v1/accounts/${BOB}/transactions`, `/api/v1/transactions/${txids[0]}`, `/api/v1/contracts/${createContractAddress('dist/node/smart-contracts/test.js', alice)}`]) {
             const read = await getJson(path);
             expect(read.status).toBe(404);
         }

@@ -19,27 +19,26 @@ import nodeEvents, { NODE_EVENTS } from '../../../../../node/src/common/services
 import type { BlockNotApplied } from '../../../../../node/src/common/types/nodeTypes';
 import { Validator } from '../../../../../node/src/consensus/validators/Validator';
 import { computeBlockHash, createApprovedBlock } from '../../../../../node/src/core/block/Block';
-import { ChainId, Version } from '../../../../../node/src/common/services/config';
 import { createKeyPair, createUserAddress, buildTransferTx, computeTxId, signTransaction, encodeDeterministic, decodeDeterministic } from 'streembit-bc-sdk';
-import { NSkey, AssetId, AccountableNodeStatus, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { NSkey, AssetId, AccountableNodeStatus, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
 import type { Transaction, SignerPublicKey, TxSignParam } from 'streembit-bc-types';
 
 const TIMESTAMP = 1760700000000;
 const PARENT = 'ef'.repeat(32);
-const attestor = createKeyPair(SCHEME_SECP256K1);
+const attestor = createKeyPair(SCHEME_ED25519_MLDSA65);
 const ATTESTOR = createUserAddress(attestor);
-const alice = createKeyPair(SCHEME_SECP256K1);
+const alice = createKeyPair(SCHEME_ED25519_MLDSA65);
 const ALICE = createUserAddress(alice);
-const bob = createKeyPair(SCHEME_SECP256K1);
+const bob = createKeyPair(SCHEME_ED25519_MLDSA65);
 const BOB = createUserAddress(bob);
-const CAROL = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+const CAROL = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 // The creator of every received block: the ACTIVE Accountable Node 'creator', signing with its registered key
-const creatorKeys = createKeyPair(SCHEME_SECP256K1);
+const creatorKeys = createKeyPair(SCHEME_ED25519_MLDSA65);
 const publicKeyOf = (pair: TxSignParam): SignerPublicKey => ({ keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme });
 
 async function transfer(keys: TxSignParam, to: string, amount: string, sequence: number): Promise<Transaction> {
     const from = createUserAddress(keys);
-    const unsigned = buildTransferTx({ chainId: ChainId(), version: Version(), from, to, amount, asset: AssetId.SBRIT, sequence, timestamp: TIMESTAMP + sequence });
+    const unsigned = buildTransferTx({ from, to, amount, asset: AssetId.SBRIT, sequence, timestamp: TIMESTAMP + sequence });
     return signTransaction(unsigned, [keys]);
 }
 
@@ -196,7 +195,7 @@ describe('BlockPass.checkAndApply - one pass on every node', () => {
 
         // Attested by a key no ACTIVE validator holds, with no bootstrap policy recorded: ineligible
         await freshState();
-        const stranger = createKeyPair(SCHEME_SECP256K1);
+        const stranger = createKeyPair(SCHEME_ED25519_MLDSA65);
         const strangerSigner = new Validator('validator9', stranger);
         const refused = await createApprovedBlock(txs, 'creator', creatorKeys, PARENT, await strangerSigner.signSet(1, PARENT, txs.map(t => ({ txid: computeTxId(t), valid: true }))));
 
@@ -277,7 +276,7 @@ describe('BlockPass.checkAndApply - one pass on every node', () => {
         const attestation = await chainKey.signSet(1, PARENT, txs.map(t => ({ txid: computeTxId(t), valid: true })));
 
         // Signed by a key the Accountable Node 'creator' never registered: the signature verifies, the key is not the node's
-        const strangerKeys = createKeyPair(SCHEME_SECP256K1);
+        const strangerKeys = createKeyPair(SCHEME_ED25519_MLDSA65);
         const forged = await createApprovedBlock(txs, 'creator', strangerKeys, PARENT, attestation);
         await expect(new EngineValidator().ApplyInboundBlock(inboundEnvelope(forged, 2, '00'.repeat(32)))).rejects.toThrow('not an ACTIVE Accountable Node signing with a registered key');
 
@@ -300,7 +299,7 @@ describe('BlockPass.checkAndApply - one pass on every node', () => {
         await expect(new EngineValidator().ApplyInboundBlock(inboundEnvelope(block, 2, '00'.repeat(32)))).rejects.toThrow('not an ACTIVE Accountable Node signing with a registered key');
 
         // The policy names another key for the node: refused
-        const policy = { accountableNode: { nodeId: 'creator', publicKey: publicKeyOf(createKeyPair(SCHEME_SECP256K1)) }, validators: [{ validatorId: 'validator1', publicKey: publicKeyOf(attestor) }], approvalThreshold: 1, approvalSender: 'validator1' };
+        const policy = { accountableNode: { nodeId: 'creator', publicKey: publicKeyOf(createKeyPair(SCHEME_ED25519_MLDSA65)) }, validators: [{ validatorId: 'validator1', publicKey: publicKeyOf(attestor) }], approvalThreshold: 1, approvalSender: 'validator1' };
         await Store.put(NSkey.bootstrapPolicy(), Buffer.from(JSON.stringify(policy)));
         await expect(new EngineValidator().ApplyInboundBlock(inboundEnvelope(block, 2, '00'.repeat(32)))).rejects.toThrow('not an ACTIVE Accountable Node signing with a registered key');
 

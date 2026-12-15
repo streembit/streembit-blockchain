@@ -22,7 +22,6 @@ import { validateTransactionAddressOwnership } from '../common/addressValidator'
 import { Transaction, TxType, ContractFiles, type BootstrapDeployTx, type BootstrapCallTx, type BootstrapPolicy } from 'streembit-bc-types';
 import { createContractAddress, publicKeyOwnsAddress, samePublicKey, blake2b256, bytesToHex } from 'streembit-bc-sdk';
 import { AppError, ErrorCode } from '../../../common/errors';
-import { ChainId } from '../../../common/services/config';
 import { BOOTSTRAP_METHODS, readBootstrapPolicy, readBootstrapCompletion } from '../../utils/genesis_helper';
 
 // The system contracts the bootstrap deploys
@@ -79,7 +78,7 @@ export class BootstrapTxValidator extends TxValidator {
         if (typeof filePath !== 'string' || !SYSTEM_CONTRACT_FILES.includes(filePath)) {
             throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, `A bootstrap deployment deploys a system contract only, got ${String(filePath)}`, { field: 'filePath' });
         }
-        const expectedCid = createContractAddress(filePath, policy.accountableNode.publicKey, ChainId());
+        const expectedCid = createContractAddress(filePath, policy.accountableNode.publicKey);
         if (tx.cid !== expectedCid) {
             throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, `The bootstrap deployment cid ${tx.cid} is not the address of ${filePath}`, { field: 'cid', expected: expectedCid });
         }

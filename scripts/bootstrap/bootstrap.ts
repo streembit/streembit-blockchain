@@ -55,7 +55,7 @@ import { ContractCallTxCreator } from '../../node/src/core/transaction/txcreator
 import { getSequence } from '../../node/src/core/account/Account';
 import { submitRecord } from '../../node/src/api/rest/routes/multisig/handlers';
 import { initValidatorSrvc, getValidatorAvailability } from '../../node/src/consensus/validators/ValidatorService';
-import { ChainId, DataDir, Network, GetNodeIdentity, GetBootstrapPolicy } from '../../node/src/common/services/config';
+import { DataDir, Network, GetNodeIdentity, GetBootstrapPolicy } from '../../node/src/common/services/config';
 import * as Store from '../../node/src/storage/index';
 import { NSkey, ContractFiles, TxType, AccountableNodeStatus } from 'streembit-bc-types';
 import type { BootstrapPolicy, BootstrapCompletion, ValidatorData, AccountableNodeData, Transaction, TxSignParam } from 'streembit-bc-types';
@@ -261,15 +261,15 @@ async function WaitForValidators(): Promise<void> {
 async function DeploySystemContracts(key: AccountableNodeKey): Promise<void> {
     for (const contract of SYSTEM_CONTRACTS) {
         console.log(`\nDeploying ${contract.name}...`);
-        const address = createContractAddress(contract.file, key.signer, ChainId());
+        const address = createContractAddress(contract.file, key.signer);
         const tx = await createTransaction({ type: TxType.BOOTSTRAP_DEPLOY, from: key.address, to: address, amount: '0', asset: 'SBRIT', signer: key.signer, contractCodePath: contract.file });
         await submit(tx, `Deploy ${contract.name}`);
         await waitUntil(`${contract.name} in the contract registry`, async () => (await Store.get(NSkey.contractByName(contract.name))) !== undefined, TX_WAIT_MS);
         console.log(`${contract.name} deployed at ${address}`);
     }
-    state.governance = createContractAddress(ContractFiles.GOVERNANCE, key.signer, ChainId());
-    state.accountableNode = createContractAddress(ContractFiles.ACCOUNTABLE_NODE, key.signer, ChainId());
-    state.validator = createContractAddress(ContractFiles.VALIDATOR, key.signer, ChainId());
+    state.governance = createContractAddress(ContractFiles.GOVERNANCE, key.signer);
+    state.accountableNode = createContractAddress(ContractFiles.ACCOUNTABLE_NODE, key.signer);
+    state.validator = createContractAddress(ContractFiles.VALIDATOR, key.signer);
 }
 
 /** The three contracts' initialize, once each */

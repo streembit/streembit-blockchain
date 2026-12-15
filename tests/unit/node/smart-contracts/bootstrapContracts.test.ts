@@ -12,13 +12,12 @@ import { initializeContractServiceHandlers } from '../../../../node/src/core/con
 import * as governance from '../../../../node/smart-contracts/governance/governance_v1';
 import * as validators from '../../../../node/smart-contracts/validators/validator_v1';
 import * as acnode from '../../../../node/smart-contracts/consensus/accountable_node_v1';
-import { NSkey, ContractFiles, AccountableNodeStatus, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { NSkey, ContractFiles, AccountableNodeStatus, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
 import type { Transaction, ContractMethodResult, BootstrapPolicy, BootstrapCompletion, ValidatorData, ValidatorStatus, TxSignParam, SignerPublicKey, AccountableNodeKeyChangeParams } from 'streembit-bc-types';
 import { createKeyPair, encodePublicKey, createUserAddress, createContractAddress, encodeDeterministic, decodeDeterministicJSON, buildContractCallTx, buildBootstrapCallTx, signTransaction } from 'streembit-bc-sdk';
 import * as fs from 'fs';
 import * as path from 'path';
 
-const CHAIN_ID = 1337;
 const T0 = 1_700_000_000_000;
 
 interface Key { pair: TxSignParam; publicKey: SignerPublicKey; address: string }
@@ -29,7 +28,7 @@ function damaged(publicKeyString: string): string {
 }
 
 function key(): Key {
-    const pair = createKeyPair(SCHEME_SECP256K1);
+    const pair = createKeyPair(SCHEME_ED25519_MLDSA65);
     const publicKey: SignerPublicKey = { keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme };
     return { pair, publicKey, address: createUserAddress(publicKey) };
 }
@@ -41,9 +40,9 @@ const v3 = key();
 const outsider = key();
 const applicant = key();
 
-const GOVERNANCE = createContractAddress(ContractFiles.GOVERNANCE, an.publicKey, CHAIN_ID);
-const VALIDATOR = createContractAddress(ContractFiles.VALIDATOR, an.publicKey, CHAIN_ID);
-const ACNODE = createContractAddress(ContractFiles.ACCOUNTABLE_NODE, an.publicKey, CHAIN_ID);
+const GOVERNANCE = createContractAddress(ContractFiles.GOVERNANCE, an.publicKey);
+const VALIDATOR = createContractAddress(ContractFiles.VALIDATOR, an.publicKey);
+const ACNODE = createContractAddress(ContractFiles.ACCOUNTABLE_NODE, an.publicKey);
 
 const POLICY: BootstrapPolicy = {
     accountableNode: { nodeId: 'node1', publicKey: an.publicKey },
@@ -94,14 +93,14 @@ let sequence = 0;
 /** A bootstrap call signed with the given keys, from the first key's address */
 async function bootstrapCall(signers: Key[], to: string, method: string, data: Record<string, unknown>): Promise<Transaction> {
     sequence += 1;
-    const tx = buildBootstrapCallTx({ chainId: CHAIN_ID, version: 1, from: signers[0].address, to, method, data, codeHash: 'ab'.repeat(32), sandboxHash: 'cd'.repeat(32), sequence, timestamp: T0 + sequence });
+    const tx = buildBootstrapCallTx({ from: signers[0].address, to, method, data, codeHash: 'ab'.repeat(32), sandboxHash: 'cd'.repeat(32), sequence, timestamp: T0 + sequence });
     return signTransaction(tx, signers.map(s => s.pair));
 }
 
 /** An ordinary contract call signed with the given keys, from the first key's address */
 async function contractCall(signers: Key[], to: string, method: string, data: Record<string, unknown>): Promise<Transaction> {
     sequence += 1;
-    const tx = buildContractCallTx({ chainId: CHAIN_ID, version: 1, from: signers[0].address, to, method, data, codeHash: 'ab'.repeat(32), sandboxHash: 'cd'.repeat(32), sequence, timestamp: T0 + sequence });
+    const tx = buildContractCallTx({ from: signers[0].address, to, method, data, codeHash: 'ab'.repeat(32), sandboxHash: 'cd'.repeat(32), sequence, timestamp: T0 + sequence });
     return signTransaction(tx, signers.map(s => s.pair));
 }
 

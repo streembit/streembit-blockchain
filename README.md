@@ -38,9 +38,9 @@ The repository ships a three-node devnet in `node/config/`:
 2. Create `.env` from `.env.example`. Keep `CONSENSUS_MODE=instant` and `CONFIG_PATH=./node/config/devnet-node1.json`.
 3. Provide the private keys. `.env.example` holds placeholders only, so generate one key pair per key variable (`PRIVKEY_NODE_001`, `PRIVKEY_VALIDATOR_0001`, `PRIVKEY_VALIDATOR_0002`):
    ```
-   node -e "import('streembit-bc-sdk').then(s => console.log(s.generateKeyPair()))"
+   npx tsx scripts/foundation/generate-keys.ts --network devnet
    ```
-   Put each private key in `.env`. In all three config files, replace the matching public key everywhere it appears: `identity` and `peers`, and in the policy file `node/config/devnet-policy.json`. The three devnet configs use the published policy `devnet-2` (`policyMode` `registry`), which holds the devnet's own public keys; with your own keys, set `policyMode` to `local` and `policyFile` to `node/config/devnet-policy.json` in all three.
+   Put each private key in `.env`. In all three config files, replace the matching public key everywhere it appears: `identity`, `creators`, `validators` and `peers`, and in the policy file `node/config/devnet-policy.json`. The three devnet configs use the published policy `devnet-3` (`policyMode` `registry`), which holds the devnet's own public keys; with your own keys, set `policyMode` to `local` and `policyFile` to `node/config/devnet-policy.json` in all three.
 4. Create the chain, with no node running and one terminal per node. Each script starts its own node and does its side of the bootstrap with its own key only. See [scripts/bootstrap/README.md](scripts/bootstrap/README.md) for each step.
    - The Accountable Node, with `CONFIG_PATH` from `.env`. It deletes its own data directory, writes the bootstrap policy into its store and waits for a validator:
      ```
@@ -113,9 +113,9 @@ The node reads one JSON file. Command line flags: `--config <file>`, `--data-dir
 
 | Field | Meaning |
 |---|---|
-| `version`, `network`, `chainId` | Config version, network name and chain id. |
+| `network`, `chainId` | Network name (`mainnet`, `testnet` or `devnet`) and the chain of that network. The chain ids of each network are fixed in `streembit-bc-types` (mainnet 1; testnet 2 and 3; devnet 4 and 5); `chainId` may be left out and is then the first of the network. Any other chain id is refused at start. The protocol version is not configured: it follows from the network. |
 | `dataDir` | LevelDB directory. Precedence: `--data-dir`, `STREEMBIT_DATA_DIR`, `dataDir`, `./data/<network>/blockchain`. |
-| `identity` | This node: `nodeId`, `role` (`creator` or `validator`), `publicKey` (33-byte compressed, hex) and `privkeyEnv`, the environment variable that holds the private key. For a creator or validator, the node checks at start that the key pair matches. |
+| `identity` | This node: `nodeId`, `role` (`creator` or `validator`), `publicKey` (the public key string, which begins with `P` and carries its signature scheme) and `privkeyEnv`, the environment variable that holds the private key. For a creator or validator, the node checks at start that the key pair matches and that the key's signature scheme is one the network accepts. |
 | `rest.host`, `rest.publicPort` | Bind address (default `0.0.0.0`; `--rest-host` and `STREEMBIT_REST_HOST` override it) and port of the public and peer API. |
 | `rest.corsOrigins` | Browser origins allowed on the public API, such as `https://app.example.org`. Default none. |
 | `peers` | Nodes this node exchanges requests with: `nodeId`, `name`, `roles`, `baseUrl`, `publicKey`. |
@@ -221,8 +221,7 @@ All on `rest.publicPort`. A node serves the routes of its role only; a route of 
 | `POST /multisig/list`, `/multisig/signature` | Accountable Node | Signed; peers with role `creator` or `validator`. Collects the validators' signatures for the Accountable Node's approval during the bootstrap; refused once the bootstrap is complete. |
 
 **Key change of the Accountable Node.** The parameters are `{ "nodeId": ..., "publicKey": ... }`, where `publicKey` is the public key string of the key to add or remove (it begins with `P`). Send a key change (`addKey`, `removeKey`) from a registered key that the node does not use, not from the node's identity key. The node sends transactions from the identity key's address on its own, and each one moves the sequence, which makes an open request stale. The first `addKey`, when the identity key is the only registered key, is the one exception.
-
-**Key change of a validator.** A validator adds or removes a registered key with `addKey` or `removeKey` on the validator contract, with the parameters `{ "validatorId": ..., "publicKey": ... }`, where `publicKey` is the public key string of the key (it begins with `P`). The request is sent from the address of a registered key of the validator and signed by that key, and an ACTIVE Accountable Node co-signs it: two signatures in all. The last registered key cannot be removed. When the removed key's address is the validator's reward address and deposit owner, both move to the address of the first remaining key.
+**Key change of a validator.** A validator adds or removes a registered key with `addKey` or `removeKey` on the validator contract, with the parameters `{ "validatorId": ..., "publicKey": ... }`, where `publicKey` is the public key string of the key (it begins with `P`). The request is sent from the address of a registered key of the validator and signed by that key, and an ACTIVE Accountable Node co-signs it: two signatures in all. The last registered key cannot be removed. When the removed key's address is the validator's deposit owner, the deposit owner moves to the address of the first remaining key. The mint reward address is not changed.
 
 ## Development
 
@@ -246,14 +245,18 @@ Signing, hashing, addresses, the wallet file and transaction building live in `s
 ## Signature schemes and the network version
 
 Every signature in a block names its signature scheme, so anyone can see which scheme signed a transaction, an
-attestation or a block. Today the network is at version 1 and the only scheme in use is `secp256k1`.
+attestation or a block. Every network is at protocol version 1, and the only scheme version 1 accepts is
+`ed25519+ml-dsa-65`: an Ed25519 signature and a post-quantum ML-DSA-65 signature together.
 
-The version number of the network is intended to say which signature schemes its blocks accept. A later version
-adds schemes to the set and does not replace it, because an address belongs to the scheme of its key: for example
-version 2 could accept `secp256k1` and `secp256k1+ml-dsa-65`, and a later version a hash-based scheme as well.
-The table of versions and their schemes would be protocol constants in the source code, with the block height
-from which each version holds, so that every node judges a block by the version in force at that block's height.
-None of this is built yet: the node accepts one version, the one in its config.
+The protocol version says which signature schemes are accepted. The tables are protocol constants in
+`streembit-bc-types`: `NETWORK_VERSION` gives the version of each network and `CHAIN_SCHEMES` the schemes of each
+version. `streembit-bc-sdk` applies them: a key of any other scheme signs nothing, and a signature of any other
+scheme does not verify. A transaction is judged by the version it carries and a block by the version in its
+header. The node names no scheme and no version in its own code or config; it registers its network with the SDK
+when it reads its config.
+
+Not built yet: the block height from which each version holds. The node accepts one version, the one of its
+network.
 
 ## Further documentation
 

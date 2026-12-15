@@ -21,7 +21,6 @@ import { AssetId } from 'streembit-bc-types';
 
 // Import services - all verified to exist
 import { dec } from '../../../common/services/decimal';
-import { ChainId, Version } from '../../../common/services/config';
 import { buildContractCallTx, combineTxWithSigs as sdkCombineTxWithSigs } from 'streembit-bc-sdk';
 import { getSequence, getAccountMeta } from '../../account/Account';
 import { AccountType } from 'streembit-bc-types';
@@ -72,9 +71,6 @@ export class ContractCallTxCreator extends TxCreator {
         } as CreateTxParams;
         this.validateContractCallParams(validateParams);
 
-        // Get chain ID from config service
-        const chainid = ChainId();
-
         // Resolve contract metadata (code hash, sandbox hash, location)
         const { codeHash, sandboxHash, location } = await this.resolveContractMetadata(params.to);
 
@@ -91,8 +87,6 @@ export class ContractCallTxCreator extends TxCreator {
 
         // The SDK assembles the call; the unsigned object returned here carries no fee or signature
         const { fee: _fee, signature: _signature, ...unsignedTx } = buildContractCallTx({
-            chainId: chainid,
-            version: Version(),
             from: params.from,
             to: params.to,
             method: params.method,
@@ -219,9 +213,6 @@ export class ContractCallTxCreator extends TxCreator {
             this.validatePublicKeyOwnsFromAddress(params.from, params.signer);
         }
 
-        // Get chain ID from config service
-        const chainid = ChainId();
-
         // Resolve contract metadata (code hash, sandbox hash, location)
         const { codeHash, sandboxHash, location } = await this.resolveContractMetadata(params.to);
 
@@ -236,10 +227,8 @@ export class ContractCallTxCreator extends TxCreator {
         // Fetch current sequence from blockchain state and increment
         const currentSequence = await getSequence(params.from);
 
-        // The SDK assembles the call; chain id, version, sequence and the contract metadata come from the node's state
+        // The SDK assembles the call with the chain id and the version of the registered network; the sequence and the contract metadata come from the node's state
         const transaction = buildContractCallTx({
-            chainId: chainid,
-            version: Version(),
             from: params.from,
             to: params.to,
             method: params.method!,  // ! is correct - validated above
@@ -299,9 +288,6 @@ export class ContractCallTxCreator extends TxCreator {
         // Validate contract call specific fields
         this.validateContractCallParams(params);
 
-        // Get chain ID from config service
-        const chainid = ChainId();
-
         // Resolve contract metadata (code hash, sandbox hash, location)
         const { codeHash, sandboxHash, location } = await this.resolveContractMetadata(params.to);
 
@@ -318,8 +304,6 @@ export class ContractCallTxCreator extends TxCreator {
 
         // The SDK assembles the unsigned call; signatures are collected separately
         return buildContractCallTx({
-            chainId: chainid,
-            version: Version(),
             from: params.from,
             to: params.to,
             method: params.method!,  // ! is correct - validated above

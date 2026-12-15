@@ -17,7 +17,7 @@ import { createKeyPair } from 'streembit-bc-sdk';
 import { createUserAddress, createContractAddress } from 'streembit-bc-sdk';
 import { encodeDeterministic, decodeDeterministicJSON } from 'streembit-bc-sdk';
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
-import { NSkey, TxType, AssetId, ContractLocation, SBRIT_FEE_AMOUNT, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { NSkey, TxType, AssetId, ContractLocation, SBRIT_FEE_AMOUNT, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
 import type { TxSignParam, SignerPublicKey } from 'streembit-bc-types';
 
 interface Signer {
@@ -27,7 +27,7 @@ interface Signer {
 }
 
 function makeSigner(): Signer {
-    const pair = createKeyPair(SCHEME_SECP256K1);
+    const pair = createKeyPair(SCHEME_ED25519_MLDSA65);
     return { pair, publickey: { keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme }, address: createUserAddress(pair) };
 }
 
@@ -38,7 +38,7 @@ function signParam(s: Signer): TxSignParam {
 const signer1 = makeSigner();
 const signer2 = makeSigner();
 const signer3 = makeSigner();
-const CONTRACT = createContractAddress('dist/node/smart-contracts/test/multisig_test_contract.js', signer1.publickey, 1337);
+const CONTRACT = createContractAddress('dist/node/smart-contracts/test/multisig_test_contract.js', signer1.publickey);
 const CODE_HASH = 'ab'.repeat(32);
 const SANDBOX_HASH = 'cd'.repeat(32);
 const RULES = { rules: { notes: 'test rules' } };

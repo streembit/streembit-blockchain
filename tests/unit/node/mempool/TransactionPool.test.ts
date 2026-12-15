@@ -9,17 +9,17 @@ import '../../../../node/src/core/transaction/Transaction';
 import { initTransactionPool, destroyTransactionPool, TX_TIMESTAMP_WINDOW_MS, MULTISIG_TIMESTAMP_WINDOW_MS, timestampWindowMs, type TransactionPool } from '../../../../node/src/mempool/TransactionPool';
 import { createKeyPair, createUserAddress, buildTransferTx, buildContractCallTx, computeTxId } from 'streembit-bc-sdk';
 import eventBus, { EVENTS } from 'streembit-bc-events';
-import { AssetId, TxType, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { AssetId, TxType, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
 import type { Transaction } from 'streembit-bc-types';
 
 // Timestamps inside the pool's admission window: "now" at load plus the sequence, distinct per transaction
 const TIMESTAMP = Date.now();
 const POOL_LIMIT = 10000;
-const SENDER = createUserAddress(createKeyPair(SCHEME_SECP256K1));
-const RECEIVER = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+const SENDER = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
+const RECEIVER = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 
 function tx(sequence: number): Transaction {
-    return buildTransferTx({ chainId: 1337, version: 1, from: SENDER, to: RECEIVER, amount: '1', asset: AssetId.SBRIT, sequence, timestamp: TIMESTAMP + sequence });
+    return buildTransferTx({ from: SENDER, to: RECEIVER, amount: '1', asset: AssetId.SBRIT, sequence, timestamp: TIMESTAMP + sequence });
 }
 
 describe('TransactionPool', () => {
@@ -55,11 +55,11 @@ describe('TransactionPool', () => {
     });
 
     it('refuses a timestamp outside the admission window, past or future, and admits one inside it', async () => {
-        const stale = buildTransferTx({ chainId: 1337, version: 1, from: SENDER, to: RECEIVER, amount: '1', asset: AssetId.SBRIT, sequence: 500, timestamp: Date.now() - TX_TIMESTAMP_WINDOW_MS - 1000 });
+        const stale = buildTransferTx({ from: SENDER, to: RECEIVER, amount: '1', asset: AssetId.SBRIT, sequence: 500, timestamp: Date.now() - TX_TIMESTAMP_WINDOW_MS - 1000 });
         await expect(pool.add(stale)).rejects.toThrow('timestamp out of range');
-        const ahead = buildTransferTx({ chainId: 1337, version: 1, from: SENDER, to: RECEIVER, amount: '1', asset: AssetId.SBRIT, sequence: 501, timestamp: Date.now() + TX_TIMESTAMP_WINDOW_MS + 1000 });
+        const ahead = buildTransferTx({ from: SENDER, to: RECEIVER, amount: '1', asset: AssetId.SBRIT, sequence: 501, timestamp: Date.now() + TX_TIMESTAMP_WINDOW_MS + 1000 });
         await expect(pool.add(ahead)).rejects.toThrow('timestamp out of range');
-        const fresh = buildTransferTx({ chainId: 1337, version: 1, from: SENDER, to: RECEIVER, amount: '1', asset: AssetId.SBRIT, sequence: 502, timestamp: Date.now() - TX_TIMESTAMP_WINDOW_MS + 5000 });
+        const fresh = buildTransferTx({ from: SENDER, to: RECEIVER, amount: '1', asset: AssetId.SBRIT, sequence: 502, timestamp: Date.now() - TX_TIMESTAMP_WINDOW_MS + 5000 });
         await pool.add(fresh);
         expect(pool.size()).toBe(2);
         pool.remove([computeTxId(fresh)]);
@@ -74,7 +74,7 @@ describe('TransactionPool', () => {
         expect(timestampWindowMs(TxType.SBRIT_MINT)).toBe(TX_TIMESTAMP_WINDOW_MS);
 
         // A governance call signed by officers 20 minutes ago is admitted; the same age refuses a transfer
-        const callParams = { chainId: 1337, version: 1, from: SENDER, to: RECEIVER, method: 'publishRules', data: { rules: {} }, codeHash: 'ab'.repeat(32), sandboxHash: 'cd'.repeat(32) };
+        const callParams = { from: SENDER, to: RECEIVER, method: 'publishRules', data: { rules: {} }, codeHash: 'ab'.repeat(32), sandboxHash: 'cd'.repeat(32) };
         const call = buildContractCallTx({ ...callParams, sequence: 600, timestamp: Date.now() - 20 * 60 * 1000 });
         await pool.add(call);
         expect(pool.has(computeTxId(call))).toBe(true);

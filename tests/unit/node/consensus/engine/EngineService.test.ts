@@ -21,7 +21,6 @@ import { initEngineService } from '../../../../../node/src/consensus/engine/Engi
 import { Validator } from '../../../../../node/src/consensus/validators/Validator';
 import { getPeerMesh } from '../../../../../node/src/api/rest/service/PeerMesh';
 import { createApprovedBlock } from '../../../../../node/src/core/block/Block';
-import { ChainId, Version } from '../../../../../node/src/common/services/config';
 import { initCluster } from '../../../../../node/src/common/services/cluster';
 import { initTransactionPool, destroyTransactionPool } from '../../../../../node/src/mempool/TransactionPool';
 import { initTransactionBatcher, destroyTransactionBatcher, getTransactionBatcher } from '../../../../../node/src/mempool/TransactionBatcher';
@@ -29,25 +28,25 @@ import { initRegistry } from '../../../../../node/src/common/services/registry';
 import nodeEvents, { NODE_EVENTS } from '../../../../../node/src/common/services/nodeevents';
 import { logger } from '../../../../../node/src/common/util/logger';
 import { createKeyPair, encodePublicKey, createUserAddress, buildTransferTx, computeTxId, signTransaction, encodeDeterministic, decodeDeterministic } from 'streembit-bc-sdk';
-import { NSkey, AssetId, AccountableNodeStatus, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { NSkey, AssetId, AccountableNodeStatus, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
 import type { Block, Transaction, SignerPublicKey, TxSignParam } from 'streembit-bc-types';
 
 const TIMESTAMP = 1760700000000;
 const PARENT = 'ef'.repeat(32);
-const attestor = createKeyPair(SCHEME_SECP256K1);
+const attestor = createKeyPair(SCHEME_ED25519_MLDSA65);
 const ATTESTOR = createUserAddress(attestor);
-const alice = createKeyPair(SCHEME_SECP256K1);
+const alice = createKeyPair(SCHEME_ED25519_MLDSA65);
 const ALICE = createUserAddress(alice);
-const BOB = createUserAddress(createKeyPair(SCHEME_SECP256K1));
-const CAROL = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+const BOB = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
+const CAROL = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 // The creator of every received block: the ACTIVE Accountable Node 'creator', signing with its registered key
-const creatorKeys = createKeyPair(SCHEME_SECP256K1);
+const creatorKeys = createKeyPair(SCHEME_ED25519_MLDSA65);
 const publicKeyOf = (pair: TxSignParam): SignerPublicKey => ({ keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme });
 // A validator's config must name an Accountable Node peer
 const CREATOR_PEER = { nodeId: 'creator', name: 'Creator Node', roles: ['creator'], baseUrl: 'http://127.0.0.1:19930', publicKey: encodePublicKey(creatorKeys) };
 
 async function transfer(to: string, amount: string, sequence: number): Promise<Transaction> {
-    const unsigned = buildTransferTx({ chainId: ChainId(), version: Version(), from: ALICE, to, amount, asset: AssetId.SBRIT, sequence, timestamp: TIMESTAMP + sequence });
+    const unsigned = buildTransferTx({ from: ALICE, to, amount, asset: AssetId.SBRIT, sequence, timestamp: TIMESTAMP + sequence });
     return signTransaction(unsigned, [alice]);
 }
 

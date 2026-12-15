@@ -6,14 +6,15 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { describe, it, expect, beforeEach, afterEach, afterAll } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment, TEST_GENESIS_TIMESTAMP } from '../../../../setup/testEnv';
-import { createKeyPair, encodePublicKey, decodePublicKey } from 'streembit-bc-sdk';
-import { SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { createKeyPair, encodePublicKey, encodeSecret, decodePublicKey, configuredNetwork, configuredChainId } from 'streembit-bc-sdk';
+import { SCHEME_ED25519_MLDSA65, SCHEME_ED25519, CHAIN_ID, NETWORK_VERSION } from 'streembit-bc-types';
 
 import {
     initConfig,
     resetConfigForTesting,
     GetPeers,
     ChainId,
+    Version,
     GetNodeIdentity,
     Sets,
     SetDeadlineMs,
@@ -29,8 +30,8 @@ const SUITE = 'config-start';
 // Path written by initTestConfig for this suite
 const configPath = path.resolve(__dirname, `../../../../fixtures/${SUITE}-testconfig-runtime.json`);
 
-const CREATOR_PEER = { nodeId: 'creator-1', name: 'creator-1', roles: ['creator'], baseUrl: 'http://127.0.0.1:7001', publicKey: encodePublicKey(createKeyPair(SCHEME_SECP256K1)) };
-const VALIDATOR_PEER = { nodeId: 'validator-0001', name: 'validator-0001', roles: ['validator'], baseUrl: 'http://127.0.0.1:7101', publicKey: encodePublicKey(createKeyPair(SCHEME_SECP256K1)) };
+const CREATOR_PEER = { nodeId: 'creator-1', name: 'creator-1', roles: ['creator'], baseUrl: 'http://127.0.0.1:7001', publicKey: encodePublicKey(createKeyPair(SCHEME_ED25519_MLDSA65)) };
+const VALIDATOR_PEER = { nodeId: 'validator-0001', name: 'validator-0001', roles: ['validator'], baseUrl: 'http://127.0.0.1:7101', publicKey: encodePublicKey(createKeyPair(SCHEME_ED25519_MLDSA65)) };
 /** A peer as the config service returns it: its public key string read into the key object */
 function asLoaded(peer: typeof CREATOR_PEER): unknown {
     return { ...peer, publicKey: decodePublicKey(peer.publicKey) };
@@ -106,6 +107,36 @@ describe('config service at start', () => {
         writeConfigFile(config);
 
         expect(() => start()).toThrow('logLevel');
+    });
+
+    it('registers the network of the config with the SDK; the chain id is the first of the network when the config names none', () => {
+        expect(configuredNetwork()).toBe('devnet');
+        expect(configuredChainId()).toBe(CHAIN_ID.DEVNET_1);
+        expect(ChainId()).toBe(CHAIN_ID.DEVNET_1);
+        expect(Version()).toBe(NETWORK_VERSION.devnet);
+    });
+
+    it('takes the chain id the config names when it is one of the network, and refuses any other', () => {
+        const config = readConfigFile();
+        config.chainId = CHAIN_ID.DEVNET_2;
+        writeConfigFile(config);
+        start();
+        expect(ChainId()).toBe(CHAIN_ID.DEVNET_2);
+        expect(configuredChainId()).toBe(CHAIN_ID.DEVNET_2);
+
+        config.chainId = CHAIN_ID.MAINNET;
+        writeConfigFile(config);
+        expect(() => start()).toThrow('Unknown chain id');
+    });
+
+    it('refuses a node key of a signature scheme the protocol version of the network does not accept', () => {
+        const pair = createKeyPair(SCHEME_ED25519);
+        process.env.PRIVKEY_NODE_001 = encodeSecret(pair);
+        const config = readConfigFile();
+        config.identity.publicKey = encodePublicKey(pair);
+        writeConfigFile(config);
+
+        expect(() => start()).toThrow('is not accepted by protocol version');
     });
 
     it('refuses a peers list that leaves a non-creator node without a creator peer', () => {
@@ -260,11 +291,11 @@ describe('config service policy file', () => {
         expect(GetBootstrapPolicy()).toEqual(file.policy);
     });
 
-    it('registry mode loads the published devnet-2 policy from the installed registry package', () => {
-        editConfig(config => { config.policyMode = 'registry'; config.policyFile = 'devnet-2'; });
+    it('registry mode loads the published devnet-3 policy from the installed registry package', () => {
+        editConfig(config => { config.policyMode = 'registry'; config.policyFile = 'devnet-3'; });
         restart();
         const file = GetBootstrapPolicyFile();
-        expect(file.name).toBe('devnet-2');
+        expect(file.name).toBe('devnet-3');
         expect(file.network).toBe('devnet');
         expect(file.genesisTimestamp).toBe(1795778846000);
         expect(file.policy.validators.map(v => v.validatorId)).toEqual(['validator1', 'validator2']);

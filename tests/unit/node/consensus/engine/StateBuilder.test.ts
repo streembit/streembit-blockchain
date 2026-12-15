@@ -10,11 +10,11 @@ import { StateBuilder } from '../../../../../node/src/consensus/engine/StateBuil
 import { encodeDeterministic, decodeDeterministic, computeTxId } from 'streembit-bc-sdk';
 import { createUserAddress } from 'streembit-bc-sdk';
 import { createKeyPair } from 'streembit-bc-sdk';
-import { NSkey, AssetId, SBRIT_FEE_AMOUNT, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { NSkey, AssetId, SBRIT_FEE_AMOUNT, SCHEME_ED25519_MLDSA65, CHAIN_ID } from 'streembit-bc-types';
 import type { BatchOp } from 'streembit-bc-types';
 
-const ATTESTOR = createUserAddress(createKeyPair(SCHEME_SECP256K1));
-const OTHER = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+const ATTESTOR = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
+const OTHER = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 const ATTESTOR_KEY = NSkey.accountBalance(ATTESTOR, AssetId.SBRIT);
 
 function valueOf(op: BatchOp): string {
@@ -65,7 +65,7 @@ describe('StateBuilder.addTransactionIndex', () => {
     const BLOCK_HASH = 'ab'.repeat(32);
 
     function transfer(from: string, to: string, sequence: number): any {
-        return { type: 'transfer', from, to, amount: '1', asset: AssetId.SBRIT, sequence, timestamp: 1760700000000, salt: 'cd'.repeat(16), chainId: 1337, version: 1, signature: [] };
+        return { type: 'transfer', from, to, amount: '1', asset: AssetId.SBRIT, sequence, timestamp: 1760700000000, salt: 'cd'.repeat(16), chainId: CHAIN_ID.DEVNET_1, version: 1, signature: [] };
     }
 
     it('writes one txid entry per transaction of the block and nothing per address', () => {

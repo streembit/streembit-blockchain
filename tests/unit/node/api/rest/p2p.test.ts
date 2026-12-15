@@ -19,7 +19,7 @@ import { getPeerMesh } from '../../../../../node/src/api/rest/service/PeerMesh';
 import { StateBuilder } from '../../../../../node/src/consensus/engine/StateBuilder';
 import { computeBlockHash, createBlockIndex } from '../../../../../node/src/core/block/Block';
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
-import { NSkey, AssetId, GENESIS_PARENT_HASH, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { NSkey, AssetId, GENESIS_PARENT_HASH, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
 import type { Block, SignerPublicKey, StateDiff, TransactionSignature, TxSignParam } from 'streembit-bc-types';
 import type { FastifyInstance } from 'fastify';
 
@@ -29,7 +29,7 @@ function publicKeyOf(pair: TxSignParam): SignerPublicKey {
 }
 
 /** A signature envelope without a key and without a signature, for a stored block that is only served */
-const NO_SIGNATURE: TransactionSignature = { keysource: 'key', publickey: [], scheme: SCHEME_SECP256K1, signature: [], signaturesource: 'signature' };
+const NO_SIGNATURE: TransactionSignature = { keysource: 'key', publickey: [], scheme: SCHEME_ED25519_MLDSA65, signature: [], signaturesource: 'signature' };
 
 const PORT = 19976;
 const baseUrl = `http://127.0.0.1:${PORT}`;
@@ -110,7 +110,7 @@ describe('The routes of a validator', () => {
     const PORT3 = 19974;
     const baseUrl3 = `http://127.0.0.1:${PORT3}`;
     const CREATOR = 'creator-1';
-    const creator = createKeyPair(SCHEME_SECP256K1);
+    const creator = createKeyPair(SCHEME_ED25519_MLDSA65);
     const CREATOR_PEER = { nodeId: CREATOR, name: 'the Accountable Node', roles: ['creator'], baseUrl: 'http://127.0.0.1:1', publicKey: encodePublicKey(creator) };
     let server: FastifyInstance | null = null;
 
@@ -188,9 +188,9 @@ describe('P2P state diffs and the mirror role', () => {
     const PORT2 = 19975;
     const baseUrl2 = `http://127.0.0.1:${PORT2}`;
     const MIRROR = 'mirror-1';
-    const mirror = createKeyPair(SCHEME_SECP256K1);
-    const ALICE = createUserAddress(createKeyPair(SCHEME_SECP256K1));
-    const BOB = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+    const mirror = createKeyPair(SCHEME_ED25519_MLDSA65);
+    const ALICE = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
+    const BOB = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
     let server: FastifyInstance | null = null;
     let creatorKey: TxSignParam;
 
@@ -211,7 +211,7 @@ describe('P2P state diffs and the mirror role', () => {
 
     /** A one-transaction block at the given height; the timestamp makes the header-only hash unique per height */
     function blockAt(height: number): Block {
-        const tx = buildTransferTx({ chainId: ChainId(), version: Version(), from: ALICE, to: BOB, amount: '1', asset: AssetId.SBRIT, sequence: height, timestamp: 1760700000000 + height });
+        const tx = buildTransferTx({ from: ALICE, to: BOB, amount: '1', asset: AssetId.SBRIT, sequence: height, timestamp: 1760700000000 + height });
         return {
             header: { chainId: ChainId(), version: Version(), txRoot: 'ef'.repeat(32), timestamp: 1760700000000 + height, creatorApproval: { creatorId: SELF, ...NO_SIGNATURE } } as Block['header'],
             transactions: [tx]
@@ -329,7 +329,7 @@ describe('P2P state diffs and the mirror role', () => {
         try {
             const mesh = getPeerMesh();
             mesh.initPeers([
-                { nodeId: 'validator-1', name: 'validator', roles: ['validator'], baseUrl: validatorStub.url, publicKey: publicKeyOf(createKeyPair(SCHEME_SECP256K1)) },
+                { nodeId: 'validator-1', name: 'validator', roles: ['validator'], baseUrl: validatorStub.url, publicKey: publicKeyOf(createKeyPair(SCHEME_ED25519_MLDSA65)) },
                 { nodeId: MIRROR, name: 'read mirror', roles: ['mirror'], baseUrl: mirrorStub.url, publicKey: publicKeyOf(mirror) }
             ], SELF);
 

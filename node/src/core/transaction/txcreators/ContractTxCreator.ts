@@ -86,7 +86,7 @@ export class ContractTxCreator extends TxCreator {
         const deployerPubKey = params.signer;
 
         // Create path-based CID (enables upgrades while keeping same CID)
-        const contractAddress = createContractAddress(filePath, deployerPubKey, chainid);
+        const contractAddress = createContractAddress(filePath, deployerPubKey);
 
         // Initialize empty signature array
         const txSignature: TransactionSignature[] = [];

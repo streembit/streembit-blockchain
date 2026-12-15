@@ -21,7 +21,7 @@ import { logger } from '../../../../../node/src/common/util/logger';
 import { getPeerMesh } from '../../../../../node/src/api/rest/service/PeerMesh';
 import { initBlockTransport, startBlockConsumer, stopBlockConsumer, creatorContact } from '../../../../../node/src/net/http/HttpBlockTransport';
 import { encodeDeterministicJSON, createKeyPair, encodePublicKey, sign, sha256, utf8ToBytes, bytesToHex } from 'streembit-bc-sdk';
-import { NSkey, GENESIS_PARENT_HASH, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { NSkey, GENESIS_PARENT_HASH, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
 import type { SignerPublicKey, TxSignParam } from 'streembit-bc-types';
 
 const publicKeyOf = (pair: TxSignParam): SignerPublicKey => ({ keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme });
@@ -39,7 +39,7 @@ describe('HttpBlockTransport - a validator reports its Accountable Node unreacha
     const CREATOR = 'creator0001';
     const LATEST_PATH = '/p2p/latest';
     const SYNC_POLL_INTERVAL_MS = 5_000;
-    const creatorKeys = createKeyPair(SCHEME_SECP256K1);
+    const creatorKeys = createKeyPair(SCHEME_ED25519_MLDSA65);
     let server: Server;
     let url = '';
     // When false the stub refuses the tip query with 500; when true it answers a signed tip at height 0 (nothing to catch up)

@@ -21,15 +21,15 @@ import { computeBlockHash } from '../../../../node/src/core/block/Block';
 import { ChainId, Version } from '../../../../node/src/common/services/config';
 import eventBus, { EVENTS } from 'streembit-bc-events';
 import { createKeyPair, createUserAddress, buildTransferTx, computeTxId, encodeDeterministic, decodeDeterministic, decodeDeterministicJSON } from 'streembit-bc-sdk';
-import { NSkey, AssetId, SBRIT_FEE_AMOUNT, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { NSkey, AssetId, SBRIT_FEE_AMOUNT, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
 import type { BatchOp, Block, StateDiff, Transaction, TransferTransaction, SetAttestation, BalanceChange } from 'streembit-bc-types';
 
 const TIMESTAMP = 1760700000000;
-const attestor = createKeyPair(SCHEME_SECP256K1);
+const attestor = createKeyPair(SCHEME_ED25519_MLDSA65);
 const ATTESTOR = createUserAddress(attestor);
 
 function newAddress(): string {
-    return createUserAddress(createKeyPair(SCHEME_SECP256K1));
+    return createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 }
 
 function bytes(text: string): Uint8Array {
@@ -68,7 +68,7 @@ function countingStore(db: KVDatabase): { db: KVDatabase; reads: () => number } 
 }
 
 function transferTx(from: string, to: string, amount: string, sequence: number): TransferTransaction {
-    return buildTransferTx({ chainId: ChainId(), version: Version(), from, to, amount, asset: AssetId.SBRIT, sequence, timestamp: TIMESTAMP });
+    return buildTransferTx({ from, to, amount, asset: AssetId.SBRIT, sequence, timestamp: TIMESTAMP });
 }
 
 function attestationOf(txs: Transaction[]): SetAttestation {
@@ -77,7 +77,7 @@ function attestationOf(txs: Transaction[]): SetAttestation {
 
 function blockOf(txs: Transaction[], height: number): Block {
     return {
-        header: { chainId: ChainId(), version: Version(), txRoot: 'ef'.repeat(32), timestamp: TIMESTAMP + height, parentHash: 'ef'.repeat(32), attestation: attestationOf(txs), creatorApproval: { creatorId: 'test-node', keysource: 'key', publickey: [], scheme: SCHEME_SECP256K1, signature: [], signaturesource: 'signature' } } as Block['header'],
+        header: { chainId: ChainId(), version: Version(), txRoot: 'ef'.repeat(32), timestamp: TIMESTAMP + height, parentHash: 'ef'.repeat(32), attestation: attestationOf(txs), creatorApproval: { creatorId: 'test-node', keysource: 'key', publickey: [], scheme: SCHEME_ED25519_MLDSA65, signature: [], signaturesource: 'signature' } } as Block['header'],
         transactions: txs
     };
 }

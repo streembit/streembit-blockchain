@@ -14,10 +14,10 @@ import { serializeForSigning } from 'streembit-bc-sdk';
 import { createKeyPair } from 'streembit-bc-sdk';
 import { createUserAddress, createContractAddress } from 'streembit-bc-sdk';
 import { encodeDeterministicJSON } from 'streembit-bc-sdk';
-import { TxType, AssetId, ContractLocation, SBRIT_FEE_AMOUNT, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { TxType, AssetId, ContractLocation, SBRIT_FEE_AMOUNT, SCHEME_ED25519_MLDSA65, CHAIN_ID } from 'streembit-bc-types';
 import type { ContractCallTransaction, TransactionSignature, TxSignParam } from 'streembit-bc-types';
 
-const CONTRACT_ADDRESS = createContractAddress('dist/node/smart-contracts/test/multisig_test_contract.js', createKeyPair(SCHEME_SECP256K1), 1337);
+const CONTRACT_ADDRESS = createContractAddress('dist/node/smart-contracts/test/multisig_test_contract.js', createKeyPair(SCHEME_ED25519_MLDSA65));
 
 interface Signer {
     pair: TxSignParam;
@@ -25,7 +25,7 @@ interface Signer {
 }
 
 function makeSigner(): Signer {
-    const pair = createKeyPair(SCHEME_SECP256K1);
+    const pair = createKeyPair(SCHEME_ED25519_MLDSA65);
     return {
         pair,
         address: createUserAddress(pair)
@@ -43,7 +43,7 @@ function signParam(signer: Signer): TxSignParam {
 function makeUnsignedTx(from: string, data: object = { to: 'SRecipient', amount: '1' }): ContractCallTransaction {
     return {
         version: 1,
-        chainId: 1337,
+        chainId: CHAIN_ID.DEVNET_1,
         type: TxType.CONTRACT_CALL,
         from,
         to: CONTRACT_ADDRESS,
@@ -143,7 +143,7 @@ describe('ContractCallTxCreator multisig signing and assembly', () => {
 
     it('rejects a signature entry without a public key', async () => {
         const unsignedTx = makeUnsignedTx(officer1.address);
-        const bad: TransactionSignature = { keysource: 'key', publickey: [], scheme: SCHEME_SECP256K1, signature: ['FF'], signaturesource: 'signature' };
+        const bad: TransactionSignature = { keysource: 'key', publickey: [], scheme: SCHEME_ED25519_MLDSA65, signature: ['FF'], signaturesource: 'signature' };
         await expect(creator.combineTxWithSigs(unsignedTx, [bad])).rejects.toThrow('missing or invalid publickey');
     });
 

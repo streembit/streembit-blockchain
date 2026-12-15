@@ -13,11 +13,10 @@ import { initializeContractServiceHandlers } from '../../../../node/src/core/con
 import { dec } from '../../../../node/src/common/services/decimal';
 import * as contract from '../../../../node/smart-contracts/sbritsell/external_payment_v1';
 import { attestIdentity, revokeIdentity } from '../../../../node/smart-contracts/governance/governance_v1';
-import { NSkey, TxType, AssetId, ContractFiles, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { NSkey, TxType, AssetId, ContractFiles, SCHEME_ED25519_MLDSA65, CHAIN_ID } from 'streembit-bc-types';
 import type { Transaction, BatchOp, BalanceChange, ContractMethodResult, SaleRecord, LookupRequest, ExternalPaymentLimits, ExternalPaymentObservation, ExternalPaymentOutput, TxSignParam, SignerPublicKey, TransactionSignature } from 'streembit-bc-types';
 import { createKeyPair, createUserAddress, createContractAddress, encodeDeterministic, decodeDeterministic, decodeDeterministicJSON, buildContractCallTx, signTransaction, base58checkEncode, signSaleAcceptance, verifySaleAcceptance } from 'streembit-bc-sdk';
 
-const CHAIN_ID = 1337;
 const T0 = 1_700_000_000_000;
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -34,7 +33,7 @@ const LIMITS: ExternalPaymentLimits = {
 interface Key { pair: TxSignParam; publicKey: SignerPublicKey; address: string }
 
 function key(): Key {
-    const pair = createKeyPair(SCHEME_SECP256K1);
+    const pair = createKeyPair(SCHEME_ED25519_MLDSA65);
     const publicKey: SignerPublicKey = { keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme };
     return { pair, publicKey, address: createUserAddress(publicKey) };
 }
@@ -45,8 +44,8 @@ const applicant = key();
 const seller = key();
 const otherSeller = key();
 const buyer = key();
-const CID = createContractAddress(ContractFiles.EXTERNAL_PAYMENT, deployer.publicKey, CHAIN_ID);
-const GOVERNANCE = createContractAddress(ContractFiles.GOVERNANCE, deployer.publicKey, CHAIN_ID);
+const CID = createContractAddress(ContractFiles.EXTERNAL_PAYMENT, deployer.publicKey);
+const GOVERNANCE = createContractAddress(ContractFiles.GOVERNANCE, deployer.publicKey);
 const RECORD_HASH = 'ab'.repeat(32);
 
 /** A distinct well-formed testnet legacy address per index (testnet P2PKH version byte) */
@@ -163,13 +162,13 @@ let sequence = 0;
 /** A seller's call: the engine has already checked its signature, the contract reads from, timestamp, sequence */
 function sellerTx(from: Key, timestamp: number): Transaction {
     sequence += 1;
-    return { type: TxType.CONTRACT_CALL, chainId: CHAIN_ID, version: 1, from: from.address, to: CID, amount: '0', asset: AssetId.SBRIT, sequence, timestamp, salt: 'a1b2c3d4e5f60718a1b2c3d4e5f60718', signature: [] } as unknown as Transaction;
+    return { type: TxType.CONTRACT_CALL, chainId: CHAIN_ID.DEVNET_1, version: 1, from: from.address, to: CID, amount: '0', asset: AssetId.SBRIT, sequence, timestamp, salt: 'a1b2c3d4e5f60718a1b2c3d4e5f60718', signature: [] } as unknown as Transaction;
 }
 
 /** A call the contract verifies itself: signed with the given keys, from the first key's address */
 async function signedTx(signers: Key[], method: string, data: Record<string, unknown>, timestamp: number, to: string = CID): Promise<Transaction> {
     sequence += 1;
-    const tx = buildContractCallTx({ chainId: CHAIN_ID, version: 1, from: signers[0].address, to, method, data, codeHash: 'ab'.repeat(32), sandboxHash: 'cd'.repeat(32), sequence, timestamp });
+    const tx = buildContractCallTx({ from: signers[0].address, to, method, data, codeHash: 'ab'.repeat(32), sandboxHash: 'cd'.repeat(32), sequence, timestamp });
     return signTransaction(tx, signers.map(s => s.pair));
 }
 
@@ -189,7 +188,7 @@ async function revoke(who: Key, signers: Key[] = [accountableNode]): Promise<Con
  * it, deriving the credited address from the key. The contract's accept takes the fields and the signature apart.
  */
 async function acceptanceFor(saleId: string, who: Key, refund: string): Promise<{ acceptance: Record<string, string>; signature: TransactionSignature }> {
-    const signed = await signSaleAcceptance({ chainId: CHAIN_ID, cid: CID, saleId, btcRefundAddress: refund }, who.pair);
+    const signed = await signSaleAcceptance({ cid: CID, saleId, btcRefundAddress: refund }, who.pair);
     expect(signed.buyerAddress).toBe(who.address);
     expect(verifySaleAcceptance(signed)).toBe(true);
     const { signature, buyerAddress, buyerPublicKey, btcRefundAddress } = signed;

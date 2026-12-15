@@ -20,12 +20,12 @@ import * as Store from '../../../../../node/src/storage/index';
 import { setTimeout as sleep } from 'node:timers/promises';
 import eventBus, { EVENTS } from 'streembit-bc-events';
 import { createKeyPair, createUserAddress, buildTransferTx, computeTxId, encodePublicKey } from 'streembit-bc-sdk';
-import { AssetId, NSkey, TxType, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { AssetId, NSkey, TxType, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
 import type { SetAttestation, SignerPublicKey, Transaction, TxSignParam } from 'streembit-bc-types';
 import type { LatestReply } from '../../../../../node/src/api/rest/messages/p2p';
 
-const SENDER = createUserAddress(createKeyPair(SCHEME_SECP256K1));
-const RECEIVER = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+const SENDER = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
+const RECEIVER = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 const PARENT = 'ab'.repeat(32);
 const EMPTY_SETS = { attested: 0, failed: 0 };
 /** The public key of a pair, alone */
@@ -33,10 +33,10 @@ function publicKeyOf(pair: TxSignParam): SignerPublicKey {
     return { keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme };
 }
 
-const KEY = publicKeyOf(createKeyPair(SCHEME_SECP256K1));
+const KEY = publicKeyOf(createKeyPair(SCHEME_ED25519_MLDSA65));
 
 function tx(sequence: number): Transaction {
-    return buildTransferTx({ chainId: 1337, version: 1, from: SENDER, to: RECEIVER, amount: '1', asset: AssetId.SBRIT, sequence, timestamp: 1760700000000 + sequence });
+    return buildTransferTx({ from: SENDER, to: RECEIVER, amount: '1', asset: AssetId.SBRIT, sequence, timestamp: 1760700000000 + sequence });
 }
 
 /** The ids the pool would have computed at admission */
@@ -95,7 +95,7 @@ describe('NetworkValidatorProvider - availability transitions', () => {
     });
 
     it('checkAttestation refuses an attestation signed with a key other than the registered one', async () => {
-        const keys = createKeyPair(SCHEME_SECP256K1);
+        const keys = createKeyPair(SCHEME_ED25519_MLDSA65);
         const registered = new NetworkValidatorProvider({ id: 'v1', publicKeys: [publicKeyOf(keys)] }, 'http://127.0.0.1:11');
         const validator = new Validator('v1', keys);
         const set = [tx(1)];
@@ -103,7 +103,7 @@ describe('NetworkValidatorProvider - availability transitions', () => {
         const good = await validator.signSet(3, PARENT, [{ txid: computeTxId(set[0]), valid: true }]);
         expect(registered.checkAttestation(request, good)).toEqual(good);
 
-        const other = createKeyPair(SCHEME_SECP256K1);
+        const other = createKeyPair(SCHEME_ED25519_MLDSA65);
         const otherKey = await new Validator('v1', other).signSet(3, PARENT, [{ txid: computeTxId(set[0]), valid: true }]);
         expect(() => registered.checkAttestation(request, otherKey)).toThrow('key other than its registered one');
         expect(() => registered.checkAttestation(request, { ...good, validatorId: 'v2' })).toThrow('names validator v2');
@@ -395,7 +395,7 @@ describe('ValidatorManager - an excluded validator returns once a probe shows it
 
 describe('ValidatorService - a refresh requested during a refresh runs once more', () => {
     const SUITE = 'validator-service-refresh';
-    const keys = ['v1', 'v2', 'v3'].map(() => createKeyPair(SCHEME_SECP256K1));
+    const keys = ['v1', 'v2', 'v3'].map(() => createKeyPair(SCHEME_ED25519_MLDSA65));
     const ids = ['v1', 'v2', 'v3'];
 
     async function registerActive(count: number): Promise<void> {

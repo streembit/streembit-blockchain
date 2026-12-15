@@ -18,11 +18,11 @@ import {
     verifyMintSchedule
 } from '../../../../../node/src/core/mint/util';
 import type { MintRecipients } from '../../../../../node/src/core/mint/util';
-import { NSkey, MintReward, TxType, SYSTEM_MINT_ADDRESS, AssetId, AccountableNodeStatus, MINT_MAX_SUPPLY, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { NSkey, MintReward, TxType, SYSTEM_MINT_ADDRESS, AssetId, AccountableNodeStatus, MINT_MAX_SUPPLY, SCHEME_ED25519_MLDSA65, CHAIN_ID } from 'streembit-bc-types';
 import type { MintRuleset, MintTx, SignerPublicKey } from 'streembit-bc-types';
 
 function newPublicKey(): SignerPublicKey {
-    const pair = createKeyPair(SCHEME_SECP256K1);
+    const pair = createKeyPair(SCHEME_ED25519_MLDSA65);
     return { keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme };
 }
 
@@ -60,7 +60,7 @@ const recipients: MintRecipients = {
 function makeMintTx(epochId: number, timestamp: number, issuedTotal: string, allocations: MintTx['allocations']): MintTx {
     return {
         version: 1,
-        chainId: 1337,
+        chainId: CHAIN_ID.DEVNET_1,
         type: TxType.SBRIT_MINT,
         from: SYSTEM_MINT_ADDRESS,
         to: SYSTEM_MINT_ADDRESS,

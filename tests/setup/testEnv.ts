@@ -12,9 +12,13 @@
 import * as path from 'path';
 import * as fs from 'fs';
 import { initConfig, resetConfigForTesting } from '../../node/src/common/services/config';
-import { createKeyPair, encodePublicKey, encodeSecret } from 'streembit-bc-sdk';
-import { SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { configureNetwork, createKeyPair, encodePublicKey, encodeSecret } from 'streembit-bc-sdk';
+import { SCHEME_ED25519_MLDSA65, CHAIN_ID } from 'streembit-bc-types';
 import { initLogger, TLogSink } from '../../node/src/common/util/logger';
+
+// The test environment is the devnet. It is registered when this module loads, so a test file can build addresses
+// and transactions at its top, before its config is loaded; loading a config registers the network of that config.
+configureNetwork('devnet');
 
 // Store generated keypairs for reuse during test session
 interface TestKeypairs {
@@ -43,7 +47,7 @@ function generateTestKeypairs(): TestKeypairs {
 
 /** A new key pair of the test scheme as its two strings: the secret string of .env and the public key string of a config */
 function generateKeyStrings(): { privateKey: string; publicKey: string } {
-    const pair = createKeyPair(SCHEME_SECP256K1);
+    const pair = createKeyPair(SCHEME_ED25519_MLDSA65);
     return { privateKey: encodeSecret(pair), publicKey: encodePublicKey(pair) };
 }
 
@@ -105,7 +109,7 @@ function createPolicyFile(keypairs: TestKeypairs, policyPath: string): void {
     const policyFile = {
         name: path.basename(policyPath, '.json'),
         network: "devnet",
-        chainId: 1337,
+        chainId: CHAIN_ID.DEVNET_1,
         genesisTimestamp: TEST_GENESIS_TIMESTAMP,
         policy: {
             accountableNode: { nodeId: "test-node", publicKey: keypairs.node001.publicKey },
@@ -132,10 +136,9 @@ function createRuntimeConfigFile(keypairs: TestKeypairs, configPath: string, ove
         createPolicyFile(keypairs, policyFilePath(configPath));
     }
 
+    // No chain id: the config service registers the first chain of the network
     const config = {
-        version: 1,
         network,
-        chainId: 1337,
         dataDir: "./data/test",
         identity: {
             nodeId: "test-node",

@@ -10,15 +10,14 @@ import '../../../../../node/src/core/transaction/Transaction';
 import * as Store from '../../../../../node/src/storage/index';
 import { Validator } from '../../../../../node/src/consensus/validators/Validator';
 import { computeSetAttestationHash, verifySetAttestation } from '../../../../../node/src/core/block/Block';
-import { ChainId, Version } from '../../../../../node/src/common/services/config';
 import { createKeyPair, createUserAddress, buildTransferTx, computeTxId, verify, signTransaction, samePublicKey, encodeDeterministic } from 'streembit-bc-sdk';
-import { AssetId, NSkey, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { AssetId, NSkey, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
 import type { SetVerdict, Transaction } from 'streembit-bc-types';
 
 const PARENT = 'cd'.repeat(32);
-const senderKeys = createKeyPair(SCHEME_SECP256K1);
+const senderKeys = createKeyPair(SCHEME_ED25519_MLDSA65);
 const SENDER = createUserAddress(senderKeys);
-const RECEIVER = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+const RECEIVER = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 
 /** The Base32 text with its first character changed: still Base32, another value */
 function changed(text: string): string {
@@ -26,12 +25,12 @@ function changed(text: string): string {
 }
 
 async function tx(sequence: number, amount: string = '2'): Promise<Transaction> {
-    const unsigned = buildTransferTx({ chainId: ChainId(), version: Version(), from: SENDER, to: RECEIVER, amount, asset: AssetId.SBRIT, sequence, timestamp: 1760700000000 + sequence });
+    const unsigned = buildTransferTx({ from: SENDER, to: RECEIVER, amount, asset: AssetId.SBRIT, sequence, timestamp: 1760700000000 + sequence });
     return signTransaction(unsigned, [senderKeys]);
 }
 
 describe('Validator - set attestation', () => {
-    const keys = createKeyPair(SCHEME_SECP256K1);
+    const keys = createKeyPair(SCHEME_ED25519_MLDSA65);
     const validator = new Validator('validator1', keys);
     const verdicts: SetVerdict[] = [{ txid: 'aa'.repeat(32), valid: true }, { txid: 'bb'.repeat(32), valid: false }];
 
@@ -57,7 +56,7 @@ describe('Validator - set attestation', () => {
 
     it('verifySetAttestation refuses a changed verdict, parent, set number, signature or key', async () => {
         const attestation = await validator.signSet(7, PARENT, verdicts);
-        const other = createKeyPair(SCHEME_SECP256K1);
+        const other = createKeyPair(SCHEME_ED25519_MLDSA65);
 
         expect(verifySetAttestation({ ...attestation, verdicts: [{ ...verdicts[0], valid: false }, verdicts[1]] })).toBe(false);
         expect(verifySetAttestation({ ...attestation, verdicts: [verdicts[1], verdicts[0]] })).toBe(false);

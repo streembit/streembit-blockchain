@@ -22,7 +22,7 @@ import { initRegistry, getCurrentNodeIdentity, getCurrentNodeKey } from '../../.
 import { createKeyPair, encodePublicKey } from 'streembit-bc-sdk';
 import { createUserAddress, createContractAddress } from 'streembit-bc-sdk';
 import { encodeDeterministic, encodeDeterministicJSON } from 'streembit-bc-sdk';
-import { NSkey, ContractLocation, SCHEME_SECP256K1, TxType } from 'streembit-bc-types';
+import { NSkey, ContractLocation, SCHEME_ED25519_MLDSA65, TxType } from 'streembit-bc-types';
 import type { ContractCallTransaction, TxSignParam, SignerPublicKey, NodeIdentity, PendingMultisigTx, TransactionSignature, MultisigCreateRequest, MultisigSignatureUpload, MultisigSubmission } from 'streembit-bc-types';
 import type { FastifyInstance } from 'fastify';
 
@@ -43,7 +43,7 @@ interface PublicAnswer {
 }
 
 function makeSigner(): TxSignParam {
-    return createKeyPair(SCHEME_SECP256K1);
+    return createKeyPair(SCHEME_ED25519_MLDSA65);
 }
 
 /** The public key of a pair, alone */
@@ -128,7 +128,7 @@ describe('Multisig routes', () => {
         Store.configureStorage(db);
 
         senderAddress = createUserAddress(identity.publicKey);
-        contract = createContractAddress('dist/node/smart-contracts/test/multisig_test_contract.js', identity.publicKey, 1337);
+        contract = createContractAddress('dist/node/smart-contracts/test/multisig_test_contract.js', identity.publicKey);
         await seedContract(contract, [publicKeyOf(sender), publicKeyOf(signer2), publicKeyOf(signer3)], senderAddress);
 
         server = buildExternalServer();

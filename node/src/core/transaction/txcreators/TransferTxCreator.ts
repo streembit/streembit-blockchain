@@ -16,7 +16,6 @@ import { AssetId } from 'streembit-bc-types';
 // Import services - all verified to exist
 import { validateAmount, buildTransferTx } from 'streembit-bc-sdk';
 import { dec } from '../../../common/services/decimal';
-import { ChainId, Version } from '../../../common/services/config';
 import { getSequence } from '../../account/Account';
 
 
@@ -40,10 +39,8 @@ export class TransferTxCreator extends TxCreator {
         // Fetch current sequence from blockchain state and increment
         const currentSequence = await getSequence(params.from);
 
-        // The SDK assembles the transfer; chain id, version and sequence come from the node's state
+        // The SDK assembles the transfer with the chain id and the version of the registered network; the sequence comes from the node's state
         const transaction = buildTransferTx({
-            chainId: ChainId(),
-            version: Version(),
             from: params.from,
             to: params.to,
             amount: params.amount,

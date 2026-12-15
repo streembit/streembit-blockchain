@@ -12,7 +12,7 @@ import * as Store from '../../../../node/src/storage/index';
 import { ContractCallTxCreator } from '../../../../node/src/core/transaction/txcreators/ContractCallTxCreator';
 import { serializeForSigning, createKeyPair, encodePublicKey, samePublicKey, createUserAddress, createContractAddress, encodeDeterministicJSON, blake2b256, bytesToHex, hexToBytes, pendingTxId } from 'streembit-bc-sdk';
 import { createPending, createPendingSigned, getPending, listPending, addSignature, isThresholdReached, isPendingExpired, collectedSignatures, markSubmitted, markStale, expireOverduePending, PENDING_MULTISIG_TTL_MS } from '../../../../node/src/coordinator/pendingstore';
-import { NSkey, TxType, AssetId, ContractLocation, ContractFiles, SBRIT_FEE_AMOUNT, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { NSkey, TxType, AssetId, ContractLocation, ContractFiles, SBRIT_FEE_AMOUNT, SCHEME_ED25519_MLDSA65, CHAIN_ID } from 'streembit-bc-types';
 import type { BootstrapCallTx, BootstrapPolicy, ContractCallTransaction, TxSignParam, SignerPublicKey } from 'streembit-bc-types';
 
 interface Signer {
@@ -22,7 +22,7 @@ interface Signer {
 }
 
 function makeSigner(): Signer {
-    const pair = createKeyPair(SCHEME_SECP256K1);
+    const pair = createKeyPair(SCHEME_ED25519_MLDSA65);
     const key: SignerPublicKey = { keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme };
     return { key, pair, address: createUserAddress(key) };
 }
@@ -39,7 +39,7 @@ const v2 = makeSigner();
 const v3 = makeSigner();
 const v4 = makeSigner();
 const outsider = makeSigner();
-const AN_CONTRACT = createContractAddress(ContractFiles.ACCOUNTABLE_NODE, an.key, 1337);
+const AN_CONTRACT = createContractAddress(ContractFiles.ACCOUNTABLE_NODE, an.key);
 
 const POLICY: BootstrapPolicy = {
     accountableNode: { nodeId: 'test-node', publicKey: an.key },
@@ -56,7 +56,7 @@ const POLICY: BootstrapPolicy = {
 function approvalTx(from: string, sequence: number, timestamp: number = NOW, data: object = { nodeId: 'test-node' }): BootstrapCallTx {
     return {
         version: 1,
-        chainId: 1337,
+        chainId: CHAIN_ID.DEVNET_1,
         type: TxType.BOOTSTRAP_CALL,
         from,
         to: AN_CONTRACT,

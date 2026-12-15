@@ -9,7 +9,7 @@ import { createUserAddress } from 'streembit-bc-sdk';
 import { ChainId, GetBootstrapPolicy } from '../../../../../node/src/common/services/config';
 import { initRegistry, getCurrentNodeKey } from '../../../../../node/src/common/services/registry';
 import { AssetId, NSkey, ContractFiles, ContractLocation, type ContractMetadata, type BootstrapCompletion } from 'streembit-bc-types';
-import { TxType, AccountableNodeStatus, SCHEME_SECP256K1, type Transaction, type TxSignParam } from 'streembit-bc-types';
+import { TxType, AccountableNodeStatus, SCHEME_ED25519_MLDSA65, CHAIN_ID, type Transaction, type TxSignParam } from 'streembit-bc-types';
 import { configureStorage, makeStorage, put, del } from '../../../../../node/src/storage/index';
 
 describe('Transaction module', () => {
@@ -40,7 +40,7 @@ describe('Transaction module', () => {
             const fromAddress = createUserAddress(identity);
 
             // Create a different address for "to"
-            const toAddress = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+            const toAddress = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 
             const tx = await createTransaction({
                 type: 'transfer',
@@ -113,7 +113,7 @@ describe('Transaction module', () => {
         it('should validate a properly formed transfer transaction', async () => {
             const identity = await getCurrentNodeKey();
             const fromAddress = createUserAddress(identity);
-            const toAddress = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+            const toAddress = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 
             const tx = await createTransaction({
                 type: 'transfer',
@@ -131,14 +131,14 @@ describe('Transaction module', () => {
 
         describe('contract deployment - signed by the Accountable Node', () => {
             it('refuses a deployment by a signer that is not an Accountable Node', async () => {
-                const key = createKeyPair(SCHEME_SECP256K1);
+                const key = createKeyPair(SCHEME_ED25519_MLDSA65);
                 const from = createUserAddress(key);
                 const tx = await createTransaction({ type: TxType.CONTRACT, from, to: from, signer: key, contractCodePath: ContractFiles.EXTERNAL_PAYMENT });
                 await expect(validateTransaction(tx)).rejects.toThrow('is not an Accountable Node');
             });
 
             it('accepts a deployment signed by the ACTIVE Accountable Node', async () => {
-                const key = createKeyPair(SCHEME_SECP256K1);
+                const key = createKeyPair(SCHEME_ED25519_MLDSA65);
                 const from = createUserAddress(key);
                 await put(NSkey.accountableNodeList(), Buffer.from(JSON.stringify(['deployer-node'])));
                 await put(NSkey.accountableNodeData('deployer-node'), Buffer.from(JSON.stringify({ nodeId: 'deployer-node', status: AccountableNodeStatus.ACTIVE, publicKeys: [{ keysource: key.keysource, publickey: key.publickey, scheme: key.scheme }], deposit: { amount: '0', depositFrom: from } })));
@@ -157,7 +157,7 @@ describe('Transaction module', () => {
         it('should generate a valid 64-character hex txid', async () => {
             const identity = await getCurrentNodeKey();
             const fromAddress = createUserAddress(identity);
-            const toAddress = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+            const toAddress = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 
             const tx = await createTransaction({
                 type: 'transfer',
@@ -177,7 +177,7 @@ describe('Transaction module', () => {
         it('should generate same txid for same transaction', async () => {
             const identity = await getCurrentNodeKey();
             const fromAddress = createUserAddress(identity);
-            const toAddress = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+            const toAddress = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 
             const tx = await createTransaction({
                 type: 'transfer',
@@ -197,7 +197,7 @@ describe('Transaction module', () => {
         it('should generate different txids for different amounts', async () => {
             const identity = await getCurrentNodeKey();
             const fromAddress = createUserAddress(identity);
-            const toAddress = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+            const toAddress = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 
             const tx1 = await createTransaction({
                 type: 'transfer',
@@ -225,7 +225,7 @@ describe('Transaction module', () => {
         it('should serialize and deserialize transaction', async () => {
             const identity = await getCurrentNodeKey();
             const fromAddress = createUserAddress(identity);
-            const toAddress = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+            const toAddress = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 
             const tx = await createTransaction({
                 type: 'transfer',
@@ -253,7 +253,7 @@ describe('Transaction module', () => {
         it('should parse valid transaction JSON', () => {
             const json = {
                 version: 1,
-                chainId: 1337,
+                chainId: CHAIN_ID.DEVNET_1,
                 type: TxType.TRANSFER,
                 from: 'addr1',
                 to: 'addr2',
@@ -279,7 +279,7 @@ describe('Transaction module', () => {
     });
 
     describe('validateTransactionOnState - the verdict check of a set', () => {
-        const toAddress = createUserAddress(createKeyPair(SCHEME_SECP256K1));
+        const toAddress = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 
         async function transferFromIdentity(amount: string): Promise<{ tx: Transaction; from: string }> {
             const identity = await getCurrentNodeKey();
@@ -319,7 +319,7 @@ describe('Transaction module', () => {
         beforeAll(async () => {
             const policy = GetBootstrapPolicy();
             await put(NSkey.bootstrapPolicy(), Buffer.from(JSON.stringify(policy)));
-            contract = createContractAddress(ContractFiles.VALIDATOR, policy.accountableNode.publicKey, ChainId());
+            contract = createContractAddress(ContractFiles.VALIDATOR, policy.accountableNode.publicKey);
             const meta: ContractMetadata = { type: 'contract', cid: contract, filePath: ContractFiles.VALIDATOR, deployer: 'test', location: ContractLocation.FS, codeHash: 'ab'.repeat(32), sandboxHash: 'cd'.repeat(32), versions: [] };
             await put(NSkey.accountMeta(contract), Buffer.from(JSON.stringify(meta)));
             validatorKey = { ...policy.validators[0].publicKey, keysecret: decodeSecret(process.env.PRIVKEY_VALIDATOR_0001 as string).keysecret };
@@ -351,7 +351,7 @@ describe('Transaction module', () => {
         });
 
         it('refuses a sender that is not in the bootstrap policy', async () => {
-            const outsider = createKeyPair(SCHEME_SECP256K1);
+            const outsider = createKeyPair(SCHEME_ED25519_MLDSA65);
             const tx = await bootstrapCall('register', outsider);
             await expect(validateTransaction(tx)).rejects.toThrow('sent by the bootstrap policy Accountable Node or a bootstrap policy validator');
         });

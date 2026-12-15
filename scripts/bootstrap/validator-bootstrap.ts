@@ -32,7 +32,7 @@ import { logger } from '../../node/src/common/util/logger';
 import { BootstrapCallTxCreator } from '../../node/src/core/transaction/txcreators/BootstrapCallTxCreator';
 import { ContractCallTxCreator } from '../../node/src/core/transaction/txcreators/ContractCallTxCreator';
 import { listPendingAt, uploadSignatureAt } from '../../node/src/api/rest/service/MultisigClient';
-import { ChainId, GetNodeIdentity, GetBootstrapPolicy, GetPeerByNodeId } from '../../node/src/common/services/config';
+import { GetNodeIdentity, GetBootstrapPolicy, GetPeerByNodeId } from '../../node/src/common/services/config';
 import * as Store from '../../node/src/storage/index';
 import { NSkey, ContractFiles, TxType, AccountableNodeStatus } from 'streembit-bc-types';
 import type { BootstrapPolicy, BootstrapCompletion, ValidatorData, AccountableNodeData, PendingMultisigTx, TxSignParam } from 'streembit-bc-types';
@@ -152,7 +152,7 @@ async function RegisterValidator(key: ValidatorKey, policy: BootstrapPolicy): Pr
     }
 
     console.log(`\nRegistering validator ${key.validatorId}...`);
-    const validatorContract = createContractAddress(ContractFiles.VALIDATOR, policy.accountableNode.publicKey, ChainId());
+    const validatorContract = createContractAddress(ContractFiles.VALIDATOR, policy.accountableNode.publicKey);
     const tx = await new BootstrapCallTxCreator().createTx({ type: TxType.BOOTSTRAP_CALL, from: key.address, to: validatorContract, amount: '0', asset: 'SBRIT', method: 'register', data: { validatorId: key.validatorId, signing_pubkey: encodePublicKey(key.signer) }, signer: key.signer });
 
     configureApi(peer.baseUrl);
@@ -169,7 +169,7 @@ async function RegisterValidator(key: ValidatorKey, policy: BootstrapPolicy): Pr
  */
 async function approvalRequestRefusal(record: PendingMultisigTx, key: ValidatorKey, policy: BootstrapPolicy): Promise<string | null> {
     const tx = record.unsignedTx;
-    const accountableNodeContract = createContractAddress(ContractFiles.ACCOUNTABLE_NODE, policy.accountableNode.publicKey, ChainId());
+    const accountableNodeContract = createContractAddress(ContractFiles.ACCOUNTABLE_NODE, policy.accountableNode.publicKey);
     const sender = policy.validators.find(v => v.validatorId === policy.approvalSender);
     if (tx.type !== TxType.BOOTSTRAP_CALL || tx.method !== 'approveApplication' || tx.to !== accountableNodeContract) {
         return `not an approveApplication bootstrap call to the Accountable Node contract ${accountableNodeContract}`;

@@ -10,7 +10,7 @@ import { describe, it, expect, beforeAll, afterAll, mock } from '../../../helper
 import { setupTests, cleanupTestEnvironment } from '../../../setup/testEnv';
 import * as Store from '../../../../node/src/storage/index';
 import eventBus, { EVENTS } from 'streembit-bc-events';
-import { NSkey, TxType, ContractFiles, SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { NSkey, TxType, ContractFiles, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
 import type { LookupRequest, ContractCallTransaction } from 'streembit-bc-types';
 import { createContractAddress, encodeDeterministic, createKeyPair, samePublicKey, decodeDeterministicJSON } from 'streembit-bc-sdk';
 import { GetNodeIdentity } from '../../../../node/src/common/services/config';
@@ -18,7 +18,7 @@ import { initRegistry } from '../../../../node/src/common/services/registry';
 import { logger } from '../../../../node/src/common/util/logger';
 import { LookupClient, type LookupResult } from '../../../../node/src/accountable_node/LookupClient';
 
-const CID = createContractAddress(ContractFiles.EXTERNAL_PAYMENT, createKeyPair(SCHEME_SECP256K1), 1337);
+const CID = createContractAddress(ContractFiles.EXTERNAL_PAYMENT, createKeyPair(SCHEME_ED25519_MLDSA65));
 
 interface WorkerStub {
     server: Server;

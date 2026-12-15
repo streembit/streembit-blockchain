@@ -39,8 +39,8 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import Decimal from 'decimal.js';
 import { AssetId } from 'streembit-bc-types';
-import type { TxSignParam, SignatureScheme } from 'streembit-bc-types';
-import { buildTransferTx, signTransaction, txToString, computeTxId, createKeyPair, keyPairOf, decodeSecret, createUserAddress } from 'streembit-bc-sdk';
+import type { TxSignParam, SignatureScheme, NetworkName } from 'streembit-bc-types';
+import { configureNetwork, buildTransferTx, signTransaction, txToString, computeTxId, createKeyPair, keyPairOf, decodeSecret, createUserAddress } from 'streembit-bc-sdk';
 import { configureApi, fetchStatus, fetchAccount, submitTransaction, ApiError } from 'streembit-bc-sdk/api';
 
 // ---------------------------------------------------------------------------------------------------
@@ -86,8 +86,8 @@ function parseOptions(argv: string[]): Options {
 // Constants: the devnet as node/config/devnet-*.json defines it
 // ---------------------------------------------------------------------------------------------------
 
-const CHAIN_ID = 1337;
-const VERSION = 1;
+// The network the wallets build and sign for: the devnet, on its first chain
+const NETWORK: NetworkName = 'devnet';
 const ASSET = AssetId.SBRIT;
 const AMOUNT = '0.001';
 const FEE = '0.01';                       // SBRIT_FEE_AMOUNT in streembit-bc-types
@@ -305,7 +305,7 @@ async function transfer(w: Wallet, phase: string): Promise<Row> {
     const sequence = w.sequence + 1;
     const to = w.recipients[w.next % w.recipients.length];
     w.next++;
-    const tx = await signTransaction(buildTransferTx({ chainId: CHAIN_ID, version: VERSION, from: w.address, to, amount: AMOUNT, asset: ASSET, sequence, timestamp: Date.now() }), [w.signer]);
+    const tx = await signTransaction(buildTransferTx({ from: w.address, to, amount: AMOUNT, asset: ASSET, sequence, timestamp: Date.now() }), [w.signer]);
     const txid = computeTxId(tx);
     const submitTime = Date.now();
     const row: Row = { phase, wallet: w.id, sequence, recipient: to, submitTime, result: 'lost', reason: '', latencyMs: 0, sampledHeight: 0, block: 0, txid };
@@ -391,7 +391,7 @@ async function fundWallets(wallets: Wallet[], amounts: string[]): Promise<string
     let sequence = (await fetchAccount(funder.address)).sequence;
     for (const w of wallets) {
         sequence++;
-        const tx = await signTransaction(buildTransferTx({ chainId: CHAIN_ID, version: VERSION, from: funder.address, to: w.address, amount: amounts[w.id], asset: ASSET, sequence, timestamp: Date.now() }), [funder.signer]);
+        const tx = await signTransaction(buildTransferTx({ from: funder.address, to: w.address, amount: amounts[w.id], asset: ASSET, sequence, timestamp: Date.now() }), [funder.signer]);
         const r = await submitTransaction(txToString(tx));
         if (r.status === 'pending' && !(await waitForSequence(funder.address, sequence, INCLUSION_WAIT_MS))) {
             throw new Error(`funding transfer to wallet ${w.id} not included in 30 s`);
@@ -677,6 +677,7 @@ function blockTimes(windowFrom: number, windowTo: number): { median: number; p95
 async function main(): Promise<void> {
     const o = parseOptions(process.argv.slice(2));
     mkdirSync(o.out, { recursive: true });
+    configureNetwork(NETWORK);
     configureApi(o.api);
     NODES[0].api = o.api;
     const reportFile = join(o.out, `phase${o.phase}-${stamp}-summary.md`);

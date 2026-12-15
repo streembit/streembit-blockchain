@@ -16,7 +16,7 @@
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, initTestConfig, cleanupTestEnvironment } from '../../../../setup/testEnv';
 import { createKeyPair, encodePublicKey } from 'streembit-bc-sdk';
-import { SCHEME_SECP256K1 } from 'streembit-bc-types';
+import { SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
 import { GetNodeIdentity } from '../../../../../node/src/common/services/config';
 import { initCluster, joinCluster, leaveCluster, makeActive, makeStandby, getNodeStatus, requireActive, NodeStatus, NotActiveError } from '../../../../../node/src/common/services/cluster';
 import nodeEvents, { NODE_EVENTS } from '../../../../../node/src/common/services/nodeevents';
@@ -50,7 +50,7 @@ async function codeAndMessage(fn: () => Promise<unknown>): Promise<{ code: strin
 }
 
 // A validator's config must name an Accountable Node peer
-const CREATOR_PEER = { nodeId: 'creator-node', name: 'Creator Node', roles: ['creator', 'public'], baseUrl: 'http://127.0.0.1:19960', publicKey: encodePublicKey(createKeyPair(SCHEME_SECP256K1)) };
+const CREATOR_PEER = { nodeId: 'creator-node', name: 'Creator Node', roles: ['creator', 'public'], baseUrl: 'http://127.0.0.1:19960', publicKey: encodePublicKey(createKeyPair(SCHEME_ED25519_MLDSA65)) };
 
 describe('Cluster service on a machine of the Accountable Node without a cluster section', () => {
     beforeAll(async () => {

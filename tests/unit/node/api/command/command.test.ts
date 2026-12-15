@@ -13,7 +13,7 @@ import * as path from 'node:path';
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
 import { createKeyPair, encodePublicKey, encodeDeterministic, encodeDeterministicJSON } from 'streembit-bc-sdk';
-import { SCHEME_SECP256K1, NSkey, AssetId } from 'streembit-bc-types';
+import { SCHEME_ED25519_MLDSA65, NSkey, AssetId } from 'streembit-bc-types';
 // Load the transaction module first, as the application does, so the creator module cycle resolves in the same order
 import '../../../../../node/src/core/transaction/Transaction';
 import * as Store from '../../../../../node/src/storage/index';
@@ -51,7 +51,7 @@ function configFile(suite: string): string {
 }
 
 // A validator's config must name an Accountable Node peer
-const CREATOR_PEER = { nodeId: 'creator-node', name: 'Creator Node', roles: ['creator', 'public'], baseUrl: 'http://127.0.0.1:19950', publicKey: encodePublicKey(createKeyPair(SCHEME_SECP256K1)) };
+const CREATOR_PEER = { nodeId: 'creator-node', name: 'Creator Node', roles: ['creator', 'public'], baseUrl: 'http://127.0.0.1:19950', publicKey: encodePublicKey(createKeyPair(SCHEME_ED25519_MLDSA65)) };
 
 describe('Operator command channel on a machine of the Accountable Node', () => {
     beforeAll(async () => {
