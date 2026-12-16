@@ -21,6 +21,8 @@ import { getCurrentNodeIdentity, getCurrentNodeKey } from "../../common/services
 import { getTipHash } from '../../storage';
 import { Sets, SetDeadlineMs } from '../../common/services/config';
 import { verifySignatures } from '../../common/services/verifypool';
+import { resolveTransactions } from '../../core/transaction/Transaction';
+import type { Transaction } from 'streembit-bc-types';
 import { exclusive } from '../engine/EngineService';
 import nodeEvents, { NODE_EVENTS } from '../../common/services/nodeevents';
 import type { NotAppliedDone, SetReceivedDone } from '../../common/services/nodeevents';
@@ -159,6 +161,9 @@ async function waitForParent(parentHash: string, maxWaitMs: number): Promise<str
  * same formula the creator uses (SetDeadlineMs): a set that cannot be answered within it is dropped, since
  * the creator has moved on. The check runs exclusively with block application (the engine service's apply chain),
  * so the tip cannot move under a pass.
+ * The set's transactions are in their compact form, with the public keys and signatures of their signers beside
+ * them in one collection. A set whose collection does not hold exactly what its transactions name, or does not
+ * match them, is refused as a whole with a failure reply: no verdict is given on an incomplete set.
  */
 async function handleSetRequest(request: SetRequestPayload): Promise<SetReplyPayload> {
     try {
@@ -181,9 +186,18 @@ async function handleSetRequest(request: SetRequestPayload): Promise<SetReplyPay
 
         logger.debug(`[ValidatorNode] set ${request.setNumber} from creator ${request.creatorId}: ${request.transactions.length} transaction(s) on parent ${request.parentHash}, deadline ${deadlineMs} ms`);
 
+        let resolved: Transaction[];
+        try {
+            resolved = resolveTransactions(request.transactions, request.detached);
+        } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            logger.warn(`[ValidatorNode] set ${request.setNumber} refused: its detached part: ${reason}`);
+            return { success: false, reason: REQUEST_ERROR_REASON.VALIDATION, error: `set ${request.setNumber} refused: its detached part: ${reason}` };
+        }
+
         // The signature checks go to the worker threads while this node waits for the parent, if it must
         const [signatureChecks, tip] = await Promise.all([
-            verifySignatures(request.transactions),
+            verifySignatures(resolved),
             waitForParent(request.parentHash, Math.floor(Sets().setTimeoutMs / 2))
         ]);
         if (tip !== request.parentHash) {
@@ -191,7 +205,7 @@ async function handleSetRequest(request: SetRequestPayload): Promise<SetReplyPay
             return { success: false, reason: REQUEST_ERROR_REASON.SYSTEM, error: `parent missing: have ${tip} need ${request.parentHash}` };
         }
 
-        const { attestation, reasons } = await exclusive(async () => {
+        const { attestation, detached, reasons } = await exclusive(async () => {
             // A block that arrived while this set waited may have failed: the set is not attested
             if (notApplied) {
                 throw new Error(suspended(request.setNumber, notApplied));
@@ -203,7 +217,7 @@ async function handleSetRequest(request: SetRequestPayload): Promise<SetReplyPay
             if (Date.now() > deadline) {
                 throw new Error(`set ${request.setNumber} dropped: its deadline of ${deadlineMs} ms passed before the check started`);
             }
-            const checked = await validator.checkSet(request.setNumber, request.parentHash, request.transactions, request.creatorId, signatureChecks);
+            const checked = await validator.checkSet(request.setNumber, request.parentHash, request.transactions, resolved, request.detached, request.creatorId, signatureChecks);
             if (Date.now() > deadline) {
                 throw new Error(`set ${request.setNumber} dropped: the check took ${Date.now() - received} ms, over its deadline of ${deadlineMs} ms`);
             }
@@ -213,7 +227,7 @@ async function handleSetRequest(request: SetRequestPayload): Promise<SetReplyPay
         const validCount = attestation.verdicts.filter(v => v.valid).length;
         logger.debug(`[ValidatorNode] set ${request.setNumber} attested: ${validCount}/${attestation.verdicts.length} valid`);
 
-        return { success: true, attestation, reasons };
+        return { success: true, attestation, detached, reasons };
 
     } catch (error) {
         return {

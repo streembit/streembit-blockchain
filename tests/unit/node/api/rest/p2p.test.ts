@@ -11,7 +11,7 @@ import * as Store from '../../../../../node/src/storage/index';
 import { buildExternalServer } from '../../../../../node/src/api/rest/external';
 import { createSignedRequestHeaders, verifySignedResponse } from '../../../../../node/src/api/rest/auth/peer-auth';
 import { initRegistry, getCurrentNodeIdentity, getCurrentNodeKey } from '../../../../../node/src/common/services/registry';
-import { encodeDeterministicJSON, createKeyPair, encodePublicKey, createUserAddress, buildTransferTx, sign, sha256, utf8ToBytes, bytesToHex } from 'streembit-bc-sdk';
+import { encodeDeterministicJSON, createKeyPair, encodePublicKey, createUserAddress, buildTransferTx, sign, sha256, utf8ToBytes, bytesToHex, signatureHash } from 'streembit-bc-sdk';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
@@ -20,7 +20,7 @@ import { StateBuilder } from '../../../../../node/src/consensus/engine/StateBuil
 import { computeBlockHash, createBlockIndex } from '../../../../../node/src/core/block/Block';
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
 import { NSkey, AssetId, GENESIS_PARENT_HASH, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
-import type { Block, SignerPublicKey, StateDiff, TransactionSignature, TxSignParam } from 'streembit-bc-types';
+import type { Block, DetachedSignatures, SignerPublicKey, StateDiff, TransactionSignature, TxSignParam } from 'streembit-bc-types';
 import type { FastifyInstance } from 'fastify';
 
 /** The public key of a pair, alone */
@@ -28,8 +28,13 @@ function publicKeyOf(pair: TxSignParam): SignerPublicKey {
     return { keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme };
 }
 
-/** A signature envelope without a key and without a signature, for a stored block that is only served */
-const NO_SIGNATURE: TransactionSignature = { keysource: 'key', publickey: [], scheme: SCHEME_ED25519_MLDSA65, signature: [], signaturesource: 'signature' };
+// The signer of the header envelopes of a stored block that is only served: its address and the hash of its signature
+// entries are in the compact envelope, its key record and signature record are in the store beside the block
+const headerSigner = createKeyPair(SCHEME_ED25519_MLDSA65);
+const HEADER_SIGNER = createUserAddress(headerSigner);
+const HEADER_ENTRIES = ['c2ln'];
+const HEADER_ENVELOPE: TransactionSignature = { keysource: 'location', publickey: [HEADER_SIGNER], scheme: SCHEME_ED25519_MLDSA65, signature: [signatureHash(HEADER_ENTRIES)], signaturesource: 'hash' };
+const HEADER_DETACHED: DetachedSignatures = { publicKeys: { [HEADER_SIGNER]: publicKeyOf(headerSigner) }, signatures: { [signatureHash(HEADER_ENTRIES)]: HEADER_ENTRIES } };
 
 const PORT = 19976;
 const baseUrl = `http://127.0.0.1:${PORT}`;
@@ -213,12 +218,12 @@ describe('P2P state diffs and the mirror role', () => {
     function blockAt(height: number): Block {
         const tx = buildTransferTx({ from: ALICE, to: BOB, amount: '1', asset: AssetId.SBRIT, sequence: height, timestamp: 1760700000000 + height });
         return {
-            header: { chainId: ChainId(), version: Version(), txRoot: 'ef'.repeat(32), timestamp: 1760700000000 + height, creatorApproval: { creatorId: SELF, ...NO_SIGNATURE } } as Block['header'],
+            header: { chainId: ChainId(), version: Version(), txRoot: 'ef'.repeat(32), timestamp: 1760700000000 + height, parentHash: 'ab'.repeat(32), attestation: { setNumber: height, parentHash: 'ab'.repeat(32), validatorId: 'validator-1', verdicts: [], ...HEADER_ENVELOPE }, creatorApproval: { creatorId: SELF, ...HEADER_ENVELOPE } } as Block['header'],
             transactions: [tx]
         };
     }
 
-    /** Persist a one-transaction block with its state diff the way Engine.SubmitBlock does */
+    /** Persist a one-transaction block with its state diff, the key of its header signer and the signature record, the way Engine.SubmitBlock does */
     async function persistBlockWithDiff(height: number): Promise<void> {
         const block = blockAt(height);
         const hash = computeBlockHash(block);
@@ -227,6 +232,8 @@ describe('P2P state diffs and the mirror role', () => {
             StateBuilder.addBlockData(block, hash),
             StateBuilder.addBlockIndex(hash, createBlockIndex(block, height, hash)),
             ...StateBuilder.addChainMetadata(hash, height),
+            { type: 'put', key: NSkey.accountPublicKey(HEADER_SIGNER), value: encodeDeterministicJSON(publicKeyOf(headerSigner)) },
+            ...StateBuilder.addSignatures(HEADER_DETACHED),
             { type: 'put', key: NSkey.stateDiff(height), value: encodeDeterministicJSON(diff) }
         ]);
     }
@@ -269,6 +276,8 @@ describe('P2P state diffs and the mirror role', () => {
         expect(blocks.json.blocks.map((b: any) => b.cursor.height)).toEqual([2, 3]);
         expect(diffs.json.diffs.map((d: StateDiff) => d.height)).toEqual([2, 3]);
         expect(diffs.json.diffs.map((d: StateDiff) => d.hash)).toEqual(blocks.json.blocks.map((b: any) => b.cursor.hash));
+        // Every served block carries the public keys and signatures its compact envelopes name, read from the store
+        expect(blocks.json.blocks.map((b: any) => b.detached)).toEqual([HEADER_DETACHED, HEADER_DETACHED]);
     });
 
     it('/p2p/statediffs leaves out a height without a diff and refuses an invalid range like /p2p/blocks', async () => {
@@ -347,10 +356,12 @@ describe('P2P state diffs and the mirror role', () => {
             expect(mirrorStub.received[0].url).toBe('/p2p/stream/publish');
             expect(pushed.cursor).toEqual({ height: 3, hash });
             expect(pushed.stateDiff).toEqual({ height: 3, hash, accounts: [], cells: [] });
+            expect(pushed.detached).toEqual(HEADER_DETACHED);
 
             expect(validatorStub.received.length).toBe(1);
             expect(validatorStub.received[0].body.cursor).toEqual({ height: 3, hash });
             expect(validatorStub.received[0].body.stateDiff).toBeUndefined();
+            expect(validatorStub.received[0].body.detached).toEqual(HEADER_DETACHED);
         } finally {
             await new Promise<void>(resolve => validatorStub.server.close(() => resolve()));
             await new Promise<void>(resolve => mirrorStub.server.close(() => resolve()));

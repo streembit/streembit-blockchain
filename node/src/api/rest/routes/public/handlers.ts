@@ -11,7 +11,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { AssetId, SBRIT_FEE_AMOUNT, TxType } from 'streembit-bc-types';
-import type { BlockIndex, Transaction } from 'streembit-bc-types';
+import type { BlockIndex, Transaction, TransactionSubmission } from 'streembit-bc-types';
 import { createUserAddress, isUserAddress, validateAddress } from 'streembit-bc-sdk';
 import { ChainId, Version, Network } from '../../../../common/services/config';
 import { getNodeStatus, NodeStatus } from '../../../../common/services/cluster';
@@ -20,7 +20,7 @@ import { dec } from '../../../../common/services/decimal';
 import { AppError, ErrorCode } from '../../../../common/errors';
 import { getBlockIndex, getTipHash } from '../../../../storage';
 import { getSequence, hasBalance, verifyNewSequence } from '../../../../core/account/Account';
-import { txFromJSON, createTransaction, submitToPool } from '../../../../core/transaction/Transaction';
+import { txFromJSON, createTransaction, submitToPool, resolveTransactions } from '../../../../core/transaction/Transaction';
 import { verifySignatures } from '../../../../common/services/verifypool';
 import { validateTransactionAddressOwnership } from '../../../../core/transaction/common/addressValidator';
 import { askBlockNotApplied, askValidatorAvailability } from '../node-state';
@@ -130,7 +130,16 @@ export async function handleActive(_request: FastifyRequest, reply: FastifyReply
  * 200 when the engine included it, 202 when it is still processing when the wait ends, 400 when rejected.
  */
 export async function handleSubmitTransaction(request: FastifyRequest<SubmitContext>, reply: FastifyReply): Promise<SubmitResponse> {
-    const tx = parseSubmittedTransaction(request.body);
+    const submission = parseSubmittedTransaction(request.body);
+
+    // The transaction with the public keys and signatures its compact envelopes stand for; the material beside it
+    // must be exactly that, so nothing a sender adds enters the pool with the transaction
+    let tx: Transaction;
+    try {
+        [tx] = resolveTransactions([submission.transaction], submission.detached);
+    } catch (error) {
+        throw new AppError(ErrorCode.ERR_INVALID_SIGNATURE, error instanceof Error ? error.message : String(error), { field: 'signature' });
+    }
 
     // The signature check on a worker thread; the pass later trusts it (signaturesVerified)
     const [signatures] = await verifySignatures([tx]);
@@ -154,7 +163,7 @@ export async function handleSubmitTransaction(request: FastifyRequest<SubmitCont
         throw new AppError(ErrorCode.ERR_INSUFFICIENT_BALANCE, `Balance of ${tx.from} is below the amount plus fee of ${required} ${tx.asset}`, { field: 'amount', required });
     }
 
-    const result = await submitToPool(tx);
+    const result = await submitToPool(submission);
     if (result.status === 'rejected') {
         throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, (result.errors ?? []).join('; ') || 'Transaction rejected', { txid: result.txid });
     }
@@ -205,23 +214,31 @@ async function grantFaucet(address: string): Promise<FaucetResponse> {
         throw new AppError(ErrorCode.ERR_INSUFFICIENT_BALANCE, `The faucet holds less than ${required} ${AssetId.SBRIT}; try again later`, { field: 'faucet', required });
     }
 
-    const tx = await createTransaction({ type: TxType.TRANSFER, from, to: address, asset: AssetId.SBRIT, amount: FAUCET_AMOUNT, signer: nodeKey });
-    const result = await submitToPool(tx);
+    const submission = await createTransaction({ type: TxType.TRANSFER, from, to: address, asset: AssetId.SBRIT, amount: FAUCET_AMOUNT, signer: nodeKey });
+    const result = await submitToPool(submission);
     if (result.status === 'rejected') {
         throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, (result.errors ?? []).join('; ') || 'Faucet transfer rejected', { txid: result.txid });
     }
     return { txid: result.txid, status: result.status, amount: FAUCET_AMOUNT };
 }
 
-function parseSubmittedTransaction(body: unknown): Transaction {
+/** The submitted body: the transaction in its compact form and, beside it, the public keys and signatures of its signers */
+function parseSubmittedTransaction(body: unknown): TransactionSubmission {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, 'Request body must be a transaction object', { field: 'body' });
+        throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, 'Request body must be an object with the transaction and its detached part', { field: 'body' });
     }
-    const type = (body as { type?: unknown }).type;
+    const { transaction, detached } = body as { transaction?: unknown; detached?: unknown };
+    if (!transaction || typeof transaction !== 'object' || Array.isArray(transaction)) {
+        throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, 'Request body must carry the transaction object', { field: 'transaction' });
+    }
+    if (!detached || typeof detached !== 'object' || Array.isArray(detached)) {
+        throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, 'Request body must carry the detached part: the public keys and signatures of the signers', { field: 'detached' });
+    }
+    const type = (transaction as { type?: unknown }).type;
     if (type !== TxType.TRANSFER && type !== TxType.CONTRACT_CALL && type !== TxType.BOOTSTRAP_CALL) {
         throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, `Transaction type ${String(type)} cannot be submitted here; only TRANSFER, CONTRACT_CALL and BOOTSTRAP_CALL are accepted`, { field: 'type' });
     }
-    const tx = txFromJSON(body);
+    const tx = txFromJSON(transaction);
     if (!tx.from || !tx.to || typeof tx.sequence !== 'number' || !tx.timestamp || !tx.salt || !Array.isArray(tx.signature) || tx.signature.length === 0) {
         throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, 'Transaction is missing from, to, sequence, timestamp, salt or signature', { field: 'body' });
     }
@@ -231,5 +248,5 @@ function parseSubmittedTransaction(body: unknown): Transaction {
     if (tx.asset !== AssetId.SBRIT) {
         throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, `Invalid asset: ${String(tx.asset)}`, { field: 'asset' });
     }
-    return tx;
+    return { transaction: tx, detached: detached as TransactionSubmission['detached'] };
 }

@@ -36,7 +36,7 @@ import { GetNodeIdentity, GetBootstrapPolicy, GetPeerByNodeId } from '../../node
 import * as Store from '../../node/src/storage/index';
 import { NSkey, ContractFiles, TxType, AccountableNodeStatus } from 'streembit-bc-types';
 import type { BootstrapPolicy, BootstrapCompletion, ValidatorData, AccountableNodeData, PendingMultisigTx, TxSignParam } from 'streembit-bc-types';
-import { createUserAddress, createContractAddress, txToString, hexToBytes, decodeDeterministicJSON, decodeSecret, encodePublicKey, samePublicKey } from 'streembit-bc-sdk';
+import { createUserAddress, createContractAddress, hexToBytes, decodeDeterministicJSON, decodeSecret, encodePublicKey, samePublicKey } from 'streembit-bc-sdk';
 import { configureApi, submitTransaction } from 'streembit-bc-sdk/api';
 
 const TX_WAIT_MS = 60_000;
@@ -153,10 +153,10 @@ async function RegisterValidator(key: ValidatorKey, policy: BootstrapPolicy): Pr
 
     console.log(`\nRegistering validator ${key.validatorId}...`);
     const validatorContract = createContractAddress(ContractFiles.VALIDATOR, policy.accountableNode.publicKey);
-    const tx = await new BootstrapCallTxCreator().createTx({ type: TxType.BOOTSTRAP_CALL, from: key.address, to: validatorContract, amount: '0', asset: 'SBRIT', method: 'register', data: { validatorId: key.validatorId, signing_pubkey: encodePublicKey(key.signer) }, signer: key.signer });
+    const submission = await new BootstrapCallTxCreator().createTx({ type: TxType.BOOTSTRAP_CALL, from: key.address, to: validatorContract, amount: '0', asset: 'SBRIT', method: 'register', data: { validatorId: key.validatorId, signing_pubkey: encodePublicKey(key.signer) }, signer: key.signer });
 
     configureApi(peer.baseUrl);
-    const result = await submitTransaction(txToString(tx));
+    const result = await submitTransaction(submission);
     console.log(`Registration: transaction ${result.txid} ${result.status}`);
 
     await waitUntil(`validator ${key.validatorId} registered`, async () => (await readJSON<ValidatorData>(NSkey.validatorData(key.validatorId))) !== null, TX_WAIT_MS);

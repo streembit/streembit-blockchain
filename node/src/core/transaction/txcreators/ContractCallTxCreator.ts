@@ -12,6 +12,7 @@ import {
     BootstrapCallTx,
     TxType,
     TransactionSignature,
+    TransactionSubmission,
     ContractLocation,
     TxSignParam
 } from 'streembit-bc-types';
@@ -106,8 +107,11 @@ export class ContractCallTxCreator extends TxCreator {
     }
 
    
-    /** Put collected signatures into an unsigned contract call or bootstrap call; the checks are the SDK's. */
-    async combineTxWithSigs<T extends ContractCallTransaction | BootstrapCallTx>(tx: T, signatures: TransactionSignature[]): Promise<T> {
+    /**
+     * Put collected signatures into an unsigned contract call or bootstrap call: the call in its compact form with
+     * the public keys and signatures of its signers beside it; the checks are the SDK's.
+     */
+    async combineTxWithSigs<T extends ContractCallTransaction | BootstrapCallTx>(tx: T, signatures: TransactionSignature[]): Promise<TransactionSubmission & { transaction: T }> {
         return sdkCombineTxWithSigs(tx, signatures);
     }
     
@@ -159,21 +163,16 @@ export class ContractCallTxCreator extends TxCreator {
     }
 
     /**
-     * Create a contract call transaction
-     * Supports both single-signer and multi-signer transactions
+     * Create a signed contract call transaction, with the public keys and signatures of its signers beside it
+     * Supports both single-signer and multi-signer transactions. The unsigned call of a multisig, whose
+     * signatures are collected through the pending store, is createUnsignedTx.
      */
-    async createTx(params: ContractCallParams): Promise<ContractCallTransaction> {
+    async createTx(params: ContractCallParams): Promise<TransactionSubmission & { transaction: ContractCallTransaction }> {
         // Base validation
         this.validateBaseParams(params);
 
         // Validate contract call specific fields
         this.validateContractCallParams(params);
-
-        if (params.isMultisig) {
-            // Multisig flow: build an unsigned transaction and return immediately.
-            // Signatures are collected externally, through the pending store.
-            return this.createUnsignedTx(params);
-        }
 
         // Validate key pair(s)
         if (params.signers && params.signers.length > 0) {
@@ -252,10 +251,8 @@ export class ContractCallTxCreator extends TxCreator {
             signers = [params.signer];
         }
 
-        // Sign the transaction and return it
-        const signedTx = await this.signTransaction(transaction, signers) as ContractCallTransaction;
-
-        return signedTx;
+        // Sign the transaction and return it with the signers' public keys and signatures
+        return this.signTransaction(transaction, signers);
     }
 
     /**

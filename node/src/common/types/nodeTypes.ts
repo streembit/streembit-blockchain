@@ -2,11 +2,30 @@
     File to implement node specific local types that do not fit for sreembit-bc-types, but are used in multiple places in the node code. 
 */
 
-import type { RequestPayloads, ReplyPayloads, REQUESTS } from 'streembit-bc-events';
+import type { RequestFailure } from 'streembit-bc-events';
+import type { DetachedSignatures, SetAttestation, Transaction } from 'streembit-bc-types';
 
-/** The set request the Accountable Node sends to a validator, and the validator's reply to it */
-export type SetRequestPayload = RequestPayloads[typeof REQUESTS.VALIDATE_SET];
-export type SetReplyPayload = ReplyPayloads[typeof REQUESTS.VALIDATE_SET];
+/**
+ * The set request the Accountable Node sends to a validator: the transactions in their compact form, and beside
+ * them, in one collection, the public keys and signatures of their signers.
+ */
+export interface SetRequestPayload {
+    setNumber: number;
+    parentHash: string;
+    transactions: Transaction[];
+    detached: DetachedSignatures;
+    creatorId: string;
+    validatorId: string;
+}
+
+/**
+ * The validator's reply to a set: the attestation in its compact form with, beside it, the public key and the
+ * signatures of the validator, or the reason there is none. reasons: the validator's reason per transaction it
+ * found invalid, by txid; unsigned, for the creator's mismatch alarm only.
+ */
+export type SetReplyPayload =
+    | { success: true; attestation: SetAttestation; detached: DetachedSignatures; reasons?: Record<string, string> }
+    | RequestFailure;
 
 /** The next block of the Accountable Node that a validator could not apply: its height, its hash and why */
 export interface BlockNotApplied {

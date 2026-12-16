@@ -12,21 +12,22 @@
  * - Account-based model (no UTXO)
  *
  * Responsibilities:
- * - Deserialize JSON from the submit path
- * - Store transactions in memory and announce each admitted one, so the batcher can pull
+ * - Take the submissions of the submit path: the transaction with the public keys and signatures of its signers
+ * - Store transactions in memory, each with its detached material, and announce each admitted one, so the batcher can pull
  * - Refuse new transactions at the pool limit (config sets.poolLimit, read at every admission); a transaction in
  *   the pool is never evicted or expired
  */
 
 import { Transaction, TxType } from 'streembit-bc-types';
+import type { DetachedSignatures, TransactionSubmission } from 'streembit-bc-types';
 import { encodeDeterministicJSON } from 'streembit-bc-sdk';
 import { logger } from '../common/util/logger';
-import eventBus, { EVENTS, type SubmitTransactionPayload } from 'streembit-bc-events';
+import eventBus, { EVENTS } from 'streembit-bc-events';
+import nodeEvents, { NODE_EVENTS } from '../common/services/nodeevents';
 import { computeTxId } from 'streembit-bc-sdk';
-import { deserializeTransaction } from '../core/transaction/Transaction';
 import { Sets } from '../common/services/config';
 
-// 200KB per transaction, the admission cap; a set is at most setSize times this
+// 200KB per transaction with the public keys and signatures beside it, the admission cap; a set is at most setSize times this
 export const MAX_TX_SIZE = 204800;
 
 // Admission window on the transaction timestamp, judged once here on the creator's clock: a wallet signs with
@@ -43,10 +44,14 @@ export function timestampWindowMs(type: TxType): number {
     return MULTISIG_TX_TYPES.includes(type) ? MULTISIG_TIMESTAMP_WINDOW_MS : TX_TIMESTAMP_WINDOW_MS;
 }
 
-/** A transaction in the pool with its id, computed once at admission and carried with it from then on */
+/**
+ * A transaction in the pool with its id, computed once at admission and carried with it from then on, and the
+ * public keys and signatures of its signers, which its compact envelopes stand for
+ */
 export interface PooledTransaction {
     txid: string;
     tx: Transaction;
+    detached: DetachedSignatures;
 }
 
 /**
@@ -57,6 +62,8 @@ export class TransactionPool {
     // Core storage - Map ensures O(1) operations
     private readonly pool: Map<string, Transaction> = new Map();
     private readonly admitTimes: Map<string, number> = new Map();
+    // The public keys and signatures of each transaction's signers, by txid, as they were submitted with it
+    private readonly detached: Map<string, DetachedSignatures> = new Map();
 
     // Canonical ordering by timestamp for deterministic iteration
     private readonly byTimestamp: Map<number, Set<string>> = new Map();
@@ -65,24 +72,23 @@ export class TransactionPool {
     private readonly initTime: number = Date.now();
 
     constructor() {
-        eventBus.on(EVENTS.TRANSACTION_SUBMIT, this.onSubmit);
+        nodeEvents.on(NODE_EVENTS.TRANSACTION_SUBMIT, this.onSubmit);
     }
 
     // Submissions through submitToPool: the public API and the transactions this node builds
-    private readonly onSubmit = (request: SubmitTransactionPayload): void => {
-        void this.handleSubmission(request.requestId, request.txJson);
+    private readonly onSubmit = (requestId: string, submission: TransactionSubmission): void => {
+        void this.handleSubmission(requestId, submission);
     };
 
     /**
-     * Handle a submitted transaction (the public API and the transactions this node builds): deserializes the JSON and adds it to the pool
+     * Handle a submitted transaction (the public API and the transactions this node builds): adds it to the pool with its detached material
      */
-    private async handleSubmission(requestId: string, txJson: string): Promise<void> {
+    private async handleSubmission(requestId: string, submission: TransactionSubmission): Promise<void> {
         let tx: Transaction | null = null;
         let txId: string | null = null;
 
         try {
-            // Deserialize JSON to Transaction object
-            tx = deserializeTransaction(txJson);
+            tx = submission.transaction;
 
             // The one computation of the id on the creator's side of the pool; it travels with the transaction
             txId = computeTxId(tx);
@@ -94,7 +100,7 @@ export class TransactionPool {
             }
 
             // Add to pool
-            await this.add(tx, txId);
+            await this.add(tx, submission.detached, txId);
 
         } catch (error) {
             // Log with full transaction context for debugging
@@ -103,7 +109,6 @@ export class TransactionPool {
                 txId: txId ?? 'unknown',
                 type: tx?.type ?? 'unknown',
                 from: tx?.from ?? 'unknown',
-                txJsonSize: txJson.length,
                 timeSinceInit: Date.now() - this.initTime,
                 error: error instanceof Error ? error.message : String(error),
                 stack: error instanceof Error ? error.stack : undefined
@@ -122,7 +127,7 @@ export class TransactionPool {
      * Add transaction to pool
      * Only does basic checks - Engine handles business validation
      */
-    async add(tx: Transaction, knownTxId?: string): Promise<void> {
+    async add(tx: Transaction, detached: DetachedSignatures, knownTxId?: string): Promise<void> {
         // Deterministic transaction ID, computed here only when the caller did not already
         const txId = knownTxId ?? computeTxId(tx);
 
@@ -138,22 +143,22 @@ export class TransactionPool {
             throw new Error(`timestamp out of range: ${tx.timestamp} is ${Math.round(age / 1000)} s from now, the window for ${tx.type} is ${window / 1000} s`);
         }
 
-        // Check size limit
-        const txBytes = encodeDeterministicJSON(tx);
-        if (txBytes.length > MAX_TX_SIZE) {
+        // Check size limit: the transaction together with the public keys and signatures submitted beside it
+        const size = encodeDeterministicJSON(tx).length + encodeDeterministicJSON(detached).length;
+        if (size > MAX_TX_SIZE) {
             // Log detailed breakdown BEFORE throwing
             const contractPath = (tx as any).contractCodePath;
             logger.error('Transaction size limit exceeded', {
                 txId,
                 type: tx.type,
                 from: tx.from,
-                actualSize: txBytes.length,
+                actualSize: size,
                 maxSize: MAX_TX_SIZE,
-                exceedsBy: txBytes.length - MAX_TX_SIZE,
+                exceedsBy: size - MAX_TX_SIZE,
                 contractCodePath: contractPath ?? undefined,
                 timestamp: tx.timestamp
             });
-            throw new Error(`Transaction too large: ${txBytes.length} > ${MAX_TX_SIZE}`);
+            throw new Error(`Transaction too large: ${size} > ${MAX_TX_SIZE}`);
         }
 
         // Pool limit: refuse, never evict. Every transaction in the pool is in a set or in the queue.
@@ -176,6 +181,7 @@ export class TransactionPool {
         // Add to pool
         this.pool.set(txId, tx);
         this.admitTimes.set(txId, Date.now());
+        this.detached.set(txId, detached);
 
         // Update timestamp index
         if (!this.byTimestamp.has(tx.timestamp)) {
@@ -198,7 +204,7 @@ export class TransactionPool {
             if (taken.length >= limit) {
                 break;
             }
-            taken.push({ txid: txId, tx });
+            taken.push({ txid: txId, tx, detached: this.detached.get(txId)! });
             txIds.push(txId);
         }
         this.remove(txIds);
@@ -216,6 +222,7 @@ export class TransactionPool {
                 // Remove from main pool
                 this.pool.delete(txId);
                 this.admitTimes.delete(txId);
+                this.detached.delete(txId);
 
                 // Remove from timestamp index
                 const timestampSet = this.byTimestamp.get(tx.timestamp);
@@ -266,6 +273,7 @@ export class TransactionPool {
         const size = this.pool.size;
         this.pool.clear();
         this.admitTimes.clear();
+        this.detached.clear();
         this.byTimestamp.clear();
 
         if (size > 0) {
@@ -304,7 +312,7 @@ export class TransactionPool {
      */
     destroy(): void {
         this.clear();
-        eventBus.off(EVENTS.TRANSACTION_SUBMIT, this.onSubmit);
+        nodeEvents.off(NODE_EVENTS.TRANSACTION_SUBMIT, this.onSubmit);
         logger.info('TransactionPool destroyed');
     }
 }

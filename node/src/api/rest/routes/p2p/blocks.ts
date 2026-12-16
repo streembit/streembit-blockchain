@@ -1,7 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { AppError, ErrorCode } from '../../../../common/errors';
-import { get, getBlocksCount, getBlockIndexByCount, getBlock } from '../../../../storage';
+import { get, getBlocksCount, getBlockIndexByCount, getBlock, getBlockDetached } from '../../../../storage';
 import type { BlockRangeRequest, BlockRangeResponse, BlockEnvelope } from '../../messages/p2p';
 import type { BlockBatchEntry, InboundBlockEnvelope } from '../../../../consensus/engine/Engine';
 import { GetNodeIdentity } from '../../../../common/services/config';
@@ -62,7 +62,8 @@ export async function handleGetBlocks(
         const envelope: InboundBlockEnvelope = {
             cursor: index.stateHash ? { height, hash: blockHash, stateHash: index.stateHash } : { height, hash: blockHash },
             parentHash: previousIndex?.hash ?? '',
-            block
+            block,
+            detached: await getBlockDetached(block)
         };
 
         if (forClusterMachine) {

@@ -21,9 +21,10 @@ import {
     ValidatorInfo,
     TxType,
     Block,
-    SignerPublicKey
+    SignerPublicKey,
+    DetachedSignatures
 } from "streembit-bc-types";
-import { createUserAddress, samePublicKey } from 'streembit-bc-sdk';
+import { samePublicKey } from 'streembit-bc-sdk';
 import { AppError, ErrorCode } from "../../common/errors/index";
 import { logger } from "../../common/util/logger";
 import { getCurrentNodeIdentity, readActiveValidators, readValidator } from "../../common/services/registry";
@@ -77,9 +78,9 @@ function buildNetworkProviders(chainValidators: ValidatorInfo[]): NetworkValidat
     return providers;
 }
 
-/** The address the fees of the block's transactions go to: the attester's address */
+/** The address the fees of the block's transactions go to: the attester's address, which the attestation names in its compact form */
 export async function attesterFeeAddress(attestation: SetAttestation): Promise<string> {
-    return createUserAddress(attestation);
+    return attestation.publickey[0];
 }
 
 /**
@@ -109,7 +110,7 @@ export async function isEligibleAttester(validatorId: string, attestorPubKey: Si
 
 
 interface IValidatorService {
-    attestSet(setNumber: number, parentHash: string, transactions: Transaction[], txids: string[]): Promise<SetResult>;
+    attestSet(setNumber: number, parentHash: string, transactions: Transaction[], detached: DetachedSignatures, txids: string[]): Promise<SetResult>;
     Init(): Promise<void>;
 }
 
@@ -203,7 +204,7 @@ class ValidatorService implements IValidatorService {
         return this.refreshing;
     }
 
-    async attestSet(setNumber: number, parentHash: string, transactions: Transaction[], txids: string[]): Promise<SetResult> {
+    async attestSet(setNumber: number, parentHash: string, transactions: Transaction[], detached: DetachedSignatures, txids: string[]): Promise<SetResult> {
         if (!this.manager) {
             throw new AppError(
                 ErrorCode.ERR_NOT_INITIALIZED,
@@ -216,7 +217,7 @@ class ValidatorService implements IValidatorService {
             await this.refreshing;
         }
 
-        return this.manager.attestSet(setNumber, parentHash, transactions, txids, this.creatorId);
+        return this.manager.attestSet(setNumber, parentHash, transactions, detached, txids, this.creatorId);
     }
 
     recordDisagreement(validatorId: string, reason: string, parentHeight: number): void {
@@ -286,10 +287,11 @@ export async function initValidatorSrvc(): Promise<void> {
 
 /**
  * Obtain the attestation of a set, with the validator's reasons for its invalid transactions, from the selected validator, with fallback over the next candidates.
- * txids are the set's transaction ids in set order, computed once at pool admission.
+ * transactions are in their compact form and detached is the set's collection of the public keys and signatures of
+ * their signers, sent beside them. txids are the set's transaction ids in set order, computed once at pool admission.
  */
-export async function attestSet(setNumber: number, parentHash: string, transactions: Transaction[], txids: string[]): Promise<SetResult> {
-    return getService().attestSet(setNumber, parentHash, transactions, txids);
+export async function attestSet(setNumber: number, parentHash: string, transactions: Transaction[], detached: DetachedSignatures, txids: string[]): Promise<SetResult> {
+    return getService().attestSet(setNumber, parentHash, transactions, detached, txids);
 }
 
 /**

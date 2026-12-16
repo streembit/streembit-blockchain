@@ -1,12 +1,13 @@
 // tests/unit/node/common/services/verifypool.test.ts
 // The verify pool: the signature checks of a batch run on the configured worker threads, one chunk per worker,
 // and come back one per transaction in order with the reason of a failure; without a pool the main thread
-// checks with the same results; the default size leaves the main thread a reserve.
+// checks with the same results; the default size leaves the main thread a reserve. The pool checks resolved
+// transactions: the copies that carry the public keys and signatures their compact envelopes name.
 
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
 import { initVerifyPool, shutdownVerifyPool, verifySignatures, verifySignaturesHere, verifyWorkers, defaultVerifyWorkers } from '../../../../../node/src/common/services/verifypool';
-import { createKeyPair, createUserAddress, buildTransferTx, signTransaction } from 'streembit-bc-sdk';
+import { createKeyPair, createUserAddress, buildTransferTx, signTransaction, resolveTransaction } from 'streembit-bc-sdk';
 import { AssetId, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
 import type { Transaction } from 'streembit-bc-types';
 
@@ -16,7 +17,8 @@ const RECEIVER = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 
 async function signed(sequence: number): Promise<Transaction> {
     const unsigned = buildTransferTx({ from: SENDER, to: RECEIVER, amount: '1', asset: AssetId.SBRIT, sequence, timestamp: 1760700000000 + sequence });
-    return signTransaction(unsigned, [sender]);
+    const { transaction, detached } = await signTransaction(unsigned, [sender]);
+    return resolveTransaction(transaction, detached);
 }
 
 describe('verify pool', () => {

@@ -1,6 +1,6 @@
-import type { Block } from 'streembit-bc-types';
+import type { Block, DetachedSignatures, Transaction } from 'streembit-bc-types';
 import { NSkey } from 'streembit-bc-types';
-import { computeTxId, encodeDeterministicJSON } from 'streembit-bc-sdk';
+import { computeTxId, encodeDeterministicJSON, resolveEnvelope } from 'streembit-bc-sdk';
 import { Engine } from './Engine';
 import type { InboundBlockEnvelope } from './Engine';
 import { computeBlockHash, deserializeBlock, validateBlock } from '../../core/block/Block';
@@ -10,6 +10,7 @@ import { AppError, ErrorCode } from '../../common/errors';
 import { isEligibleAttester, attesterFeeAddress } from '../validators/ValidatorService';
 import { isEligibleCreator } from '../../common/services/registry';
 import { checkAndApply } from './BlockPass';
+import { resolveTransactions } from '../../core/transaction/Transaction';
 import nodeEvents, { NODE_EVENTS } from '../../common/services/nodeevents';
 import { verifySignatures } from '../../common/services/verifypool';
 
@@ -45,7 +46,9 @@ export class EngineValidator extends Engine {
     /**
      * Validates the block structure, its parent, creator and attester, and applies it to the chain. The
      * transactions are checked (signatures included) and applied by the pass in SubmitBlock: one failing
-     * transaction rejects the block.
+     * transaction rejects the block. The block carries compact envelopes; the public keys and signatures they
+     * name come beside it in the envelope's detached part, which must hold exactly those. A block whose detached
+     * part is incomplete, has anything beyond it or does not match is refused as a whole.
      *
      * @param envelope - The envelope received from the peer: its block, the height and the creator's state hash in its cursor
      */
@@ -73,7 +76,8 @@ export class EngineValidator extends Engine {
             throw new AppError(ErrorCode.ERR_CONSENSUS_INVALID_BLOCK, 'Invalid block payload', { error: (error as Error).message });
         }
 
-        const validation = validateBlock(block);
+        const detached: DetachedSignatures = envelope.detached;
+        const validation = validateBlock(block, detached);
         if (!validation.valid) {
             throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, 'Block validation failed', { errors: validation.errors });
         }
@@ -85,16 +89,25 @@ export class EngineValidator extends Engine {
         if (block.header.parentHash !== localTip) {
             throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, 'Block parentHash does not match the local tip', { parentHash: block.header.parentHash, localTip });
         }
-        // validateBlock verified the creator signature under the key the header carries; here that key is bound to the state
+        // validateBlock verified the creator signature under the key supplied for the address the header names; here that key is bound to the state
         const creator = block.header.creatorApproval;
         if (!Array.isArray(creator.signature) || creator.signature.length === 0) {
             throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, 'Block carries no creator signature', { creatorId: creator.creatorId });
         }
-        if (!(await isEligibleCreator(creator.creatorId, creator))) {
+
+        // The transactions with the public keys and signatures their envelopes name, from a detached part that
+        // holds exactly what the block's envelopes name: those of its transactions and the two of its header
+        let resolved: Transaction[];
+        try {
+            resolved = resolveTransactions(block.transactions, detached, [block.header.attestation, block.header.creatorApproval]);
+        } catch (error) {
+            throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, `Block's detached part refused: ${error instanceof Error ? error.message : String(error)}`, { height: advertisedBlockCount });
+        }
+        if (!(await isEligibleCreator(creator.creatorId, resolveEnvelope(creator, detached)))) {
             throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, 'Block creator is not an ACTIVE Accountable Node signing with a registered key, nor the bootstrap policy Accountable Node', { creatorId: creator.creatorId });
         }
         const attestation = block.header.attestation;
-        if (!(await isEligibleAttester(attestation.validatorId, attestation))) {
+        if (!(await isEligibleAttester(attestation.validatorId, resolveEnvelope(attestation, detached)))) {
             throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, 'Block attester is not an ACTIVE validator or a bootstrap policy validator', { validatorId: attestation.validatorId });
         }
 
@@ -110,7 +123,7 @@ export class EngineValidator extends Engine {
         const hash = computeBlockHash(block);
 
         // The signature checks on the worker threads, then the pass with the signatures verified
-        const checks = await verifySignatures(block.transactions);
+        const checks = await verifySignatures(resolved);
         const failed = checks.findIndex(check => !check.valid);
         if (failed !== -1) {
             throw new AppError(ErrorCode.ERR_INVALID_SIGNATURE, `transaction ${failed} of block ${advertisedBlockCount}: ${checks[failed].error ?? 'Signature validation failed'}`, { index: failed });
@@ -120,14 +133,15 @@ export class EngineValidator extends Engine {
         if (expectedStateHash === undefined) {
             throw new AppError(ErrorCode.ERR_CONSENSUS_VALIDATION_FAILED, `block ${advertisedBlockCount} ${hash} carries no state hash`, { height: advertisedBlockCount });
         }
-        await this.SubmitBlock(block, { signaturesVerified: true, stateHash: expectedStateHash });
+        await this.SubmitBlock(block, resolved, detached, { signaturesVerified: true, stateHash: expectedStateHash });
     }
 
     /**
      * Apply a block this node received and commit it: the pass over its transactions on a state view, the
-     * per-block records, then the view's batch as the one write.
+     * per-block records, then the view's batch as the one write. resolved: the resolved copies of the block's
+     * transactions; detached: the public keys and signatures beside the block.
      */
-    private async SubmitBlock(block: Block, options: { txIds?: string[]; signaturesVerified?: boolean; stateHash?: string } = {}): Promise<void> {
+    private async SubmitBlock(block: Block, resolved: Transaction[], detached: DetachedSignatures, options: { txIds?: string[]; signaturesVerified?: boolean; stateHash?: string } = {}): Promise<void> {
 
         const { signaturesVerified = false, stateHash: expectedStateHash } = options;
 
@@ -150,9 +164,9 @@ export class EngineValidator extends Engine {
             const feeTo = await attesterFeeAddress(block.header.attestation);
 
             const creatorId = block.header.creatorApproval.creatorId;
-            const result = await checkAndApply(view, block.transactions, txIds, creatorId, { allOrNothing: true, signaturesVerified, label: `block ${newCount}` });
+            const result = await checkAndApply(view, block.transactions, resolved, detached, txIds, creatorId, { allOrNothing: true, signaturesVerified, label: `block ${newCount}` });
 
-            await this.finishBlock(view, block, blockHash, txIds, result.txLogs, result.fees, newCount, feeTo, expectedStateHash);
+            await this.finishBlock(view, block, detached, blockHash, txIds, result.txLogs, result.fees, newCount, feeTo, expectedStateHash);
             return newCount;
         });
 

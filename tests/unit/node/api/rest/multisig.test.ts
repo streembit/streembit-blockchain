@@ -20,7 +20,7 @@ import { ContractCallTxValidator } from '../../../../../node/src/core/transactio
 import { isThresholdReached, collectedSignatures } from '../../../../../node/src/coordinator/pendingstore';
 import { initRegistry, getCurrentNodeIdentity, getCurrentNodeKey } from '../../../../../node/src/common/services/registry';
 import { createKeyPair, encodePublicKey } from 'streembit-bc-sdk';
-import { createUserAddress, createContractAddress } from 'streembit-bc-sdk';
+import { createUserAddress, createContractAddress, resolveTransaction } from 'streembit-bc-sdk';
 import { encodeDeterministic, encodeDeterministicJSON } from 'streembit-bc-sdk';
 import { NSkey, ContractLocation, SCHEME_ED25519_MLDSA65, TxType } from 'streembit-bc-types';
 import type { ContractCallTransaction, TxSignParam, SignerPublicKey, NodeIdentity, PendingMultisigTx, TransactionSignature, MultisigCreateRequest, MultisigSignatureUpload, MultisigSubmission } from 'streembit-bc-types';
@@ -100,7 +100,7 @@ describe('Multisig routes', () => {
 
     /** The unsigned multisig call of a sender to the contract's transfer, built from state */
     function unsignedCall(from: string, data: unknown): Promise<ContractCallTransaction> {
-        return creator.createTx({ type: TxType.CONTRACT_CALL, from, to: contract, amount: '0', asset: 'SBRIT', method: 'transfer', data, isMultisig: true });
+        return creator.createUnsignedTx({ type: TxType.CONTRACT_CALL, from, to: contract, amount: '0', asset: 'SBRIT', method: 'transfer', data });
     }
 
     async function signatureOf(tx: ContractCallTransaction, signer: TxSignParam): Promise<TransactionSignature> {
@@ -221,9 +221,9 @@ describe('Multisig routes', () => {
         expect(result.submission?.response).toBe('pending');
 
         // The assembled transaction carries both signatures, the sender's among them, so ownership holds
-        const signedTx = await creator.combineTxWithSigs(complete.unsignedTx, collectedSignatures(complete));
-        expect(signedTx.signature.map(s => s.publickey[0])).toEqual([sender.publickey[0], signer2.publickey[0]].sort());
-        expect(await new ContractCallTxValidator().validateTx(signedTx)).toBe(true);
+        const { transaction: signedTx, detached } = await creator.combineTxWithSigs(complete.unsignedTx, collectedSignatures(complete));
+        expect(signedTx.signature.map(s => s.publickey[0])).toEqual([senderAddress, createUserAddress(signer2)].sort());
+        expect(await new ContractCallTxValidator().validateTx(resolveTransaction(signedTx, detached))).toBe(true);
 
         // A submitted record takes no more signatures and is not submitted again
         const late = await publicCall('POST', `/api/v1/multisig/${recordId}/signatures`, { signature: await signatureOf(unsignedTx, signer3) });

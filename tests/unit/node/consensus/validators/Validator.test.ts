@@ -1,18 +1,20 @@
 // tests/unit/node/consensus/validators/Validator.test.ts
-// Verifies the set attestation: signSet signs the set number, the parent hash and the ordered verdicts so that
-// verifySetAttestation accepts it; a changed verdict, parent, set number or key is refused; validateSet runs
-// the pass on this node's state and returns one verdict per transaction in set order, signed.
+// Verifies the set attestation: signSet signs the set number, the parent hash and the ordered verdicts and gives the
+// attestation in its compact form with the validator's key and signatures beside it, so that verifySetAttestation
+// accepts it; a changed verdict, parent, set number, key or signature is refused; checkSet runs the pass on this
+// node's state and returns one verdict per transaction in set order, signed.
 
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
+import { testSet } from '../../../../setup/blocks';
 // Load the transaction module first, as the application does, so the creator module cycle resolves in the same order
 import '../../../../../node/src/core/transaction/Transaction';
 import * as Store from '../../../../../node/src/storage/index';
 import { Validator } from '../../../../../node/src/consensus/validators/Validator';
 import { computeSetAttestationHash, verifySetAttestation } from '../../../../../node/src/core/block/Block';
-import { createKeyPair, createUserAddress, buildTransferTx, computeTxId, verify, signTransaction, samePublicKey, encodeDeterministic } from 'streembit-bc-sdk';
+import { createKeyPair, createUserAddress, buildTransferTx, verify, signTransaction, signatureHash, encodeDeterministic } from 'streembit-bc-sdk';
 import { AssetId, NSkey, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
-import type { SetVerdict, Transaction } from 'streembit-bc-types';
+import type { SetVerdict, TransactionSubmission } from 'streembit-bc-types';
 
 const PARENT = 'cd'.repeat(32);
 const senderKeys = createKeyPair(SCHEME_ED25519_MLDSA65);
@@ -24,7 +26,7 @@ function changed(text: string): string {
     return (text[0] === 'A' ? 'B' : 'A') + text.slice(1);
 }
 
-async function tx(sequence: number, amount: string = '2'): Promise<Transaction> {
+async function tx(sequence: number, amount: string = '2'): Promise<TransactionSubmission> {
     const unsigned = buildTransferTx({ from: SENDER, to: RECEIVER, amount, asset: AssetId.SBRIT, sequence, timestamp: 1760700000000 + sequence });
     return signTransaction(unsigned, [senderKeys]);
 }
@@ -43,32 +45,48 @@ describe('Validator - set attestation', () => {
     });
 
     it('signSet names the validator and signs the set number, the parent hash and the verdicts', async () => {
-        const attestation = await validator.signSet(7, PARENT, verdicts);
+        const { attestation, detached } = await validator.signSet(7, PARENT, verdicts);
+        const address = createUserAddress(keys);
 
         expect(attestation.setNumber).toBe(7);
         expect(attestation.parentHash).toBe(PARENT);
         expect(attestation.validatorId).toBe('validator1');
-        expect(samePublicKey(attestation, keys)).toBe(true);
         expect(attestation.verdicts).toEqual(verdicts);
-        expect(verify(computeSetAttestationHash(7, PARENT, verdicts), { ...{ keysource: keys.keysource, publickey: keys.publickey, scheme: keys.scheme }, signature: attestation.signature, signaturesource: attestation.signaturesource })).toBe(true);
-        expect(verifySetAttestation(attestation)).toBe(true);
+        // The attestation names the validator's address and the hash of its signatures; the key and the signatures are beside it
+        expect(attestation.keysource).toBe('location');
+        expect(attestation.publickey).toEqual([address]);
+        expect(attestation.signaturesource).toBe('hash');
+        expect(detached.publicKeys).toEqual({ [address]: { keysource: keys.keysource, publickey: keys.publickey, scheme: keys.scheme } });
+        expect(Object.keys(detached.signatures)).toEqual(attestation.signature);
+        expect(signatureHash(detached.signatures[attestation.signature[0]])).toBe(attestation.signature[0]);
+        expect(verify(computeSetAttestationHash(7, PARENT, verdicts), { ...{ keysource: keys.keysource, publickey: keys.publickey, scheme: keys.scheme }, signature: detached.signatures[attestation.signature[0]], signaturesource: 'signature' })).toBe(true);
+        expect(verifySetAttestation(attestation, detached)).toBe(true);
     });
 
     it('verifySetAttestation refuses a changed verdict, parent, set number, signature or key', async () => {
-        const attestation = await validator.signSet(7, PARENT, verdicts);
+        const { attestation, detached } = await validator.signSet(7, PARENT, verdicts);
         const other = createKeyPair(SCHEME_ED25519_MLDSA65);
+        const address = createUserAddress(keys);
+        const hash = attestation.signature[0];
+        const entries = detached.signatures[hash];
 
-        expect(verifySetAttestation({ ...attestation, verdicts: [{ ...verdicts[0], valid: false }, verdicts[1]] })).toBe(false);
-        expect(verifySetAttestation({ ...attestation, verdicts: [verdicts[1], verdicts[0]] })).toBe(false);
-        expect(verifySetAttestation({ ...attestation, parentHash: 'ef'.repeat(32) })).toBe(false);
-        expect(verifySetAttestation({ ...attestation, setNumber: 8 })).toBe(false);
-        expect(verifySetAttestation({ ...attestation, signature: [changed(attestation.signature[0])] })).toBe(false);
-        expect(verifySetAttestation({ ...attestation, publickey: other.publickey })).toBe(false);
-        expect(verifySetAttestation({ ...attestation, publickey: ['AI'] })).toBe(false);
-        expect(verifySetAttestation({ ...attestation, signature: [] })).toBe(false);
+        expect(verifySetAttestation({ ...attestation, verdicts: [{ ...verdicts[0], valid: false }, verdicts[1]] }, detached)).toBe(false);
+        expect(verifySetAttestation({ ...attestation, verdicts: [verdicts[1], verdicts[0]] }, detached)).toBe(false);
+        expect(verifySetAttestation({ ...attestation, parentHash: 'ef'.repeat(32) }, detached)).toBe(false);
+        expect(verifySetAttestation({ ...attestation, setNumber: 8 }, detached)).toBe(false);
+        expect(verifySetAttestation({ ...attestation, signature: ['ab'.repeat(32)] }, detached)).toBe(false);
+        expect(verifySetAttestation({ ...attestation, publickey: [createUserAddress(other)] }, detached)).toBe(false);
+        expect(verifySetAttestation({ ...attestation, publickey: ['AI'] }, detached)).toBe(false);
+        expect(verifySetAttestation({ ...attestation, signature: [] }, detached)).toBe(false);
+
+        // The detached part: changed signatures no longer give the hash the attestation names; another key does not give its address; nothing supplied
+        expect(verifySetAttestation(attestation, { publicKeys: detached.publicKeys, signatures: { [hash]: [changed(entries[0]), ...entries.slice(1)] } })).toBe(false);
+        expect(verifySetAttestation(attestation, { publicKeys: { [address]: { keysource: other.keysource, publickey: other.publickey, scheme: other.scheme } }, signatures: detached.signatures })).toBe(false);
+        expect(verifySetAttestation(attestation, { publicKeys: {}, signatures: detached.signatures })).toBe(false);
+        expect(verifySetAttestation(attestation, { publicKeys: detached.publicKeys, signatures: {} })).toBe(false);
     });
 
-    it('validateSet runs the pass on this node\'s state: one verdict per transaction in set order, each seeing the earlier ones, signed', async () => {
+    it('checkSet runs the pass on this node\'s state: one verdict per transaction in set order, each seeing the earlier ones, signed', async () => {
         Store.configureStorage(await Store.makeStorage('memory', { type: 'memory' }));
         // The creator is an admitted Accountable Node with a deposit covering the transfers (D >= 2 x TV)
         await Store.put(NSkey.accountableNodeData('creator'), Buffer.from(JSON.stringify({ nodeId: 'creator', deposit: { amount: '1000000', depositFrom: '' } })));
@@ -77,21 +95,21 @@ describe('Validator - set attestation', () => {
 
         // The second transfer exceeds the balance; the third carries the sequence the first one set, so it is
         // valid only because the pass applied the first one before checking it
-        const set = [await tx(1), await tx(2, '20'), await tx(2)];
+        const set = testSet([await tx(1), await tx(2, '20'), await tx(2)]);
 
-        const { attestation, reasons } = await validator.checkSet(3, PARENT, set, 'creator');
+        const { attestation, detached, reasons } = await validator.checkSet(3, PARENT, set.transactions, set.resolved, set.detached, 'creator');
 
         expect(attestation.setNumber).toBe(3);
         expect(attestation.verdicts).toEqual([
-            { txid: computeTxId(set[0]), valid: true },
-            { txid: computeTxId(set[1]), valid: false },
-            { txid: computeTxId(set[2]), valid: true }
+            { txid: set.txids[0], valid: true },
+            { txid: set.txids[1], valid: false },
+            { txid: set.txids[2], valid: true }
         ]);
-        expect(verifySetAttestation(attestation)).toBe(true);
+        expect(verifySetAttestation(attestation, detached)).toBe(true);
+        expect(attestation.validatorId).toBe('validator1');
         // The reason of the invalid transaction travels unsigned next to the attestation, for the creator's alarm
-        expect(Object.keys(reasons)).toEqual([computeTxId(set[1])]);
-        expect(reasons[computeTxId(set[1])]).toContain('Insufficient balance');
-        expect(await validator.validateSet(3, PARENT, set, 'creator')).toMatchObject({ setNumber: 3, validatorId: 'validator1' });
+        expect(Object.keys(reasons)).toEqual([set.txids[1]]);
+        expect(reasons[set.txids[1]]).toContain('Insufficient balance');
 
         // The check is read-only: the node's state is untouched
         expect(Buffer.from((await Store.get(NSkey.accountBalance(SENDER, AssetId.SBRIT)))!).toString()).toBe('10');

@@ -2,7 +2,8 @@
 // Verifies the public API routes of the external server: status, no chain reads (the read mirror serves
 // accounts, transactions, contracts and the address history), the CORS preflight for the configured origin, and the
 // submission route's rejections before the mempool (bad signature, wrong signer, wrong sequence,
-// insufficient balance, wrong chain, wrong type, non-canonical body). No mempool or engine runs, so a
+// insufficient balance, wrong chain, wrong type, non-canonical body, a detached part that is missing, incomplete
+// or carries more than the transaction's envelopes name). No mempool or engine runs, so a
 // transaction that passes every check waits for its response until the timeout and is answered 202 pending.
 // The active route answers 200 on the active machine; on a machine of a cluster that is not active it answers 503,
 // the write routes refuse with 503 before any work, and the status route still answers.
@@ -19,9 +20,9 @@ import { StateBuilder } from '../../../../../node/src/consensus/engine/StateBuil
 import { computeBlockHash, createBlockIndex } from '../../../../../node/src/core/block/Block';
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
 import { initRegistry, getCurrentNodeIdentity } from '../../../../../node/src/common/services/registry';
-import { createKeyPair, encodePublicKey, createUserAddress, createContractAddress, buildTransferTx, signTransaction, getTxSignatures, computeTxId, txToString, encodeDeterministic } from 'streembit-bc-sdk';
+import { createKeyPair, encodePublicKey, createUserAddress, createContractAddress, buildTransferTx, signTransaction, getTxSignatures, detachEnvelope, computeTxId, encodeDeterministic, encodeDeterministicJSON } from 'streembit-bc-sdk';
 import { NSkey, AssetId, SBRIT_FEE_AMOUNT, GENESIS_PARENT_HASH, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
-import type { Block, TransferTransaction, TransactionSignature } from 'streembit-bc-types';
+import type { Block, TransferTransaction, TransactionSignature, TransactionSubmission } from 'streembit-bc-types';
 import type { FastifyInstance } from 'fastify';
 
 const PORT = 19979;
@@ -49,8 +50,13 @@ function transfer(amount: string, sequence: number, chainId = ChainId()): Transf
     return { ...buildTransferTx({ from: ALICE, to: BOB, amount, asset: AssetId.SBRIT, sequence }), chainId };
 }
 
-async function signedByAlice(amount: string, sequence: number, chainId = ChainId()): Promise<TransferTransaction> {
+async function signedByAlice(amount: string, sequence: number, chainId = ChainId()): Promise<TransactionSubmission & { transaction: TransferTransaction }> {
     return signTransaction(transfer(amount, sequence, chainId), [alice]);
+}
+
+/** The body of the submit route: the transaction with its detached part, as canonical JSON */
+function bodyOf(submission: unknown): string {
+    return encodeDeterministicJSON(submission, { asString: true });
 }
 
 /** Persist a one-transaction block the way Engine.SubmitBlock does, index included */
@@ -88,7 +94,7 @@ describe('Public API routes', () => {
         await Store.put(NSkey.accountBalance(ALICE, AssetId.SBRIT), encodeDeterministic('5'));
         await Store.put(NSkey.accountSequence(ALICE), encodeDeterministic('2'));
         for (const [blockCount, sequence] of [[2, 1], [3, 2]] as const) {
-            const tx = await signedByAlice('0.5', sequence);
+            const { transaction: tx } = await signedByAlice('0.5', sequence);
             tipHash = await persistBlock(tx, blockCount);
             txids.push(computeTxId(tx));
         }
@@ -142,29 +148,64 @@ describe('Public API routes', () => {
     });
 
     it('rejects a tampered transaction, a wrong signer and a wrong chain before attestation', async () => {
-        const tampered = { ...(await signedByAlice('1', 3)), amount: '2' };
-        const tamperedResult = await postRaw(txToString(tampered as TransferTransaction));
+        const good = await signedByAlice('1', 3);
+        const tamperedResult = await postRaw(bodyOf({ transaction: { ...good.transaction, amount: '2' }, detached: good.detached }));
         expect(tamperedResult.status).toBe(400);
         expect(tamperedResult.body.error).toBe('ERR_INVALID_SIGNATURE');
 
+        // Alice's transfer signed by Bob: the compact envelope names Bob's address, his key and signature are beside it
         const wrongSigner = transfer('1', 3);
-        wrongSigner.signature = await getTxSignatures(wrongSigner, [bob]);
-        const wrongSignerResult = await postRaw(txToString(wrongSigner));
+        const [bobEnvelope] = await getTxSignatures(wrongSigner, [bob]);
+        const bobDetached = detachEnvelope(bobEnvelope);
+        wrongSigner.signature = [bobDetached.envelope];
+        const wrongSignerResult = await postRaw(bodyOf({ transaction: wrongSigner, detached: bobDetached.detached }));
         expect(wrongSignerResult.status).toBe(400);
         expect(wrongSignerResult.body.error).toBe('ERR_INVALID_TRANSACTION_ADDRESSOWNER');
 
-        const wrongChain = await postRaw(txToString(await signedByAlice('1', 3, ChainId() + 1)));
+        const wrongChain = await postRaw(bodyOf(await signedByAlice('1', 3, ChainId() + 1)));
         expect(wrongChain.status).toBe(400);
         expect(wrongChain.body.error).toBe('ERR_INVALID_TRANSACTION');
     });
 
+    it('rejects a transaction without its detached part, with an incomplete one and with one that carries more than its envelope names', async () => {
+        const good = await signedByAlice('1', 3);
+
+        // The transaction alone, as it was submitted before the detached part existed
+        const alone = await postRaw(bodyOf(good.transaction));
+        expect(alone.status).toBe(400);
+        expect(alone.body.error).toBe('ERR_INVALID_TRANSACTION');
+        const noDetached = await postRaw(bodyOf({ transaction: good.transaction }));
+        expect(noDetached.status).toBe(400);
+        expect(noDetached.body.error).toBe('ERR_INVALID_TRANSACTION');
+
+        const noKey = await postRaw(bodyOf({ transaction: good.transaction, detached: { publicKeys: {}, signatures: good.detached.signatures } }));
+        expect(noKey.status).toBe(400);
+        expect(noKey.body.error).toBe('ERR_INVALID_SIGNATURE');
+        const noSignature = await postRaw(bodyOf({ transaction: good.transaction, detached: { publicKeys: good.detached.publicKeys, signatures: {} } }));
+        expect(noSignature.status).toBe(400);
+        expect(noSignature.body.error).toBe('ERR_INVALID_SIGNATURE');
+
+        // A key no envelope of the transaction names rides along: the whole submission is refused
+        const surplus = { publicKeys: { ...good.detached.publicKeys, [BOB]: { keysource: bob.keysource, publickey: bob.publickey, scheme: bob.scheme } }, signatures: good.detached.signatures };
+        const surplusKey = await postRaw(bodyOf({ transaction: good.transaction, detached: surplus }));
+        expect(surplusKey.status).toBe(400);
+        expect(surplusKey.body.error).toBe('ERR_INVALID_SIGNATURE');
+        expect(surplusKey.body.message).toContain('which no signature envelope names');
+
+        // Another key under the sender's address
+        const otherKey = { publicKeys: { [ALICE]: { keysource: bob.keysource, publickey: bob.publickey, scheme: bob.scheme } }, signatures: good.detached.signatures };
+        const wrongKey = await postRaw(bodyOf({ transaction: good.transaction, detached: otherKey }));
+        expect(wrongKey.status).toBe(400);
+        expect(wrongKey.body.error).toBe('ERR_INVALID_SIGNATURE');
+    });
+
     it('rejects a wrong sequence and an insufficient balance with the expected values in the answer', async () => {
-        const wrongSequence = await postRaw(txToString(await signedByAlice('1', 7)));
+        const wrongSequence = await postRaw(bodyOf(await signedByAlice('1', 7)));
         expect(wrongSequence.status).toBe(400);
         expect(wrongSequence.body.error).toBe('ERR_INVALID_SEQUENCE');
         expect(wrongSequence.body.details.expected).toBe(3);
 
-        const tooMuch = await postRaw(txToString(await signedByAlice('5', 3)));
+        const tooMuch = await postRaw(bodyOf(await signedByAlice('5', 3)));
         expect(tooMuch.status).toBe(400);
         expect(tooMuch.body.error).toBe('ERR_INSUFFICIENT_BALANCE');
         expect(tooMuch.body.details.required).toBe(`5${SBRIT_FEE_AMOUNT.slice(1)}`);
@@ -173,7 +214,7 @@ describe('Public API routes', () => {
     it('rejects a wrong type, a body that is not an object and a non-canonical body', async () => {
         const good = await signedByAlice('1', 3);
 
-        const wrongType = await postRaw(txToString({ ...good, type: 'CONTRACT' } as any));
+        const wrongType = await postRaw(bodyOf({ transaction: { ...good.transaction, type: 'CONTRACT' }, detached: good.detached }));
         expect(wrongType.status).toBe(400);
         expect(wrongType.body.error).toBe('ERR_INVALID_TRANSACTION');
 
@@ -187,7 +228,7 @@ describe('Public API routes', () => {
     });
 
     it('submits a valid transaction to the mempool and answers 202 pending when no response arrives in time', async () => {
-        const result = await postRaw(txToString(await signedByAlice('1', 3)));
+        const result = await postRaw(bodyOf(await signedByAlice('1', 3)));
         expect(result.status).toBe(202);
         expect(result.body.status).toBe('pending');
         expect(result.body.txid).toHaveLength(64);

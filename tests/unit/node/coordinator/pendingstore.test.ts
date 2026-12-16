@@ -171,10 +171,11 @@ describe('Pending store of the genesis approval', () => {
         // No signature after the threshold: a submission carries exactly thresholdM signatures
         await expect(addSignature(id, sig4, NOW + 5000)).rejects.toThrow('already holds its 3 required signatures');
 
-        const signedTx = await creator.combineTxWithSigs(record.unsignedTx, collectedSignatures(record));
+        const { transaction: signedTx, detached } = await creator.combineTxWithSigs(record.unsignedTx, collectedSignatures(record));
         expect(serializeForSigning(signedTx)).toBe(serializeForSigning(tx));
-        // The envelopes of a transaction are in ascending order of their public key, whatever the order of collection
-        expect(signedTx.signature.map(s => s.publickey[0])).toEqual([v2.key.publickey[0], v3.key.publickey[0], v1.key.publickey[0]].sort());
+        // The compact envelopes of a transaction are in ascending order of their signer's address, whatever the order of collection
+        expect(signedTx.signature.map(s => s.publickey[0])).toEqual([v2.address, v3.address, v1.address].sort());
+        expect(Object.keys(detached.publicKeys).sort()).toEqual([v2.address, v3.address, v1.address].sort());
     });
 
     it('the threshold requires the sender\'s signature, not only the count', async () => {

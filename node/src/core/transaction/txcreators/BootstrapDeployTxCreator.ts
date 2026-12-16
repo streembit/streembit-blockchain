@@ -9,6 +9,7 @@ import { TxCreator, CreateTxParams } from './TxCreator';
 
 import {
     BootstrapDeployTx,
+    TransactionSubmission,
     TxType,
     ContractLocation,
     ContractVersion,
@@ -29,7 +30,7 @@ export interface BootstrapDeployParams extends CreateTxParams {
 
 export class BootstrapDeployTxCreator extends TxCreator {
 
-    async createTx(params: BootstrapDeployParams): Promise<BootstrapDeployTx> {
+    async createTx(params: BootstrapDeployParams): Promise<TransactionSubmission & { transaction: BootstrapDeployTx }> {
         params.asset = AssetId.SBRIT;
 
         this.validateBaseParams(params);
@@ -89,7 +90,6 @@ export class BootstrapDeployTxCreator extends TxCreator {
         // Add filePath (not in types but needed for metadata), as for an ordinary deployment
         (transaction as any).filePath = filePath;
 
-        transaction.signature = await this.getTxSignatures(transaction, [params.signer]);
-        return transaction;
+        return this.signTransaction(transaction, [params.signer]);
     }
 }

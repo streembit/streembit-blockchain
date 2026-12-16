@@ -137,8 +137,8 @@ async function tick(): Promise<void> {
             logger.debug('[MintScheduler] Submitting mint transaction', { slot: latestEnded });
 
             // getCurrentNodeKey refuses an identity without a secret
-            const tx = await createTransaction({ type: TxType.SBRIT_MINT, asset: AssetId.SBRIT, from: SYSTEM_MINT_ADDRESS, to: SYSTEM_MINT_ADDRESS, amount: '0', signer: await getCurrentNodeKey() });
-            const response = await submitToPool(tx);
+            const submission = await createTransaction({ type: TxType.SBRIT_MINT, asset: AssetId.SBRIT, from: SYSTEM_MINT_ADDRESS, to: SYSTEM_MINT_ADDRESS, amount: '0', signer: await getCurrentNodeKey() });
+            const response = await submitToPool(submission);
 
             // Rejected, or still pending when the wait ended: retried after TX_RETRY_DELAY_MS
             if (response.status !== 'included') {

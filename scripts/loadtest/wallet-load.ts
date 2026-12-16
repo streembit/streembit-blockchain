@@ -40,7 +40,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import Decimal from 'decimal.js';
 import { AssetId } from 'streembit-bc-types';
 import type { TxSignParam, SignatureScheme, NetworkName } from 'streembit-bc-types';
-import { configureNetwork, buildTransferTx, signTransaction, txToString, computeTxId, createKeyPair, keyPairOf, decodeSecret, createUserAddress } from 'streembit-bc-sdk';
+import { configureNetwork, buildTransferTx, signTransaction, computeTxId, createKeyPair, keyPairOf, decodeSecret, createUserAddress } from 'streembit-bc-sdk';
 import { configureApi, fetchStatus, fetchAccount, submitTransaction, ApiError } from 'streembit-bc-sdk/api';
 
 // ---------------------------------------------------------------------------------------------------
@@ -305,12 +305,12 @@ async function transfer(w: Wallet, phase: string): Promise<Row> {
     const sequence = w.sequence + 1;
     const to = w.recipients[w.next % w.recipients.length];
     w.next++;
-    const tx = await signTransaction(buildTransferTx({ from: w.address, to, amount: AMOUNT, asset: ASSET, sequence, timestamp: Date.now() }), [w.signer]);
-    const txid = computeTxId(tx);
+    const submission = await signTransaction(buildTransferTx({ from: w.address, to, amount: AMOUNT, asset: ASSET, sequence, timestamp: Date.now() }), [w.signer]);
+    const txid = computeTxId(submission.transaction);
     const submitTime = Date.now();
     const row: Row = { phase, wallet: w.id, sequence, recipient: to, submitTime, result: 'lost', reason: '', latencyMs: 0, sampledHeight: 0, block: 0, txid };
     try {
-        const r = await submitTransaction(txToString(tx));
+        const r = await submitTransaction(submission);
         if (r.status === 'included') {
             row.result = 'included';
         } else {
@@ -391,8 +391,8 @@ async function fundWallets(wallets: Wallet[], amounts: string[]): Promise<string
     let sequence = (await fetchAccount(funder.address)).sequence;
     for (const w of wallets) {
         sequence++;
-        const tx = await signTransaction(buildTransferTx({ from: funder.address, to: w.address, amount: amounts[w.id], asset: ASSET, sequence, timestamp: Date.now() }), [funder.signer]);
-        const r = await submitTransaction(txToString(tx));
+        const submission = await signTransaction(buildTransferTx({ from: funder.address, to: w.address, amount: amounts[w.id], asset: ASSET, sequence, timestamp: Date.now() }), [funder.signer]);
+        const r = await submitTransaction(submission);
         if (r.status === 'pending' && !(await waitForSequence(funder.address, sequence, INCLUSION_WAIT_MS))) {
             throw new Error(`funding transfer to wallet ${w.id} not included in 30 s`);
         }

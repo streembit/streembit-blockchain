@@ -12,12 +12,16 @@
  * The header carries parentHash, the hash of the previous block, and the set attestation: the validator's
  * signed verdicts over the set the block was built from. Both are under the block hash and the creator signature.
  * The first block carries GENESIS_PARENT_HASH as its parentHash.
+ *
+ * The attestation and the creator approval are carried in their compact form: each names its signer's address and
+ * its signature hash. The public keys and the signatures themselves are in the detached collection beside the
+ * block, and every check of a signature here takes that collection.
  */
 
 import { Block, BlockHeader, BlockIndex, CreatorApproval } from 'streembit-bc-types';
-import type { SetAttestation, SetVerdict, SignerPublicKey, TxSignParam } from 'streembit-bc-types';
+import type { DetachedSignatures, SetAttestation, SetVerdict, SignerPublicKey, TxSignParam } from 'streembit-bc-types';
 import { Transaction } from 'streembit-bc-types';
-import { encodeDeterministicJSON, blake2b256, bytesToHex, verify, computeTxId } from 'streembit-bc-sdk';
+import { encodeDeterministicJSON, blake2b256, bytesToHex, verify, computeTxId, resolveEnvelope } from 'streembit-bc-sdk';
 import { computeBlockHash, getTotalValue, createCreatorSignaturePreimage, signBlockAsCreator, verifyCreatorSignature } from 'streembit-bc-sdk';
 import { logger } from '../../common/util/logger';
 import { computeMerkleRoot } from '../merkle/MerkleTree';
@@ -44,16 +48,19 @@ export function computeSetAttestationHash(setNumber: number, parentHash: string,
 }
 
 /**
- * True when the attestation's signature envelope verifies with its own public key over computeSetAttestationHash.
- * Any malformed field makes it false; it never throws.
+ * True when the attestation, as it is carried in its compact form, resolves from the detached collection and its
+ * signature verifies with the supplied public key over computeSetAttestationHash. False when its key or its
+ * signatures are not supplied or do not give the address or the hash it names. Any malformed field makes it
+ * false; it never throws.
  */
-export function verifySetAttestation(attestation: SetAttestation): boolean {
+export function verifySetAttestation(attestation: SetAttestation, detached: DetachedSignatures): boolean {
     try {
         if (!attestation || !Array.isArray(attestation.publickey) || !Array.isArray(attestation.signature) || !Array.isArray(attestation.verdicts)) {
             return false;
         }
         const hash = computeSetAttestationHash(attestation.setNumber, attestation.parentHash, attestation.verdicts);
-        return verify(hash, { keysource: attestation.keysource, publickey: attestation.publickey, scheme: attestation.scheme, signature: attestation.signature, signaturesource: attestation.signaturesource });
+        const envelope = resolveEnvelope({ keysource: attestation.keysource, publickey: attestation.publickey, scheme: attestation.scheme, signature: attestation.signature, signaturesource: attestation.signaturesource }, detached);
+        return verify(hash, envelope);
     } catch {
         return false;
     }
@@ -63,7 +70,7 @@ export function verifySetAttestation(attestation: SetAttestation): boolean {
  * Structural checks of a block's parentHash and attestation; the attester's eligibility and the
  * parent itself are checked by the engine against state. Returns the error messages, empty when valid.
  */
-function validateAttestation(block: Block): string[] {
+function validateAttestation(block: Block, detached: DetachedSignatures): string[] {
     const errors: string[] = [];
     const { parentHash, attestation } = block.header;
 
@@ -99,7 +106,7 @@ function validateAttestation(block: Block): string[] {
         }
     }
 
-    if (!verifySetAttestation(attestation)) {
+    if (!verifySetAttestation(attestation, detached)) {
         errors.push(`Invalid set attestation signature from validator ${attestation.validatorId}`);
     }
 
@@ -138,8 +145,9 @@ export function verifyTransactionRoot(block: Block): boolean {
 /**
  * Validate block structure and consensus rules
  * Enhanced with PoC-specific validations
+ * detached: the public keys and signatures beside the block, which its attestation and creator approval name
  */
-export function validateBlock(block: Block): { valid: boolean; errors: string[] } {
+export function validateBlock(block: Block, detached: DetachedSignatures): { valid: boolean; errors: string[] } {
     const errors: string[] = [];
 
     // Check required header fields
@@ -189,14 +197,14 @@ export function validateBlock(block: Block): { valid: boolean; errors: string[] 
 
     // parentHash and the set attestation: present, consistent, signed, and covering every transaction. The
     // creator signature covers both, so it is verified only over a well-formed header
-    const attestationErrors = validateAttestation(block);
+    const attestationErrors = validateAttestation(block, detached);
     errors.push(...attestationErrors);
 
     // Verify creator signature if present
     if (block.header.creatorApproval?.signature?.length && attestationErrors.length === 0) {
         let creatorSignatureValid = false;
         try {
-            creatorSignatureValid = verifyCreatorSignature(block);
+            creatorSignatureValid = verifyCreatorSignature(block, detached);
         } catch {
             creatorSignatureValid = false;
         }
@@ -342,7 +350,8 @@ function createBlockInternal(
  * @param creatorKey - The key pair the creator signs the block with
  * @param parentHash - Hash of the block this one follows
  * @param attestation - The set attestation the transactions were checked under
- * @returns Fully signed block ready for broadcast
+ * @returns Fully signed block ready for broadcast, its creator approval in the compact form, with the detached
+ *          part that holds the creator's public key and signatures
  */
 export async function createApprovedBlock(
     transactions: Transaction[],
@@ -350,7 +359,7 @@ export async function createApprovedBlock(
     creatorKey: TxSignParam,
     parentHash: string,
     attestation: SetAttestation
-): Promise<Block> {
+): Promise<{ block: Block; detached: DetachedSignatures }> {
     if (transactions.length === 0) {
         throw new Error('Cannot create approved block with zero transactions');
     }

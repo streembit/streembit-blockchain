@@ -1,10 +1,12 @@
 // node/tests/unit/core/transaction/Transaction.test.ts
 // Test setup: Uses runtime-generated keypairs and config file
+// createTransaction gives the transaction in its compact form with the public keys and signatures of its signers
+// beside it; the validators take the resolved copy (resolveTransaction), as the pass hands it to them.
 
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
-import { computeTxId, txToString, encodeDeterministic, createContractAddress, createKeyPair, decodeSecret } from 'streembit-bc-sdk';
-import { createTransaction, validateTransaction, validateTransactionOnState, txFromJSON, deserializeTransaction } from '../../../../../node/src/core/transaction/Transaction';
+import { computeTxId, encodeDeterministic, createContractAddress, createKeyPair, decodeSecret, resolveTransaction, signatureHash } from 'streembit-bc-sdk';
+import { createTransaction, validateTransaction, validateTransactionOnState, txFromJSON, resolveTransactions } from '../../../../../node/src/core/transaction/Transaction';
 import { createUserAddress } from 'streembit-bc-sdk';
 import { ChainId, GetBootstrapPolicy } from '../../../../../node/src/common/services/config';
 import { initRegistry, getCurrentNodeKey } from '../../../../../node/src/common/services/registry';
@@ -42,7 +44,7 @@ describe('Transaction module', () => {
             // Create a different address for "to"
             const toAddress = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 
-            const tx = await createTransaction({
+            const { transaction: tx, detached } = await createTransaction({
                 type: 'transfer',
                 from: fromAddress,
                 to: toAddress,
@@ -60,7 +62,13 @@ describe('Transaction module', () => {
             expect(tx.signature).toBeDefined();
             expect(Array.isArray(tx.signature)).toBe(true);
             expect(tx.signature.length).toBe(1);
-            expect(tx.signature[0].publickey).toEqual(identity.publickey);
+            // The envelope is compact: it names the signer's address and the hash of the signatures, which are beside the transaction
+            expect(tx.signature[0].keysource).toBe('location');
+            expect(tx.signature[0].publickey).toEqual([fromAddress]);
+            expect(tx.signature[0].signaturesource).toBe('hash');
+            expect(detached.publicKeys[fromAddress].publickey).toEqual(identity.publickey);
+            expect(signatureHash(detached.signatures[tx.signature[0].signature[0]])).toBe(tx.signature[0].signature[0]);
+            expect(resolveTransaction(tx, detached).signature[0].publickey).toEqual(identity.publickey);
             expect(tx.salt).toBeDefined();
             expect(tx.timestamp).toBeDefined();
             expect(tx.version).toBe(1);
@@ -115,7 +123,7 @@ describe('Transaction module', () => {
             const fromAddress = createUserAddress(identity);
             const toAddress = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 
-            const tx = await createTransaction({
+            const { transaction: tx, detached } = await createTransaction({
                 type: 'transfer',
                 from: fromAddress,
                 to: toAddress,
@@ -125,16 +133,36 @@ describe('Transaction module', () => {
             });
 
             // validateTransaction returns true on success or throws on failure
-            const isValid = await validateTransaction(tx);
+            const isValid = await validateTransaction(resolveTransaction(tx, detached));
             expect(isValid).toBe(true);
+
+            // The compact transaction itself carries no key and no signature: it is not what the validators check
+            await expect(validateTransaction(tx)).rejects.toThrow();
+        });
+
+        it('resolveTransactions refuses detached material that is not exactly what the envelopes name', async () => {
+            const identity = await getCurrentNodeKey();
+            const fromAddress = createUserAddress(identity);
+            const other = createKeyPair(SCHEME_ED25519_MLDSA65);
+            const otherAddress = createUserAddress(other);
+            const { transaction: tx, detached } = await createTransaction({ type: 'transfer', from: fromAddress, to: otherAddress, amount: '1', signer: identity, asset: 'SBRIT' });
+
+            expect(resolveTransactions([tx], detached)[0].signature[0].publickey).toEqual(identity.publickey);
+            // A key no envelope names, a missing key, a key that does not give the address, and missing signatures
+            const otherKey = { keysource: other.keysource, publickey: other.publickey, scheme: other.scheme };
+            expect(() => resolveTransactions([tx], { publicKeys: { ...detached.publicKeys, [otherAddress]: otherKey }, signatures: detached.signatures })).toThrow('which no signature envelope names');
+            expect(() => resolveTransactions([tx], { publicKeys: {}, signatures: detached.signatures })).toThrow(`The public key of ${fromAddress} is not supplied`);
+            expect(() => resolveTransactions([tx], { publicKeys: { [fromAddress]: otherKey }, signatures: detached.signatures })).toThrow('does not give that address');
+            expect(() => resolveTransactions([tx], { publicKeys: detached.publicKeys, signatures: {} })).toThrow('are not supplied');
+            expect(() => resolveTransactions([tx], { publicKeys: detached.publicKeys, signatures: { ...detached.signatures, ['ab'.repeat(32)]: ['AAAA'] } })).toThrow('which no signature envelope names');
         });
 
         describe('contract deployment - signed by the Accountable Node', () => {
             it('refuses a deployment by a signer that is not an Accountable Node', async () => {
                 const key = createKeyPair(SCHEME_ED25519_MLDSA65);
                 const from = createUserAddress(key);
-                const tx = await createTransaction({ type: TxType.CONTRACT, from, to: from, signer: key, contractCodePath: ContractFiles.EXTERNAL_PAYMENT });
-                await expect(validateTransaction(tx)).rejects.toThrow('is not an Accountable Node');
+                const { transaction: tx, detached } = await createTransaction({ type: TxType.CONTRACT, from, to: from, signer: key, contractCodePath: ContractFiles.EXTERNAL_PAYMENT });
+                await expect(validateTransaction(resolveTransaction(tx, detached))).rejects.toThrow('is not an Accountable Node');
             });
 
             it('accepts a deployment signed by the ACTIVE Accountable Node', async () => {
@@ -143,8 +171,8 @@ describe('Transaction module', () => {
                 await put(NSkey.accountableNodeList(), Buffer.from(JSON.stringify(['deployer-node'])));
                 await put(NSkey.accountableNodeData('deployer-node'), Buffer.from(JSON.stringify({ nodeId: 'deployer-node', status: AccountableNodeStatus.ACTIVE, publicKeys: [{ keysource: key.keysource, publickey: key.publickey, scheme: key.scheme }], deposit: { amount: '0', depositFrom: from } })));
                 try {
-                    const tx = await createTransaction({ type: TxType.CONTRACT, from, to: from, signer: key, contractCodePath: ContractFiles.EXTERNAL_PAYMENT });
-                    expect(await validateTransaction(tx)).toBe(true);
+                    const { transaction: tx, detached } = await createTransaction({ type: TxType.CONTRACT, from, to: from, signer: key, contractCodePath: ContractFiles.EXTERNAL_PAYMENT });
+                    expect(await validateTransaction(resolveTransaction(tx, detached))).toBe(true);
                 } finally {
                     await del(NSkey.accountableNodeList());
                     await del(NSkey.accountableNodeData('deployer-node'));
@@ -159,7 +187,7 @@ describe('Transaction module', () => {
             const fromAddress = createUserAddress(identity);
             const toAddress = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 
-            const tx = await createTransaction({
+            const { transaction: tx } = await createTransaction({
                 type: 'transfer',
                 from: fromAddress,
                 to: toAddress,
@@ -179,7 +207,7 @@ describe('Transaction module', () => {
             const fromAddress = createUserAddress(identity);
             const toAddress = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 
-            const tx = await createTransaction({
+            const { transaction: tx } = await createTransaction({
                 type: 'transfer',
                 from: fromAddress,
                 to: toAddress,
@@ -199,7 +227,7 @@ describe('Transaction module', () => {
             const fromAddress = createUserAddress(identity);
             const toAddress = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 
-            const tx1 = await createTransaction({
+            const { transaction: tx1 } = await createTransaction({
                 type: 'transfer',
                 from: fromAddress,
                 to: toAddress,
@@ -208,7 +236,7 @@ describe('Transaction module', () => {
                 asset: 'SBRIT'
             });
 
-            const tx2 = await createTransaction({
+            const { transaction: tx2 } = await createTransaction({
                 type: 'transfer',
                 from: fromAddress,
                 to: toAddress,
@@ -218,34 +246,6 @@ describe('Transaction module', () => {
             });
 
             expect(computeTxId(tx1)).not.toBe(computeTxId(tx2));
-        });
-    });
-
-    describe('txToString and deserializeTransaction', () => {
-        it('should serialize and deserialize transaction', async () => {
-            const identity = await getCurrentNodeKey();
-            const fromAddress = createUserAddress(identity);
-            const toAddress = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
-
-            const tx = await createTransaction({
-                type: 'transfer',
-                from: fromAddress,
-                to: toAddress,
-                amount: '100',
-                signer: identity,
-                asset: 'SBRIT'
-            });
-
-            const str = txToString(tx);
-            const deserialized = deserializeTransaction(str);
-
-            expect(deserialized.from).toBe(tx.from);
-            expect(deserialized.to).toBe(tx.to);
-            expect(deserialized.amount).toBe(tx.amount);
-        });
-
-        it('should throw for invalid JSON string', () => {
-            expect(() => deserializeTransaction('not valid json')).toThrow();
         });
     });
 
@@ -284,8 +284,8 @@ describe('Transaction module', () => {
         async function transferFromIdentity(amount: string): Promise<{ tx: Transaction; from: string }> {
             const identity = await getCurrentNodeKey();
             const from = createUserAddress(identity);
-            const tx = await createTransaction({ type: 'transfer', from, to: toAddress, amount, signer: identity, asset: 'SBRIT' });
-            return { tx, from };
+            const { transaction, detached } = await createTransaction({ type: 'transfer', from, to: toAddress, amount, signer: identity, asset: 'SBRIT' });
+            return { tx: resolveTransaction(transaction, detached), from };
         }
 
         it('passes a signed transfer whose sequence follows the stored one and whose balance covers amount plus fee', async () => {
@@ -326,9 +326,11 @@ describe('Transaction module', () => {
             validatorAddress = createUserAddress(validatorKey);
         });
 
+        /** The resolved copy of a signed bootstrap call */
         async function bootstrapCall(method: string, key: TxSignParam): Promise<Transaction> {
             const from = createUserAddress(key);
-            return createTransaction({ type: TxType.BOOTSTRAP_CALL, from, to: contract, amount: '0', asset: 'SBRIT', method, data: { validatorId: 'validator-0001' }, signer: key });
+            const { transaction, detached } = await createTransaction({ type: TxType.BOOTSTRAP_CALL, from, to: contract, amount: '0', asset: 'SBRIT', method, data: { validatorId: 'validator-0001' }, signer: key });
+            return resolveTransaction(transaction, detached);
         }
 
         it('a policy validator with no SBRIT registers: the call carries no fee and passes the verdict check', async () => {
@@ -340,9 +342,9 @@ describe('Transaction module', () => {
         });
 
         it('an ordinary contract call by the same unfunded validator still needs the fee', async () => {
-            const tx = await createTransaction({ type: TxType.CONTRACT_CALL, from: validatorAddress, to: contract, amount: '0', asset: 'SBRIT', method: 'register', data: { validatorId: 'validator-0001' }, signer: validatorKey });
+            const { transaction: tx, detached } = await createTransaction({ type: TxType.CONTRACT_CALL, from: validatorAddress, to: contract, amount: '0', asset: 'SBRIT', method: 'register', data: { validatorId: 'validator-0001' }, signer: validatorKey });
             expect(tx.fee).toEqual({ amount: '0.01', asset: AssetId.SBRIT });
-            await expect(validateTransactionOnState(tx, 'creator')).rejects.toThrow('Insufficient balance');
+            await expect(validateTransactionOnState(resolveTransaction(tx, detached), 'creator')).rejects.toThrow('Insufficient balance');
         });
 
         it('refuses a method that is not a bootstrap method', async () => {
@@ -370,10 +372,10 @@ describe('Transaction module', () => {
         it('the policy Accountable Node deploys a system contract fee-free; another key cannot build one', async () => {
             const identity = await getCurrentNodeKey();
             const from = createUserAddress(identity);
-            const tx = await createTransaction({ type: TxType.BOOTSTRAP_DEPLOY, from, to: from, amount: '0', asset: 'SBRIT', signer: identity, contractCodePath: ContractFiles.GOVERNANCE });
+            const { transaction: tx, detached } = await createTransaction({ type: TxType.BOOTSTRAP_DEPLOY, from, to: from, amount: '0', asset: 'SBRIT', signer: identity, contractCodePath: ContractFiles.GOVERNANCE });
             expect(tx.type).toBe(TxType.BOOTSTRAP_DEPLOY);
             expect(tx.fee).toBe(null);
-            expect(await validateTransaction(tx)).toBe(true);
+            expect(await validateTransaction(resolveTransaction(tx, detached))).toBe(true);
 
             await expect(createTransaction({ type: TxType.BOOTSTRAP_DEPLOY, from: validatorAddress, to: validatorAddress, amount: '0', asset: 'SBRIT', signer: validatorKey, contractCodePath: ContractFiles.GOVERNANCE }))
                 .rejects.toThrow('bootstrap policy Accountable Node key');

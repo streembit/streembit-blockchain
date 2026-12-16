@@ -25,9 +25,9 @@ export {
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { KVDatabase, RangeOptions } from './database';
 import { deserializeBlock } from '../core/block/Block';
-import type { Block, BlockIndex, BatchOp } from 'streembit-bc-types';
+import type { Block, BlockIndex, BatchOp, DetachedSignatures, SignatureEnvelope, SignerPublicKey } from 'streembit-bc-types';
 import { NSkey, GENESIS_PARENT_HASH } from 'streembit-bc-types';
-import { decodeDeterministic, bytesToHex } from 'streembit-bc-sdk';
+import { decodeDeterministic, decodeDeterministicJSON, readSignatureBytes, bytesToHex } from 'streembit-bc-sdk';
 import { AppError, ErrorCode } from '../common/errors';
 import { StateView } from './StateView';
 
@@ -200,6 +200,39 @@ export async function getBlock(blockHash: string): Promise<Block | null> {
         return null;
     }
     return deserializeBlock(data);
+}
+
+/**
+ * The public keys and signatures a stored block's envelopes name, read from the store for sending the block to a
+ * peer: the key record acct/<address>/publickey of every signer, once, and the signature record sig/<hash> of
+ * every envelope, those of the block's transactions and the two of its header. Throws when a record is missing:
+ * a written block has all of them, in its own batch or an earlier one.
+ */
+export async function getBlockDetached(block: Block): Promise<DetachedSignatures> {
+    const detached: DetachedSignatures = { publicKeys: {}, signatures: {} };
+    const envelopes: SignatureEnvelope[] = [block.header.attestation, block.header.creatorApproval];
+    for (const tx of block.transactions) {
+        envelopes.push(...tx.signature);
+    }
+    for (const envelope of envelopes) {
+        const address = envelope.publickey[0];
+        if (!Object.hasOwn(detached.publicKeys, address)) {
+            const raw = await get(NSkey.accountPublicKey(address));
+            if (!raw) {
+                throw new AppError(ErrorCode.ERR_KEY_NOT_FOUND, `No public key record for the signer ${address}`, { key: NSkey.accountPublicKey(address) });
+            }
+            detached.publicKeys[address] = decodeDeterministicJSON<SignerPublicKey>(raw);
+        }
+        const hash = envelope.signature[0];
+        if (!Object.hasOwn(detached.signatures, hash)) {
+            const raw = await get(NSkey.signature(hash));
+            if (!raw) {
+                throw new AppError(ErrorCode.ERR_KEY_NOT_FOUND, `No signature record for the signature hash ${hash}`, { key: NSkey.signature(hash) });
+            }
+            detached.signatures[hash] = readSignatureBytes(raw);
+        }
+    }
+    return detached;
 }
 
 export async function getBlockIndex(hash: string): Promise<Record<string, unknown> | null> {

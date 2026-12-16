@@ -13,7 +13,6 @@ import {
 } from 'streembit-bc-types';
 import { AssetId } from 'streembit-bc-types';
 import { Execute } from '../../core/contract/ContractEngine';
-import { computeTxId } from 'streembit-bc-sdk';
 import { AppError, ErrorCode } from '../../common/errors';
 import { logger } from '../../common/util/logger';
 import { requireView } from '../../storage';
@@ -66,7 +65,7 @@ export async function applyContractCall(contractTx: ContractCallTransaction | Bo
     // Execute the contract
     const contractResult: ContractExecutionResult = await Execute(contractTx);
     if (!contractResult.success) {
-        throw new AppError(ErrorCode.ERR_CONTRACT_EXECUTION_FAILED, contractResult.error || 'Contract execution failed',{ txId: computeTxId(contractTx) });
+        throw new AppError(ErrorCode.ERR_CONTRACT_EXECUTION_FAILED, contractResult.error || 'Contract execution failed');
     }
 
     const view = requireView();

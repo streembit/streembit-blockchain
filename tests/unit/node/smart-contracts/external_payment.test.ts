@@ -15,7 +15,7 @@ import * as contract from '../../../../node/smart-contracts/sbritsell/external_p
 import { attestIdentity, revokeIdentity } from '../../../../node/smart-contracts/governance/governance_v1';
 import { NSkey, TxType, AssetId, ContractFiles, SCHEME_ED25519_MLDSA65, CHAIN_ID } from 'streembit-bc-types';
 import type { Transaction, BatchOp, BalanceChange, ContractMethodResult, SaleRecord, LookupRequest, ExternalPaymentLimits, ExternalPaymentObservation, ExternalPaymentOutput, TxSignParam, SignerPublicKey, TransactionSignature } from 'streembit-bc-types';
-import { createKeyPair, createUserAddress, createContractAddress, encodeDeterministic, decodeDeterministic, decodeDeterministicJSON, buildContractCallTx, signTransaction, base58checkEncode, signSaleAcceptance, verifySaleAcceptance } from 'streembit-bc-sdk';
+import { createKeyPair, createUserAddress, createContractAddress, encodeDeterministic, decodeDeterministic, decodeDeterministicJSON, buildContractCallTx, signTransaction, base58checkEncode, signSaleAcceptance, verifySaleAcceptance, resolveTransaction } from 'streembit-bc-sdk';
 
 const T0 = 1_700_000_000_000;
 const HOUR = 3_600_000;
@@ -165,11 +165,12 @@ function sellerTx(from: Key, timestamp: number): Transaction {
     return { type: TxType.CONTRACT_CALL, chainId: CHAIN_ID.DEVNET_1, version: 1, from: from.address, to: CID, amount: '0', asset: AssetId.SBRIT, sequence, timestamp, salt: 'a1b2c3d4e5f60718a1b2c3d4e5f60718', signature: [] } as unknown as Transaction;
 }
 
-/** A call the contract verifies itself: signed with the given keys, from the first key's address */
+/** A call the contract verifies itself: signed with the given keys, from the first key's address, as a contract receives it: the resolved copy */
 async function signedTx(signers: Key[], method: string, data: Record<string, unknown>, timestamp: number, to: string = CID): Promise<Transaction> {
     sequence += 1;
     const tx = buildContractCallTx({ from: signers[0].address, to, method, data, codeHash: 'ab'.repeat(32), sandboxHash: 'cd'.repeat(32), sequence, timestamp });
-    return signTransaction(tx, signers.map(s => s.pair));
+    const { transaction, detached } = await signTransaction(tx, signers.map(s => s.pair));
+    return resolveTransaction(transaction, detached);
 }
 
 /** An Accountable Node attests a selling address through the governance contract */

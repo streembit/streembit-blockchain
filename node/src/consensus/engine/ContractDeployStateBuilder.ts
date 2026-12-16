@@ -3,6 +3,7 @@
  */
 
 import { ContractTx, Transaction, TxType, ContractMetadata, NSkey, AssetId, type BootstrapDeployTx, type TransactionFee } from 'streembit-bc-types';
+import { encodeDeterministicJSON } from 'streembit-bc-sdk';
 import { AppError, ErrorCode } from '../../common/errors';
 import { logger } from '../../common/util/logger';
 import { get as storageGet, requireView } from '../../storage/index';
@@ -80,7 +81,7 @@ export async function applyContractDeploy(contractTx: ContractTx | BootstrapDepl
         versions: contractTx.contractVersion  // Array with v1 as first entry
     };
 
-    await view.put(metaKey, Buffer.from(JSON.stringify(contractMeta)));
+    await view.put(metaKey, encodeDeterministicJSON(contractMeta));
 
     // Store code bytes separately - use version from transaction, not hard-coded
     const deployVersion = contractTx.contractVersion[0].version.toString();

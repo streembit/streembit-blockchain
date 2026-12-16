@@ -12,13 +12,15 @@ import { TransactionBatcher, TransactionSet } from '../../../../node/src/mempool
 import { initTransactionPool, destroyTransactionPool, type TransactionPool } from '../../../../node/src/mempool/TransactionPool';
 import { createKeyPair, createUserAddress, buildTransferTx, computeTxId } from 'streembit-bc-sdk';
 import { AssetId, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
-import type { Transaction } from 'streembit-bc-types';
+import type { DetachedSignatures, Transaction } from 'streembit-bc-types';
 
 // Timestamps inside the pool's admission window: "now" at load plus the sequence, distinct per transaction
 const TIMESTAMP = Date.now();
 const POOL_LIMIT = 10000;
 const SENDER = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 const RECEIVER = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
+// The batcher reads nothing of the detached part: the unsigned transactions of these tests carry an empty one
+const NO_DETACHED: DetachedSignatures = { publicKeys: {}, signatures: {} };
 
 function tx(sequence: number): Transaction {
     return buildTransferTx({ from: SENDER, to: RECEIVER, amount: '1', asset: AssetId.SBRIT, sequence, timestamp: TIMESTAMP + sequence });
@@ -50,7 +52,7 @@ describe('TransactionBatcher', () => {
 
     async function admit(from: number, to: number): Promise<void> {
         for (let i = from; i <= to; i++) {
-            await pool.add(tx(i));
+            await pool.add(tx(i), NO_DETACHED);
         }
     }
 
@@ -246,7 +248,7 @@ describe('TransactionBatcher', () => {
         await admit(2, POOL_LIMIT + 1);
         expect(pool.size()).toBe(POOL_LIMIT);
 
-        await expect(pool.add(tx(POOL_LIMIT + 2))).rejects.toThrow('Transaction pool is full');
+        await expect(pool.add(tx(POOL_LIMIT + 2), NO_DETACHED)).rejects.toThrow('Transaction pool is full');
         expect(pool.size()).toBe(POOL_LIMIT);
         expect(pool.getStats().maxSize).toBe(POOL_LIMIT);
 
@@ -270,7 +272,8 @@ describe('TransactionBatcher', () => {
 describe('TransactionSet - the released signal', () => {
     it('fires once, and released() resolves when the release came first', async () => {
         const only = tx(1);
-        const set = new TransactionSet(7, [{ txid: computeTxId(only), tx: only }]);
+        const set = new TransactionSet(7, [{ txid: computeTxId(only), tx: only, detached: NO_DETACHED }]);
+        expect(set.detached).toEqual([NO_DETACHED]);
         let fired = 0;
         set.on('released', () => { fired += 1; });
 

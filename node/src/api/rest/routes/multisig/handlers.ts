@@ -244,11 +244,11 @@ export async function submitRecord(record: PendingMultisigTx, caller: string): P
     }
 
     const signatures = collectedSignatures(record);
-    const signedTx = await new ContractCallTxCreator().combineTxWithSigs(record.unsignedTx, signatures);
-    const txId = computeTxId(signedTx);
+    const submission = await new ContractCallTxCreator().combineTxWithSigs(record.unsignedTx, signatures);
+    const txId = computeTxId(submission.transaction);
 
     try {
-        const result = await submitToPool(signedTx);
+        const result = await submitToPool(submission);
         if (result.status === 'rejected') {
             const reason = (result.errors ?? []).join('; ') || 'Transaction rejected';
             logger.error(`[Multisig] ${id} rejected (submission by ${caller}), record stays pending for retry: ${reason}`);

@@ -10,6 +10,7 @@
  */
 
 import { ContractUpgradeTx, Transaction, TxType, ContractVersion, ContractMetadata, NSkey, AssetId } from 'streembit-bc-types';
+import { encodeDeterministicJSON } from 'streembit-bc-sdk';
 import { AppError, ErrorCode } from '../../common/errors';
 import { logger } from '../../common/util/logger';
 import { get as storageGet, requireView } from '../../storage/index';
@@ -103,7 +104,7 @@ export async function processContractUpgrade(tx: Transaction): Promise<void> {
     };
 
     // 6. Store updated metadata
-    await view.put(metaKey, Buffer.from(JSON.stringify(updatedMeta)));
+    await view.put(metaKey, encodeDeterministicJSON(updatedMeta));
 
     // 7. Deduct fee from upgrader balance
     const asset = upgradeTx.asset as AssetId;

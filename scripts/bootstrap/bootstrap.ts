@@ -58,7 +58,7 @@ import { initValidatorSrvc, getValidatorAvailability } from '../../node/src/cons
 import { DataDir, Network, GetNodeIdentity, GetBootstrapPolicy } from '../../node/src/common/services/config';
 import * as Store from '../../node/src/storage/index';
 import { NSkey, ContractFiles, TxType, AccountableNodeStatus } from 'streembit-bc-types';
-import type { BootstrapPolicy, BootstrapCompletion, ValidatorData, AccountableNodeData, Transaction, TxSignParam } from 'streembit-bc-types';
+import type { BootstrapPolicy, BootstrapCompletion, ValidatorData, AccountableNodeData, TransactionSubmission, TxSignParam } from 'streembit-bc-types';
 import { createUserAddress, createContractAddress, decodeSecret, encodePublicKey, samePublicKey } from 'streembit-bc-sdk';
 
 // Contract inputs
@@ -221,9 +221,9 @@ async function waitUntil(what: string, condition: () => Promise<boolean>, timeou
     }
 }
 
-/** Submit a signed transaction; included or still pending is accepted, a rejection stops the bootstrap */
-async function submit(tx: Transaction, operation: string): Promise<void> {
-    const result = await submitToPool(tx);
+/** Submit a signed transaction with the public keys and signatures of its signers; included or still pending is accepted, a rejection stops the bootstrap */
+async function submit(submission: TransactionSubmission, operation: string): Promise<void> {
+    const result = await submitToPool(submission);
     if (result.status === 'rejected') {
         throw new Error(`${operation} rejected: ${(result.errors ?? []).join('; ')}`);
     }
@@ -232,8 +232,8 @@ async function submit(tx: Transaction, operation: string): Promise<void> {
 
 /** A BOOTSTRAP_CALL signed by the Accountable Node */
 async function bootstrapCall(key: AccountableNodeKey, contract: string, method: string, data: unknown): Promise<void> {
-    const tx = await createTransaction({ type: TxType.BOOTSTRAP_CALL, from: key.address, to: contract, amount: '0', asset: 'SBRIT', method, data, signer: key.signer });
-    await submit(tx, `${method} at ${contract}`);
+    const submission = await createTransaction({ type: TxType.BOOTSTRAP_CALL, from: key.address, to: contract, amount: '0', asset: 'SBRIT', method, data, signer: key.signer });
+    await submit(submission, `${method} at ${contract}`);
 }
 
 function requireAddress(address: string | undefined, name: string): string {
@@ -262,8 +262,8 @@ async function DeploySystemContracts(key: AccountableNodeKey): Promise<void> {
     for (const contract of SYSTEM_CONTRACTS) {
         console.log(`\nDeploying ${contract.name}...`);
         const address = createContractAddress(contract.file, key.signer);
-        const tx = await createTransaction({ type: TxType.BOOTSTRAP_DEPLOY, from: key.address, to: address, amount: '0', asset: 'SBRIT', signer: key.signer, contractCodePath: contract.file });
-        await submit(tx, `Deploy ${contract.name}`);
+        const submission = await createTransaction({ type: TxType.BOOTSTRAP_DEPLOY, from: key.address, to: address, amount: '0', asset: 'SBRIT', signer: key.signer, contractCodePath: contract.file });
+        await submit(submission, `Deploy ${contract.name}`);
         await waitUntil(`${contract.name} in the contract registry`, async () => (await Store.get(NSkey.contractByName(contract.name))) !== undefined, TX_WAIT_MS);
         console.log(`${contract.name} deployed at ${address}`);
     }
@@ -417,8 +417,8 @@ async function checkApprovalRequest(policy: BootstrapPolicy): Promise<void> {
         console.log(`Submission ${outcome.submission.status}${outcome.submission.reason ? `: ${outcome.submission.reason}` : ''}`);
     } else if (record.status === 'submitted') {
         console.log(`Genesis approval ${record.id} was submitted but has not landed: submitting the same transaction again`);
-        const signedTx = await new ContractCallTxCreator().combineTxWithSigs(record.unsignedTx, collectedSignatures(record));
-        const result = await submitToPool(signedTx);
+        const submission = await new ContractCallTxCreator().combineTxWithSigs(record.unsignedTx, collectedSignatures(record));
+        const result = await submitToPool(submission);
         console.log(`Submission ${result.status}${result.errors ? `: ${result.errors.join('; ')}` : ''}`);
     }
 }

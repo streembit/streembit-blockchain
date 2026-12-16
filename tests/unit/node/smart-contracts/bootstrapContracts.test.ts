@@ -14,7 +14,7 @@ import * as validators from '../../../../node/smart-contracts/validators/validat
 import * as acnode from '../../../../node/smart-contracts/consensus/accountable_node_v1';
 import { NSkey, ContractFiles, AccountableNodeStatus, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
 import type { Transaction, ContractMethodResult, BootstrapPolicy, BootstrapCompletion, ValidatorData, ValidatorStatus, TxSignParam, SignerPublicKey, AccountableNodeKeyChangeParams } from 'streembit-bc-types';
-import { createKeyPair, encodePublicKey, createUserAddress, createContractAddress, encodeDeterministic, decodeDeterministicJSON, buildContractCallTx, buildBootstrapCallTx, signTransaction } from 'streembit-bc-sdk';
+import { createKeyPair, encodePublicKey, createUserAddress, createContractAddress, encodeDeterministic, decodeDeterministicJSON, buildContractCallTx, buildBootstrapCallTx, signTransaction, resolveTransaction } from 'streembit-bc-sdk';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -90,18 +90,20 @@ async function refused(result: ContractMethodResult, fragment: string): Promise<
 
 let sequence = 0;
 
-/** A bootstrap call signed with the given keys, from the first key's address */
+/** A bootstrap call signed with the given keys, from the first key's address, as a contract receives it: the resolved copy */
 async function bootstrapCall(signers: Key[], to: string, method: string, data: Record<string, unknown>): Promise<Transaction> {
     sequence += 1;
     const tx = buildBootstrapCallTx({ from: signers[0].address, to, method, data, codeHash: 'ab'.repeat(32), sandboxHash: 'cd'.repeat(32), sequence, timestamp: T0 + sequence });
-    return signTransaction(tx, signers.map(s => s.pair));
+    const { transaction, detached } = await signTransaction(tx, signers.map(s => s.pair));
+    return resolveTransaction(transaction, detached);
 }
 
-/** An ordinary contract call signed with the given keys, from the first key's address */
+/** An ordinary contract call signed with the given keys, from the first key's address, as a contract receives it: the resolved copy */
 async function contractCall(signers: Key[], to: string, method: string, data: Record<string, unknown>): Promise<Transaction> {
     sequence += 1;
     const tx = buildContractCallTx({ from: signers[0].address, to, method, data, codeHash: 'ab'.repeat(32), sandboxHash: 'cd'.repeat(32), sequence, timestamp: T0 + sequence });
-    return signTransaction(tx, signers.map(s => s.pair));
+    const { transaction, detached } = await signTransaction(tx, signers.map(s => s.pair));
+    return resolveTransaction(transaction, detached);
 }
 
 async function putValidator(validatorId: string, publicKey: SignerPublicKey, status: ValidatorStatus): Promise<void> {

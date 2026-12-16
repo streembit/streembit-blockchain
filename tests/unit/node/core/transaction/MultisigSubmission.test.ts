@@ -1,7 +1,8 @@
 // tests/unit/node/core/transaction/MultisigSubmission.test.ts
 // Verifies the multisig path of a contract that records its own signer policy: the contract call creator
 // builds the unsigned multisig transaction from state, and signatures collected signer by signer through the
-// pending store assemble into a transaction the contract call validator accepts.
+// pending store assemble into a transaction in the compact form, with the signers' keys and signatures beside it,
+// whose resolved copy the contract call validator accepts.
 
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
@@ -10,7 +11,7 @@ import '../../../../../node/src/core/transaction/Transaction';
 import * as Store from '../../../../../node/src/storage/index';
 import { ContractCallTxCreator } from '../../../../../node/src/core/transaction/txcreators/ContractCallTxCreator';
 import { ContractCallTxValidator } from '../../../../../node/src/core/transaction/validators/ContractCallTxValidator';
-import { serializeForSigning } from 'streembit-bc-sdk';
+import { serializeForSigning, resolveTransaction } from 'streembit-bc-sdk';
 import { pendingTxId } from 'streembit-bc-sdk';
 import { createPending, addSignature, isThresholdReached, collectedSignatures } from '../../../../../node/src/coordinator/pendingstore';
 import { createKeyPair } from 'streembit-bc-sdk';
@@ -48,7 +49,7 @@ describe('Multisig submission path', () => {
     const validator = new ContractCallTxValidator();
 
     // The unsigned multisig call of signer 1 to the contract's publishRules, built from state
-    const unsignedCall = (data: unknown) => creator.createTx({ type: TxType.CONTRACT_CALL, from: signer1.address, to: CONTRACT, amount: '0', asset: 'SBRIT', method: 'publishRules', data, isMultisig: true });
+    const unsignedCall = (data: unknown) => creator.createUnsignedTx({ type: TxType.CONTRACT_CALL, from: signer1.address, to: CONTRACT, amount: '0', asset: 'SBRIT', method: 'publishRules', data });
 
     beforeAll(async () => {
         setupTests('multisig-submission');
@@ -117,22 +118,25 @@ describe('Multisig submission path', () => {
         expect(isThresholdReached(complete)).toBe(true);
 
         // Assemble exactly as the coordinator's submitRecord does, stopping before the submission
-        const signedTx = await creator.combineTxWithSigs(complete.unsignedTx, collectedSignatures(complete));
+        const { transaction: signedTx, detached } = await creator.combineTxWithSigs(complete.unsignedTx, collectedSignatures(complete));
         expect(serializeForSigning(signedTx)).toBe(signedBytes);
-        expect(signedTx.signature.map(s => s.publickey[0]).sort()).toEqual([signer2.pair.publickey[0], signer1.pair.publickey[0]].sort());
+        // The compact envelopes name the two signers' addresses; their keys and signatures are beside the transaction
+        expect(signedTx.signature.map(s => s.publickey[0]).sort()).toEqual([signer2.address, signer1.address].sort());
+        expect(Object.keys(detached.publicKeys).sort()).toEqual([signer2.address, signer1.address].sort());
+        expect(Object.keys(detached.signatures).sort()).toEqual(signedTx.signature.map(s => s.signature[0]).sort());
 
         // The transaction carries the fixed protocol fee; the recipient is the attester named in the block header
         signedTx.fee = { amount: SBRIT_FEE_AMOUNT, asset: AssetId.SBRIT };
 
-        expect(await validator.validateTx(signedTx)).toBe(true);
+        expect(await validator.validateTx(resolveTransaction(signedTx, detached))).toBe(true);
     });
 
     it('rejects a transaction signed by signers who do not own the sender address', async () => {
         const unsignedTx = await unsignedCall({ rules: { notes: 'other' } });
         const signatures = await creator.getRawTxSignatures(unsignedTx, [signParam(signer2), signParam(signer3)]);
-        const signedTx = await creator.combineTxWithSigs(unsignedTx, signatures);
+        const { transaction: signedTx, detached } = await creator.combineTxWithSigs(unsignedTx, signatures);
         signedTx.fee = { amount: SBRIT_FEE_AMOUNT, asset: AssetId.SBRIT };
 
-        await expect(validator.validateTx(signedTx)).rejects.toThrow();
+        await expect(validator.validateTx(resolveTransaction(signedTx, detached))).rejects.toThrow();
     });
 });

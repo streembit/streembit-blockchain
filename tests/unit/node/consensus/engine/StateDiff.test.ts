@@ -5,7 +5,8 @@
 
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
-import { inboundEnvelope } from '../../../../setup/blocks';
+import { inboundEnvelope, testSet, approvedBlock } from '../../../../setup/blocks';
+import type { SignedBlock } from '../../../../setup/blocks';
 // Load the transaction module first, as the application does, so the creator module cycle resolves in the same order
 import '../../../../../node/src/core/transaction/Transaction';
 import * as Store from '../../../../../node/src/storage/index';
@@ -17,13 +18,13 @@ import { EngineValidator } from '../../../../../node/src/consensus/engine/Engine
 import { checkAndApply } from '../../../../../node/src/consensus/engine/BlockPass';
 import { Validator } from '../../../../../node/src/consensus/validators/Validator';
 import { writeBootstrapPolicy } from '../../../../../node/src/core/utils/genesis_helper';
-import { computeBlockHash, createApprovedBlock } from '../../../../../node/src/core/block/Block';
+import { computeBlockHash } from '../../../../../node/src/core/block/Block';
 import { attesterFeeAddress } from '../../../../../node/src/consensus/validators/ValidatorService';
 import { ChainId, Version, GetBootstrapPolicy } from '../../../../../node/src/common/services/config';
 import { dec } from '../../../../../node/src/common/services/decimal';
 import { createKeyPair, decodeSecret, createUserAddress, createContractAddress, buildTransferTx, computeTxId, encodeDeterministic, decodeDeterministic, decodeDeterministicJSON, signTransaction } from 'streembit-bc-sdk';
 import { NSkey, AssetId, TxType, AccountableNodeStatus, SBRIT_FEE_AMOUNT, SYSTEM_MINT_ADDRESS, MintReward, ContractLocation, ContractFiles, GENESIS_PARENT_HASH, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
-import type { Block, BatchOp, StateDiff, StateDiffAccount, Transaction, TransferTransaction, MintTx, ContractCallTransaction, BalanceChange, SetAttestation, SignerPublicKey, TxSignParam } from 'streembit-bc-types';
+import type { Block, BatchOp, StateDiff, StateDiffAccount, Transaction, TransactionSubmission, TransferTransaction, MintTx, ContractCallTransaction, BalanceChange, SetAttestation, SignerPublicKey, TxSignParam } from 'streembit-bc-types';
 
 const TIMESTAMP = 1760700000000;
 const creator = createKeyPair(SCHEME_ED25519_MLDSA65);
@@ -37,9 +38,9 @@ function newAddress(): string {
     return createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 }
 
-/** The attestation a block header names its attester with; the signature is not checked by SubmitBlock */
+/** The attestation a block header names its attester with, compact: the attester's address and a signature hash; the signature is not checked by SubmitBlock */
 function attestationOf(attesterPubKey: SignerPublicKey, txs: Transaction[]): SetAttestation {
-    return { setNumber: 1, parentHash: 'ef'.repeat(32), validatorId: 'validator1', ...attesterPubKey, verdicts: txs.map(t => ({ txid: computeTxId(t), valid: true })), signature: ['sig'], signaturesource: 'signature' };
+    return { setNumber: 1, parentHash: 'ef'.repeat(32), validatorId: 'validator1', keysource: 'location', publickey: [createUserAddress(attesterPubKey)], scheme: attesterPubKey.scheme, verdicts: txs.map(t => ({ txid: computeTxId(t), valid: true })), signature: ['ab'.repeat(32)], signaturesource: 'hash' };
 }
 
 async function setBalance(address: string, amount: string): Promise<void> {
@@ -498,23 +499,25 @@ describe('A received block - the diff is in the block batch', () => {
 
     /**
      * A block of one transaction on this node's tip, attested by validator1 and signed by the Accountable Node,
-     * with the state hash the creator sends: the pass on this state, the fee credit, the hash of the writes
+     * with its detached collection and the state hash the creator sends: the pass on this state, the fee credit,
+     * the keys of the two header signers, the hash of the writes
      */
-    async function nextBlock(tx: Transaction): Promise<{ block: Block; stateHash: string }> {
+    async function nextBlock(submission: TransactionSubmission): Promise<{ signed: SignedBlock; block: Block; stateHash: string }> {
         const parent = await Store.getTipHash();
-        const txid = computeTxId(tx);
-        const block = await createApprovedBlock([tx], 'test-node', nodeKeys, parent, await signer.signSet(1, parent, [{ txid, valid: true }]));
+        const set = testSet([submission]);
+        const signed = await approvedBlock(set, 'test-node', nodeKeys, parent, await signer.signSet(1, parent, [{ txid: set.txids[0], valid: true }]));
         const view = Store.newBlockView();
         const stateHash = await Store.runPass(view, async () => {
-            await checkAndApply(view, [tx], [txid], 'test-node', { allOrNothing: true, signaturesVerified: true, label: 'expected' });
+            await checkAndApply(view, set.transactions, set.resolved, set.detached, set.txids, 'test-node', { allOrNothing: true, signaturesVerified: true, label: 'expected' });
             await StateBuilder.creditFees(ATTESTOR);
+            await StateBuilder.addNodeKeys(signed.block, signed.detached);
             return StateBuilder.stateHashOf(view.toBatchOps());
         });
-        return { block, stateHash };
+        return { signed, block: signed.block, stateHash };
     }
 
-    /** The engine's pass checks the transaction as a receiving node does: signed by the sender */
-    async function signedTransfer(amount: string, sequence: number): Promise<TransferTransaction> {
+    /** The engine's pass checks the transaction as a receiving node does: signed by the sender, its key and signatures beside it */
+    async function signedTransfer(amount: string, sequence: number): Promise<TransactionSubmission & { transaction: TransferTransaction }> {
         return signTransaction(transferTx(alice, bob, amount, sequence), [aliceKeys]);
     }
 
@@ -539,9 +542,10 @@ describe('A received block - the diff is in the block batch', () => {
     });
 
     it('writes statediff/<height> for the committed block, the fee to the attester the header names', async () => {
-        const tx = await signedTransfer('7', 1);
-        const { block, stateHash } = await nextBlock(tx);
-        await engine.ApplyInboundBlock(inboundEnvelope(block, 2, stateHash));
+        const submission = await signedTransfer('7', 1);
+        const tx = submission.transaction;
+        const { signed, block, stateHash } = await nextBlock(submission);
+        await engine.ApplyInboundBlock(inboundEnvelope(signed, 2, stateHash));
 
         const diff = await readDiff(2);
         expect(diff).not.toBeNull();
@@ -557,9 +561,8 @@ describe('A received block - the diff is in the block batch', () => {
     });
 
     it('the published marker is in the block batch: a committed block is a published block', async () => {
-        const tx = await signedTransfer('1', 2);
-        const { block, stateHash } = await nextBlock(tx);
-        await engine.ApplyInboundBlock(inboundEnvelope(block, 3, stateHash));
+        const { signed, block, stateHash } = await nextBlock(await signedTransfer('1', 2));
+        await engine.ApplyInboundBlock(inboundEnvelope(signed, 3, stateHash));
 
         expect(await Store.getBlocksCount()).toBe(3);
         expect(await Store.has(NSkey.publishedMarker(computeBlockHash(block)))).toBe(true);
@@ -567,12 +570,11 @@ describe('A received block - the diff is in the block batch', () => {
     });
 
     it('leaves neither block, diff nor marker when the batch fails', async () => {
-        const tx = await signedTransfer('1', 3);
-        const { block, stateHash } = await nextBlock(tx);
+        const { signed, block, stateHash } = await nextBlock(await signedTransfer('1', 3));
         const hash = computeBlockHash(block);
         Store.configureStorage(failingBatchStore(db));
 
-        await expect(engine.ApplyInboundBlock(inboundEnvelope(block, 4, stateHash))).rejects.toThrow('batch write failed');
+        await expect(engine.ApplyInboundBlock(inboundEnvelope(signed, 4, stateHash))).rejects.toThrow('batch write failed');
 
         Store.configureStorage(db);
         expect(await Store.getBlock(hash)).toBeNull();
@@ -586,7 +588,9 @@ describe('Block 1 - an ordinary block on an empty chain, under the bootstrap pol
     const aliceKeys = createKeyPair(SCHEME_ED25519_MLDSA65);
     const alice = createUserAddress(aliceKeys);
     const bob = newAddress();
+    let submission: TransactionSubmission & { transaction: TransferTransaction };
     let tx: TransferTransaction;
+    let signed: SignedBlock;
     let block: Block;
     let feeTo: string;
 
@@ -603,18 +607,20 @@ describe('Block 1 - an ordinary block on an empty chain, under the bootstrap pol
     }
 
     /** Block 1 on GENESIS_PARENT_HASH, attested by the policy's first validator and signed by the given creator */
-    async function blockOne(creatorId: string, creatorKey: TxSignParam): Promise<Block> {
+    async function blockOne(creatorId: string, creatorKey: TxSignParam): Promise<SignedBlock> {
         const policyValidator = GetBootstrapPolicy().validators[0];
         const validator = new Validator(policyValidator.validatorId, { ...policyValidator.publicKey, keysecret: decodeSecret(process.env.PRIVKEY_VALIDATOR_0001!).keysecret });
-        return createApprovedBlock([tx], creatorId, creatorKey, GENESIS_PARENT_HASH, await validator.signSet(1, GENESIS_PARENT_HASH, [{ txid: computeTxId(tx), valid: true }]));
+        return approvedBlock(testSet([submission]), creatorId, creatorKey, GENESIS_PARENT_HASH, await validator.signSet(1, GENESIS_PARENT_HASH, [{ txid: computeTxId(tx), valid: true }]));
     }
 
-    /** The state hash the creator sends with block 1: the pass on the empty chain, the fee credit, the hash of the writes */
+    /** The state hash the creator sends with block 1: the pass on the empty chain, the fee credit, the keys of the two header signers, the hash of the writes */
     async function stateHashOfBlockOne(): Promise<string> {
+        const set = testSet([submission]);
         const view = Store.newBlockView();
         return Store.runPass(view, async () => {
-            await checkAndApply(view, [tx], [computeTxId(tx)], 'test-node', { allOrNothing: true, signaturesVerified: true, label: 'expected' });
+            await checkAndApply(view, set.transactions, set.resolved, set.detached, set.txids, 'test-node', { allOrNothing: true, signaturesVerified: true, label: 'expected' });
             await StateBuilder.creditFees(feeTo);
+            await StateBuilder.addNodeKeys(signed.block, signed.detached);
             return StateBuilder.stateHashOf(view.toBatchOps());
         });
     }
@@ -622,8 +628,10 @@ describe('Block 1 - an ordinary block on an empty chain, under the bootstrap pol
     beforeAll(async () => {
         setupTests('state-diff-block1');
         const policy = GetBootstrapPolicy();
-        tx = await signTransaction(transferTx(alice, bob, '7', 1), [aliceKeys]);
-        block = await blockOne(policy.accountableNode.nodeId, { ...policy.accountableNode.publicKey, keysecret: decodeSecret(process.env.PRIVKEY_NODE_001!).keysecret });
+        submission = await signTransaction(transferTx(alice, bob, '7', 1), [aliceKeys]);
+        tx = submission.transaction;
+        signed = await blockOne(policy.accountableNode.nodeId, { ...policy.accountableNode.publicKey, keysecret: decodeSecret(process.env.PRIVKEY_NODE_001!).keysecret });
+        block = signed.block;
         feeTo = createUserAddress(policy.validators[0].publicKey);
     });
 
@@ -636,7 +644,7 @@ describe('Block 1 - an ordinary block on an empty chain, under the bootstrap pol
         expect(await Store.getTipHash()).toBe(GENESIS_PARENT_HASH);
         expect(await Store.getBlocksCount()).toBe(0);
 
-        await new EngineValidator().ApplyInboundBlock(inboundEnvelope(block, 1, await stateHashOfBlockOne()));
+        await new EngineValidator().ApplyInboundBlock(inboundEnvelope(signed, 1, await stateHashOfBlockOne()));
 
         const hash = computeBlockHash(block);
         expect(await Store.getBlocksCount()).toBe(1);
@@ -656,10 +664,10 @@ describe('Block 1 - an ordinary block on an empty chain, under the bootstrap pol
         await emptyChain();
         const stateHash = await stateHashOfBlockOne();
 
-        await expect(new EngineValidator().ApplyInboundBlock(inboundEnvelope(block, 1))).rejects.toThrow('carries no state hash');
+        await expect(new EngineValidator().ApplyInboundBlock(inboundEnvelope(signed, 1))).rejects.toThrow('carries no state hash');
         expect(await Store.getBlocksCount()).toBe(0);
 
-        await new EngineValidator().ApplyInboundBlock(inboundEnvelope(block, 1, stateHash));
+        await new EngineValidator().ApplyInboundBlock(inboundEnvelope(signed, 1, stateHash));
         expect(await Store.getBlocksCount()).toBe(1);
         expect(await balance(bob)).toBe('7');
         expect((await readDiff(1))!.hash).toBe(computeBlockHash(block));

@@ -3,7 +3,7 @@
 // request cells become jobs at the worker, vanished cells withdraw them, a restart registers what is present,
 // results are turned into signed callback contract calls and acknowledged only when the call is accepted,
 // a refused call stays unacknowledged and is logged once, and the worker's reachability is reported.
-// The worker is a stub HTTP server; the mempool is a stub listener on the transaction submit event.
+// The worker is a stub HTTP server; the mempool is a stub listener on the node's transaction submit event.
 
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
 import { describe, it, expect, beforeAll, afterAll, mock } from '../../../helper';
@@ -11,8 +11,9 @@ import { setupTests, cleanupTestEnvironment } from '../../../setup/testEnv';
 import * as Store from '../../../../node/src/storage/index';
 import eventBus, { EVENTS } from 'streembit-bc-events';
 import { NSkey, TxType, ContractFiles, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
-import type { LookupRequest, ContractCallTransaction } from 'streembit-bc-types';
-import { createContractAddress, encodeDeterministic, createKeyPair, samePublicKey, decodeDeterministicJSON } from 'streembit-bc-sdk';
+import type { LookupRequest, ContractCallTransaction, DetachedSignatures, TransactionSubmission } from 'streembit-bc-types';
+import { createContractAddress, encodeDeterministic, createKeyPair, samePublicKey, decodeDeterministicJSON, resolveTransaction } from 'streembit-bc-sdk';
+import nodeEvents, { NODE_EVENTS } from '../../../../node/src/common/services/nodeevents';
 import { GetNodeIdentity } from '../../../../node/src/common/services/config';
 import { initRegistry } from '../../../../node/src/common/services/registry';
 import { logger } from '../../../../node/src/common/util/logger';
@@ -115,6 +116,8 @@ async function settle(ms = 150): Promise<void> {
 describe('LookupClient', () => {
     let worker: WorkerStub;
     const submitted: ContractCallTransaction[] = [];
+    // The detached part each submitted transaction came with, in the same order
+    const submittedDetached: DetachedSignatures[] = [];
     let mempoolVerdict: { success: boolean; errors?: string[] } = { success: true };
 
     beforeAll(async () => {
@@ -125,8 +128,9 @@ describe('LookupClient', () => {
         // The contract metadata the call builder reads
         await Store.put(NSkey.accountMeta(CID), Buffer.from(JSON.stringify({ type: 'contract', cid: CID, codeHash: 'ab'.repeat(32), sandboxHash: 'cd'.repeat(32), location: 'fs', versions: [] })));
         // The mempool: every submitted transaction is answered with the current verdict
-        eventBus.on(EVENTS.TRANSACTION_SUBMIT, ({ requestId, txJson }: { requestId: string; txJson: string }) => {
-            submitted.push(JSON.parse(txJson) as ContractCallTransaction);
+        nodeEvents.on(NODE_EVENTS.TRANSACTION_SUBMIT, (requestId: string, submission: TransactionSubmission) => {
+            submitted.push(submission.transaction as ContractCallTransaction);
+            submittedDetached.push(submission.detached);
             setTimeout(() => eventBus.emit(EVENTS.TRANSACTION_RESPONSE, { requestId, success: mempoolVerdict.success, errors: mempoolVerdict.errors }), 5);
         });
         worker = await startWorker();
@@ -203,13 +207,15 @@ describe('LookupClient', () => {
         await client.start();
         worker.results.push(result('sale2:payment'));
         submitted.length = 0;
+        submittedDetached.length = 0;
         await client.poll();
         expect(submitted).toHaveLength(1);
         const tx = submitted[0];
         expect(tx.type).toBe(TxType.CONTRACT_CALL);
         expect(tx.to).toBe(CID);
         expect(tx.method).toBe('settle');
-        expect(samePublicKey(tx.signature[0], GetNodeIdentity().publicKey)).toBe(true);
+        // The call is signed with the node's key: the key and the signature are beside the compact transaction
+        expect(samePublicKey(resolveTransaction(tx, submittedDetached[0]).signature[0], GetNodeIdentity().publicKey)).toBe(true);
         const params = decodeDeterministicJSON<{ saleId: string; observation: { totalSats: number } }>(Buffer.from(tx.data, 'hex'));
         expect(params.saleId).toBe('sale2');
         expect(params.observation.totalSats).toBe(1000);

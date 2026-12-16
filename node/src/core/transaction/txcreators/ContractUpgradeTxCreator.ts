@@ -12,6 +12,7 @@ import { TxCreator, CreateTxParams } from './TxCreator';
 import {
     ContractUpgradeTx,
     TxType,
+    TransactionSubmission,
     TxSignParam,
     ContractMetadata
 } from 'streembit-bc-types';
@@ -44,7 +45,7 @@ export class ContractUpgradeTxCreator extends TxCreator {
      * Create a contract upgrade transaction
      * Requires M-of-N signatures for authorization
      */
-    async createTx(params: ContractUpgradeParams): Promise<ContractUpgradeTx> {
+    async createTx(params: ContractUpgradeParams): Promise<TransactionSubmission & { transaction: ContractUpgradeTx }> {
         // Validate upgrade specific fields
         this.validateUpgradeParams(params);
 
@@ -160,9 +161,7 @@ export class ContractUpgradeTxCreator extends TxCreator {
         // Sign with the M-of-N signer keys
         const signParams: TxSignParam[] = params.signers;
 
-        const signedTx = await this.signTransaction(transaction, signParams) as ContractUpgradeTx;
-
-        return signedTx;
+        return this.signTransaction(transaction as ContractUpgradeTx, signParams);
     }
 
     /**

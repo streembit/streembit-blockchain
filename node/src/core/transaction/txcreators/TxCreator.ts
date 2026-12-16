@@ -10,11 +10,12 @@ import {
     TransactionSignature,
     TxSignParam,
     SignerPublicKey,
+    TransactionSubmission,
     ContractFiles
 } from 'streembit-bc-types';
 
 // The SDK builds, signs and checks; this base class adapts the node's key-pair parameters to it
-import { generateSalt as sdkGenerateSalt, isKeyPair, getTxSignatures as sdkGetTxSignatures, publicKeyOwnsAddress } from 'streembit-bc-sdk';
+import { generateSalt as sdkGenerateSalt, isKeyPair, getTxSignatures as sdkGetTxSignatures, signTransaction as sdkSignTransaction, publicKeyOwnsAddress } from 'streembit-bc-sdk';
 import { AppError, ErrorCode } from '../../../common/errors';
 import { encodeDeterministic, bytesToHex, blake2b256 } from 'streembit-bc-sdk';
 import * as fs from 'fs';
@@ -42,14 +43,14 @@ export interface CreateTxParams {
     data?: string;
     // Contract call fields
     method?: string;
-    isMultisig?: boolean;
 }
 
 
 export abstract class TxCreator {
 
     // Abstract method each creator must implement
-    abstract createTx(params: CreateTxParams): Promise<Transaction>;
+    // The signed transaction in its compact form, with the public keys and signatures of its signers beside it
+    abstract createTx(params: CreateTxParams): Promise<TransactionSubmission>;
 
     /**
      * Generate a unique salt for the transaction
@@ -94,34 +95,27 @@ export abstract class TxCreator {
             throw new Error('Invalid or missing to field');
         }
 
-        // Key validation logic:
-        // - Multi-sig transactions: keys validated per-signer in ContractCallTxCreator
-        // - Single-sig transactions: keys required in params for immediate signing (fail fast)
-        if (!params.isMultisig) {
-            // Validate the signing key pair
-            if (!params.signer || !Array.isArray(params.signer.publickey) || params.signer.publickey.length === 0) {
-                throw new Error('Invalid or missing publickey field');
-            }
-            if (!params.signer.keysecret) {
-                throw new Error('Invalid or missing privatekey field');
-            }
+        // The signing key pair is required: a transaction built here is signed at once (fail fast)
+        if (!params.signer || !Array.isArray(params.signer.publickey) || params.signer.publickey.length === 0) {
+            throw new Error('Invalid or missing publickey field');
+        }
+        if (!params.signer.keysecret) {
+            throw new Error('Invalid or missing privatekey field');
         }
     }
 
    
     /**
-     * Sign a transaction
-     * Follows existing signTX pattern
+     * Sign a transaction with the SDK, as a wallet does: the transaction gets its compact signature envelopes and
+     * the public keys and signatures of the signers are returned beside it.
      */
-    protected async signTransaction(tx: Transaction, signParams: TxSignParam[]): Promise<Transaction> {
-        tx.signature = await this.getTxSignatures(tx, signParams);
-        return tx;
+    protected async signTransaction<T extends Transaction>(tx: T, signParams: TxSignParam[]): Promise<TransactionSubmission & { transaction: T }> {
+        return sdkSignTransaction(tx, signParams);
     }
 
     /**
-     * Detached signatures over the transaction's signing preimage, one per key pair, in the one order the SDK
-     * writes them. Ownership of tx.from is checked by the creators before signing, where it applies; the mint
-     * transaction has no owner of from by protocol.
+     * The full signature envelopes over the transaction's signing preimage, one per key pair: a single signer's
+     * signature for a multisig transaction, whose signatures are collected and put in by combineTxWithSigs.
      */
     protected async getTxSignatures(tx: Transaction, signParams: TxSignParam[]): Promise<TransactionSignature[]> {
         return sdkGetTxSignatures(tx, signParams);

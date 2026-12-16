@@ -2,13 +2,14 @@
  * Bootstrap call transaction creator
  * Creates BOOTSTRAP_CALL transactions: the bootstrap methods called during the bootstrap by the bootstrap
  * policy's Accountable Node or a policy validator. Fee-free by type: no SBRIT exists while the bootstrap is open.
- * createTx signs with one key; createUnsignedTx builds the unsigned call whose signatures are collected
- * separately (approveApplication, signed by the policy validators).
+ * createTx signs with one key and gives the call with the signer's public key and signatures beside it;
+ * createUnsignedTx builds the unsigned call whose signatures are collected separately (approveApplication,
+ * signed by the policy validators).
  */
 
 import { TxCreator, CreateTxParams } from './TxCreator';
 
-import { BootstrapCallTx, ContractMetadata, ContractLocation, NSkey } from 'streembit-bc-types';
+import { BootstrapCallTx, TransactionSubmission, ContractMetadata, ContractLocation, NSkey } from 'streembit-bc-types';
 import { AssetId } from 'streembit-bc-types';
 
 import { buildBootstrapCallTx } from 'streembit-bc-sdk';
@@ -21,21 +22,16 @@ export interface BootstrapCallParams extends CreateTxParams {
 
 export class BootstrapCallTxCreator extends TxCreator {
 
-    /** A signed bootstrap call; with isMultisig the unsigned call */
-    async createTx(params: BootstrapCallParams): Promise<BootstrapCallTx> {
+    /** A signed bootstrap call; the unsigned call of a multisig is createUnsignedTx */
+    async createTx(params: BootstrapCallParams): Promise<TransactionSubmission & { transaction: BootstrapCallTx }> {
         params.asset = AssetId.SBRIT;
         this.validateBaseParams(params);
-
-        if (params.isMultisig) {
-            return this.createUnsignedTx(params);
-        }
 
         this.validateKeyPair(params.signer);
         this.validatePublicKeyOwnsFromAddress(params.from, params.signer);
 
         const transaction = await this.createUnsignedTx(params);
-        transaction.signature = await this.getTxSignatures(transaction, [params.signer]);
-        return transaction;
+        return this.signTransaction(transaction, [params.signer]);
     }
 
     /** The unsigned bootstrap call; signatures are collected separately */

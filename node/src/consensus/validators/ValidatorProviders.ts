@@ -27,9 +27,10 @@
 import { URL } from 'node:url';
 
 import { Transaction, SetAttestation, ValidatorInfo, SignerPublicKey } from "streembit-bc-types";
+import type { DetachedSignatures } from "streembit-bc-types";
 import { AppError, ErrorCode } from "../../common/errors/index";
 import { logger } from "../../common/util/logger";
-import { encodeDeterministicJSON, samePublicKey } from 'streembit-bc-sdk';
+import { encodeDeterministicJSON, samePublicKey, requireExactDetached, resolveEnvelope } from 'streembit-bc-sdk';
 import { createSignedRequestHeaders, verifySignedResponse } from '../../api/rest/auth/peer-auth';
 import { getPeerMesh } from '../../api/rest/service/PeerMesh';
 import type { LatestReply } from '../../api/rest/messages/p2p';
@@ -70,9 +71,13 @@ function fetchFailure(error: unknown, deadlineMs: number): string {
     return error instanceof Error ? error.message : String(error);
 }
 
-/** The answer to a set request: the signed attestation and, unsigned, the validator's reason per invalid transaction by txid */
+/**
+ * The answer to a set request: the signed attestation in its compact form, the detached part with the validator's
+ * public key and signatures, and, unsigned, the validator's reason per invalid transaction by txid
+ */
 export interface SetResult {
     attestation: SetAttestation;
+    detached: DetachedSignatures;
     reasons: Record<string, string>;
 }
 
@@ -290,14 +295,23 @@ export class NetworkValidatorProvider implements ValidatorProvider {
     }
 
     /**
-     * The checks on a validator's reply: it names this validator and its registered key, it is for this set
-     * and parent, it carries one verdict per transaction, and its signature verifies. Throws on the first failure.
+     * The checks on a validator's reply: it names this validator, its detached part holds exactly the public key
+     * and the signatures the attestation names and they match it, the key is one of the validator's registered
+     * keys, it is for this set and parent, it carries one verdict per transaction, and its signature verifies.
+     * Throws on the first failure.
      */
-    checkAttestation(request: SetRequestPayload, attestation: SetAttestation | undefined): SetAttestation {
+    checkAttestation(request: SetRequestPayload, attestation: SetAttestation | undefined, detached: DetachedSignatures): SetAttestation {
         if (!attestation || attestation.validatorId !== this.validatorId) {
             throw new Error(`set ${request.setNumber}: attestation names validator ${attestation?.validatorId ?? 'nobody'} instead of ${this.validatorId}`);
         }
-        if (!this.publicKeys.some(key => samePublicKey(key, attestation))) {
+        let attesterKey: SignerPublicKey;
+        try {
+            requireExactDetached(detached, [attestation]);
+            attesterKey = resolveEnvelope(attestation, detached);
+        } catch (error) {
+            throw new Error(`set ${request.setNumber}: attestation from ${this.validatorId}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        if (!this.publicKeys.some(key => samePublicKey(key, attesterKey))) {
             throw new Error(`set ${request.setNumber}: attestation from ${this.validatorId} is signed with a key other than its registered ones`);
         }
         if (attestation.setNumber !== request.setNumber || attestation.parentHash !== request.parentHash) {
@@ -306,7 +320,7 @@ export class NetworkValidatorProvider implements ValidatorProvider {
         if (!Array.isArray(attestation.verdicts) || attestation.verdicts.length !== request.transactions.length) {
             throw new Error(`set ${request.setNumber}: attestation from ${this.validatorId} carries ${attestation.verdicts?.length ?? 0} verdicts for ${request.transactions.length} transactions`);
         }
-        if (!verifySetAttestation(attestation)) {
+        if (!verifySetAttestation(attestation, detached)) {
             throw new Error(`set ${request.setNumber}: attestation signature from ${this.validatorId} does not verify`);
         }
         return attestation;
@@ -355,7 +369,7 @@ export class NetworkValidatorProvider implements ValidatorProvider {
         }
 
         const reasons = reply.reasons && typeof reply.reasons === 'object' ? reply.reasons : {};
-        return { attestation: this.checkAttestation(request, reply.attestation), reasons };
+        return { attestation: this.checkAttestation(request, reply.attestation, reply.detached), detached: reply.detached, reasons };
     }
 }
 
@@ -626,7 +640,7 @@ export class ValidatorManager {
      * to the next candidate and starts one probe of the failed validator. Throws ERR_NO_VALIDATORS when no
      * candidate is available or every attempt failed: no validator, no block.
      */
-    async attestSet(setNumber: number, parentHash: string, transactions: Transaction[], txids: string[], creatorId: string): Promise<SetResult> {
+    async attestSet(setNumber: number, parentHash: string, transactions: Transaction[], detached: DetachedSignatures, txids: string[], creatorId: string): Promise<SetResult> {
         if (transactions.length === 0 || txids.length !== transactions.length) {
             throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, `set ${setNumber} is empty or its ids do not match its transactions`);
         }
@@ -653,7 +667,7 @@ export class ValidatorManager {
                         logger.warn(`[Set] set ${setNumber}: tip push to ${provider.validatorId} failed: ${error instanceof Error ? error.message : String(error)}`);
                     }
                     logger.debug(`[Set] set ${setNumber} to ${provider.validatorId} attempt ${attempts}/${SET_MAX_ATTEMPTS}`);
-                    const result = await provider.attestSet({ setNumber, parentHash, transactions, creatorId, validatorId: provider.validatorId });
+                    const result = await provider.attestSet({ setNumber, parentHash, transactions, detached, creatorId, validatorId: provider.validatorId });
                     this.counters.attested += 1;
                     // The answered set is the liveness signal under load: no probe of this validator for PROBE_INTERVAL_MS
                     provider.noteContact();

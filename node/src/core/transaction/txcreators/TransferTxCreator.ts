@@ -8,6 +8,7 @@ import { TxCreator, CreateTxParams } from './TxCreator';
 // Import types - all verified to exist
 import {
     TransferTransaction,
+    TransactionSubmission,
     TxSignParam
 } from 'streembit-bc-types';
 
@@ -25,7 +26,7 @@ export class TransferTxCreator extends TxCreator {
      * Create a transfer transaction
      * Follows existing createTransaction pattern for transfer type
      */
-    async createTx(params: CreateTxParams): Promise<TransferTransaction> {
+    async createTx(params: CreateTxParams): Promise<TransactionSubmission & { transaction: TransferTransaction }> {
      
         // Validate transfer-specific fields
         this.validateTransferParams(params);
@@ -50,10 +51,8 @@ export class TransferTxCreator extends TxCreator {
         });
 
         const signParam: TxSignParam = params.signer;
-        // Sign the transaction and return it
-        const signedTx = await this.signTransaction(transaction, [signParam]) as TransferTransaction;
-
-        return signedTx;
+        // Sign the transaction and return it with the signer's public key and signatures
+        return this.signTransaction(transaction, [signParam]);
     }
 
     /**

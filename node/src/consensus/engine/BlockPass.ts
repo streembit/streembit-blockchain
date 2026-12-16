@@ -8,11 +8,16 @@
  * discarded without a trace. The pass reads nothing but the view and writes nothing but the view: the commit
  * is the caller's, after the pass.
  *
+ * The transactions are in their compact form: their envelopes name the signers' addresses and signature hashes.
+ * The checks and the state builders work on the resolved copies, which carry the public keys and signatures
+ * themselves; the block and the txids are of the compact transactions. A valid transaction also stores the public
+ * keys of its signers that have no record yet (StateBuilder.addTransactionSignerKeys).
+ *
  * A transaction pays a fee exactly when it carries one (bootstrap transactions and mints are fee-free by type).
  * The attester is never needed inside the pass; the fees are credited once at commit.
  */
 
-import type { Transaction } from 'streembit-bc-types';
+import type { DetachedSignatures, Transaction } from 'streembit-bc-types';
 import { TxType } from 'streembit-bc-types';
 import { AppError, ErrorCode } from '../../common/errors';
 import { logger } from '../../common/util/logger';
@@ -20,7 +25,7 @@ import { validateTransactionOnState } from '../../core/transaction/Transaction';
 import { runPass } from '../../storage';
 import type { StateView, StateLogEntry } from '../../storage';
 import type { SignatureCheck } from '../../common/services/verifypool';
-import type { BlockFee } from './StateBuilder';
+import { StateBuilder, type BlockFee } from './StateBuilder';
 import { processTransfer } from './TransferStateBuilder';
 import { processContractCall, processBootstrapCall } from './ContractCallStateBuilder';
 import { processContractDeploy, processBootstrapDeploy } from './ContractDeployStateBuilder';
@@ -102,13 +107,19 @@ function reasonOf(error: unknown): string {
 }
 
 /**
- * Check and apply the transactions in order on the view, each in its own savepoint. txids are the ids in
+ * Check and apply the transactions in order on the view, each in its own savepoint. transactions are in their
+ * compact form; resolved are their resolved copies in the same order (resolveTransactions) and detached is the
+ * collection they were resolved from, the public keys and signatures of the signers. txids are the ids in
  * the same order. creatorId is the node whose deposit covers the transactions. Returns the verdicts and what
  * the view now holds; with allOrNothing the first invalid transaction throws instead.
  */
-export async function checkAndApply(view: StateView, transactions: Transaction[], txids: string[], creatorId: string, options: PassOptions): Promise<PassResult> {
+export async function checkAndApply(view: StateView, transactions: Transaction[], resolved: Transaction[], detached: DetachedSignatures, txids: string[], creatorId: string, options: PassOptions): Promise<PassResult> {
     if (txids.length !== transactions.length) {
         throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, `${options.label}: ${txids.length} ids for ${transactions.length} transactions`);
+    }
+
+    if (resolved.length !== transactions.length) {
+        throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, `${options.label}: ${resolved.length} resolved copies for ${transactions.length} transactions`);
     }
 
     if (options.signatureChecks && options.signatureChecks.length !== transactions.length) {
@@ -120,6 +131,7 @@ export async function checkAndApply(view: StateView, transactions: Transaction[]
 
     for (let i = 0; i < transactions.length; i++) {
         const tx = transactions[i];
+        const resolvedTx = resolved[i];
         const txid = txids[i];
         const savepoint = view.child();
         try {
@@ -128,8 +140,9 @@ export async function checkAndApply(view: StateView, transactions: Transaction[]
                 throw new AppError(ErrorCode.ERR_INVALID_SIGNATURE, check.error ?? 'Signature validation failed', { field: 'signature' });
             }
             await runPass(savepoint, async () => {
-                await validateTransactionOnState(tx, creatorId, { signaturesVerified });
-                await buildState(tx);
+                await validateTransactionOnState(resolvedTx, creatorId, { signaturesVerified });
+                await buildState(resolvedTx);
+                await StateBuilder.addTransactionSignerKeys(tx, detached);
             });
         } catch (error) {
             const reason = reasonOf(error);

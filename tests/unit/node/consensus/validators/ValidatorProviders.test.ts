@@ -21,13 +21,15 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import eventBus, { EVENTS } from 'streembit-bc-events';
 import { createKeyPair, createUserAddress, buildTransferTx, computeTxId, encodePublicKey } from 'streembit-bc-sdk';
 import { AssetId, NSkey, TxType, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
-import type { SetAttestation, SignerPublicKey, Transaction, TxSignParam } from 'streembit-bc-types';
+import type { DetachedSignatures, SetAttestation, SignerPublicKey, Transaction, TxSignParam } from 'streembit-bc-types';
 import type { LatestReply } from '../../../../../node/src/api/rest/messages/p2p';
 
 const SENDER = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 const RECEIVER = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
 const PARENT = 'ab'.repeat(32);
 const EMPTY_SETS = { attested: 0, failed: 0 };
+// The manager passes the set's detached collection on to the selected validator and reads nothing of it; the scripted validators answer without one
+const NO_DETACHED: DetachedSignatures = { publicKeys: {}, signatures: {} };
 /** The public key of a pair, alone */
 function publicKeyOf(pair: TxSignParam): SignerPublicKey {
     return { keysource: pair.keysource, publickey: pair.publickey, scheme: pair.scheme };
@@ -60,7 +62,7 @@ function scripted(id: string, answer: (setNumber: number) => SetAttestation | Er
         if (result instanceof Error) {
             throw result;
         }
-        return { attestation: result, reasons: {} };
+        return { attestation: result, detached: NO_DETACHED, reasons: {} };
     };
     return p;
 }
@@ -94,23 +96,30 @@ describe('NetworkValidatorProvider - availability transitions', () => {
         expect(p.disagreed).toBe(false);
     });
 
-    it('checkAttestation refuses an attestation signed with a key other than the registered one', async () => {
+    it('checkAttestation refuses an attestation signed with a key other than the registered one, and a detached part that is not exactly the attestation\'s', async () => {
         const keys = createKeyPair(SCHEME_ED25519_MLDSA65);
         const registered = new NetworkValidatorProvider({ id: 'v1', publicKeys: [publicKeyOf(keys)] }, 'http://127.0.0.1:11');
         const validator = new Validator('v1', keys);
         const set = [tx(1)];
-        const request = { setNumber: 3, parentHash: PARENT, transactions: set, creatorId: 'creator', validatorId: 'v1' };
-        const good = await validator.signSet(3, PARENT, [{ txid: computeTxId(set[0]), valid: true }]);
-        expect(registered.checkAttestation(request, good)).toEqual(good);
+        const request = { setNumber: 3, parentHash: PARENT, transactions: set, detached: NO_DETACHED, creatorId: 'creator', validatorId: 'v1' };
+        const txid = computeTxId(set[0]);
+        const { attestation: good, detached } = await validator.signSet(3, PARENT, [{ txid, valid: true }]);
+        expect(registered.checkAttestation(request, good, detached)).toEqual(good);
 
         const other = createKeyPair(SCHEME_ED25519_MLDSA65);
-        const otherKey = await new Validator('v1', other).signSet(3, PARENT, [{ txid: computeTxId(set[0]), valid: true }]);
-        expect(() => registered.checkAttestation(request, otherKey)).toThrow('key other than its registered one');
-        expect(() => registered.checkAttestation(request, { ...good, validatorId: 'v2' })).toThrow('names validator v2');
-        expect(() => registered.checkAttestation(request, { ...good, parentHash: 'cd'.repeat(32) })).toThrow('on parent');
-        expect(() => registered.checkAttestation(request, { ...good, verdicts: [] })).toThrow('carries 0 verdicts');
-        expect(() => registered.checkAttestation(request, { ...good, signature: [(good.signature[0][0] === 'A' ? 'B' : 'A') + good.signature[0].slice(1)] })).toThrow('does not verify');
-        expect(() => registered.checkAttestation(request, undefined)).toThrow('names validator nobody');
+        const otherKey = await new Validator('v1', other).signSet(3, PARENT, [{ txid, valid: true }]);
+        expect(() => registered.checkAttestation(request, otherKey.attestation, otherKey.detached)).toThrow('key other than its registered one');
+        expect(() => registered.checkAttestation(request, { ...good, validatorId: 'v2' }, detached)).toThrow('names validator v2');
+        expect(() => registered.checkAttestation(request, { ...good, parentHash: 'cd'.repeat(32) }, detached)).toThrow('on parent');
+        expect(() => registered.checkAttestation(request, { ...good, verdicts: [] }, detached)).toThrow('carries 0 verdicts');
+        expect(() => registered.checkAttestation(request, { ...good, verdicts: [{ txid, valid: false }] }, detached)).toThrow('does not verify');
+        expect(() => registered.checkAttestation(request, undefined, detached)).toThrow('names validator nobody');
+
+        // The detached part of the reply: the signatures the attestation names are not there, a key rides along, another key is under the validator's address
+        expect(() => registered.checkAttestation(request, { ...good, signature: ['ab'.repeat(32)] }, detached)).toThrow('are not supplied');
+        expect(() => registered.checkAttestation(request, good, { publicKeys: { ...detached.publicKeys, [createUserAddress(other)]: publicKeyOf(other) }, signatures: detached.signatures })).toThrow('which no signature envelope names');
+        expect(() => registered.checkAttestation(request, good, { publicKeys: { [createUserAddress(keys)]: publicKeyOf(other) }, signatures: detached.signatures })).toThrow('does not give that address');
+        expect(() => registered.checkAttestation(request, good, NO_DETACHED)).toThrow('is not supplied');
     });
 });
 
@@ -226,7 +235,7 @@ describe('ValidatorManager - selection and fallback over the sorted candidates',
     it('selects the candidate at (first txid) mod (count) over the ids sorted', async () => {
         const set = [tx(1), tx(2)];
         calls.length = 0;
-        const { attestation } = await manager.attestSet(1, PARENT, set, idsOf(set), 'creator');
+        const { attestation } = await manager.attestSet(1, PARENT, set, NO_DETACHED, idsOf(set), 'creator');
         expect(attestation.validatorId).toBe(expectedFor(set, ids));
         expect(calls).toEqual([attestation.validatorId]);
         expect(manager.availability().sets).toEqual({ attested: 1, failed: 0 });
@@ -241,7 +250,7 @@ describe('ValidatorManager - selection and fallback over the sorted candidates',
         failing.add(selected);
         calls.length = 0;
 
-        const { attestation } = await manager.attestSet(2, PARENT, set, idsOf(set), 'creator');
+        const { attestation } = await manager.attestSet(2, PARENT, set, NO_DETACHED, idsOf(set), 'creator');
         expect(attestation.validatorId).toBe(next);
         expect(calls).toEqual([selected, next]);
         // The failed attempt did not mark the validator unavailable; the probe it started answered alive
@@ -255,7 +264,7 @@ describe('ValidatorManager - selection and fallback over the sorted candidates',
         }
         calls.length = 0;
         const set4 = [tx(4)];
-        await expect(manager.attestSet(3, PARENT, set4, idsOf(set4), 'creator')).rejects.toThrow('no validator available after 3 attempt(s)');
+        await expect(manager.attestSet(3, PARENT, set4, NO_DETACHED, idsOf(set4), 'creator')).rejects.toThrow('no validator available after 3 attempt(s)');
         expect(calls.length).toBe(3);
         expect(manager.availability().sets).toEqual({ attested: 2, failed: 1 });
         failing.clear();
@@ -267,7 +276,7 @@ describe('ValidatorManager - selection and fallback over the sorted candidates',
         manager.excludeValidator(selected, 'verdict mismatch', 10);
         calls.length = 0;
 
-        const { attestation } = await manager.attestSet(4, PARENT, set, idsOf(set), 'creator');
+        const { attestation } = await manager.attestSet(4, PARENT, set, NO_DETACHED, idsOf(set), 'creator');
         expect(attestation.validatorId).not.toBe(selected);
         expect(calls).toEqual([expectedFor(set, ids.filter(id => id !== selected))]);
         expect(manager.availability().disagreed).toEqual([selected]);
@@ -280,7 +289,7 @@ describe('ValidatorManager - selection and fallback over the sorted candidates',
         calls.length = 0;
         const set6 = [tx(6)];
         let refused: { message: string; context: Record<string, unknown> } | null = null;
-        await manager.attestSet(5, PARENT, set6, idsOf(set6), 'creator').catch((e) => { refused = e; });
+        await manager.attestSet(5, PARENT, set6, NO_DETACHED, idsOf(set6), 'creator').catch((e) => { refused = e; });
         expect(refused!.message.includes('3 network validator(s) configured, none available or excluded')).toBe(true);
         // The engine logs a set refused for want of a validator at debug; the manager logged the transition
         expect(refused!.context.noCandidate).toBe(true);
@@ -301,11 +310,11 @@ describe('ValidatorManager - selection and fallback over the sorted candidates',
                 first = false;
                 throw new ParentMissingError(selected, 'parent missing: have x need y');
             }
-            return { attestation: attestationBy(selected, request.setNumber), reasons: {} };
+            return { attestation: attestationBy(selected, request.setNumber), detached: NO_DETACHED, reasons: {} };
         };
         calls.length = 0;
 
-        const { attestation } = await manager.attestSet(6, PARENT, set, idsOf(set), 'creator');
+        const { attestation } = await manager.attestSet(6, PARENT, set, NO_DETACHED, idsOf(set), 'creator');
         expect(attestation.validatorId).toBe(selected);
         expect(calls).toEqual([selected, selected]);
     });
@@ -449,7 +458,7 @@ describe('ValidatorManager - no network validator configured', () => {
     it('fails the set: no other attester exists', async () => {
         const none = new ValidatorManager([]);
         const set = [tx(4)];
-        await expect(none.attestSet(4, PARENT, set, idsOf(set), 'creator')).rejects.toThrow('no validator available, 0 network validator(s) configured');
+        await expect(none.attestSet(4, PARENT, set, NO_DETACHED, idsOf(set), 'creator')).rejects.toThrow('no validator available, 0 network validator(s) configured');
         expect(none.availability().sets).toEqual({ attested: 0, failed: 1 });
         await none.destroy();
     });
@@ -489,7 +498,7 @@ describe('ValidatorManager - availability from the set traffic, and the log line
         const selected = expectedFor(set, ids);
         unreachable.add(selected);
 
-        const { attestation } = await manager.attestSet(11, PARENT, set, idsOf(set), 'creator');
+        const { attestation } = await manager.attestSet(11, PARENT, set, NO_DETACHED, idsOf(set), 'creator');
         expect(attestation.validatorId).not.toBe(selected);
         expect(byId(selected).isActive).toBe(false);
         expect(manager.availability().states.find(s => s.validatorId === selected)?.state).toBe('unavailable');
@@ -505,7 +514,7 @@ describe('ValidatorManager - availability from the set traffic, and the log line
         const selected = expectedFor(set, ids.filter(id => byId(id).isActive));
         unreachable.add(selected);
 
-        await manager.attestSet(12, PARENT, set, idsOf(set), 'creator');
+        await manager.attestSet(12, PARENT, set, NO_DETACHED, idsOf(set), 'creator');
         expect(linesOf(warn)).toEqual([]);
         expect(linesOf(error)).toEqual([`[Validator Manager] Validator ${selected} unavailable: validator ${selected} unreachable: ECONNREFUSED; 1 of 3 validator(s) available, minimum 2`]);
 
@@ -523,7 +532,7 @@ describe('ValidatorManager - availability from the set traffic, and the log line
             unreachable.add(id);
         }
         const set = [tx(13)];
-        await expect(manager.attestSet(13, PARENT, set, idsOf(set), 'creator')).rejects.toThrow('no validator available after 3 attempt(s)');
+        await expect(manager.attestSet(13, PARENT, set, NO_DETACHED, idsOf(set), 'creator')).rejects.toThrow('no validator available after 3 attempt(s)');
         expect(providers.every(p => !p.isActive)).toBe(true);
         expect(linesOf(error).filter(l => l.includes('No validator available'))).toEqual(['[Validator Manager] No validator available: 3 configured, 3 unavailable, 0 excluded of which 0 unable to apply a block; no block is produced and every set is refused with "retry" until one returns']);
 
@@ -531,7 +540,7 @@ describe('ValidatorManager - availability from the set traffic, and the log line
         resetLines();
         const set2 = [tx(14)];
         let refused: { context: Record<string, unknown> } | null = null;
-        await manager.attestSet(14, PARENT, set2, idsOf(set2), 'creator').catch((e) => { refused = e; });
+        await manager.attestSet(14, PARENT, set2, NO_DETACHED, idsOf(set2), 'creator').catch((e) => { refused = e; });
         expect(refused!.context.noCandidate).toBe(true);
         expect(linesOf(error)).toEqual([]);
         expect(linesOf(warn)).toEqual([]);

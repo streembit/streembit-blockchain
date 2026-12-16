@@ -19,7 +19,7 @@
  */
 
 import { EventEmitter, once } from 'node:events';
-import type { Transaction } from 'streembit-bc-types';
+import type { DetachedSignatures, Transaction } from 'streembit-bc-types';
 import eventBus, { EVENTS } from 'streembit-bc-events';
 import { logger } from '../common/util/logger';
 import { getTransactionPool, type PooledTransaction } from './TransactionPool';
@@ -35,6 +35,8 @@ export class TransactionSet extends EventEmitter {
     readonly transactions: Transaction[];
     // The transaction ids, in set order, as computed at pool admission; never recomputed on the creator
     readonly txids: string[];
+    // The public keys and signatures of each transaction's signers, in set order, as the pool holds them
+    readonly detached: DetachedSignatures[];
     private isReleased = false;
     private readonly releasedPromise: Promise<void>;
 
@@ -43,6 +45,7 @@ export class TransactionSet extends EventEmitter {
         this.setNumber = setNumber;
         this.transactions = entries.map(e => e.tx);
         this.txids = entries.map(e => e.txid);
+        this.detached = entries.map(e => e.detached);
         // The listener is registered now, so a release before anyone waits is not missed
         this.releasedPromise = once(this, 'released').then(() => undefined);
     }

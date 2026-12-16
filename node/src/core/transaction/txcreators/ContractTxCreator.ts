@@ -10,6 +10,7 @@ import {
     ContractTx,
     TxType,
     TransactionSignature,
+    TransactionSubmission,
     ContractLocation,
     TxSignParam,
     ContractVersion,
@@ -38,7 +39,7 @@ export class ContractTxCreator extends TxCreator {
      * Create a contract deployment transaction
      * Deploys a new contract to the blockchain
      */
-    async createTx(params: ContractDeployParams): Promise<ContractTx> {
+    async createTx(params: ContractDeployParams): Promise<TransactionSubmission & { transaction: ContractTx }> {
 
         // Make sure the defaults are set, asset exists and SBRIT
         params.asset = AssetId.SBRIT;
@@ -138,9 +139,7 @@ export class ContractTxCreator extends TxCreator {
         // Sign the transaction
         const signParam: TxSignParam = params.signer;
 
-        const signedTx = await this.signTransaction(transaction, [signParam]) as ContractTx;
-
-        return signedTx;
+        return this.signTransaction(transaction, [signParam]);
     }
 
     private isValidContractFile(value: string): value is ContractFiles {

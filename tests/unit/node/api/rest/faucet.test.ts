@@ -1,14 +1,15 @@
 // tests/unit/node/api/rest/faucet.test.ts
 // Verifies the faucet route of the public API: the Accountable Node of devnet and of testnet pays FAUCET_AMOUNT
 // from its own address, mainnet rejects every call with 403 and submits nothing, a validator rejects, and the
-// address and balance limits hold. No mempool or engine runs: a listener on the submit event stands in for them,
+// address and balance limits hold. No mempool or engine runs: a listener on the node's submit event stands in for them,
 // records each submitted transaction, applies its sequence and answers it as included.
 
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
 import type { TestConfigOverrides } from '../../../../setup/testEnv';
 // Load the transaction module first, as the application does, so the creator module cycle resolves in the same order
-import { deserializeTransaction } from '../../../../../node/src/core/transaction/Transaction';
+import '../../../../../node/src/core/transaction/Transaction';
+import nodeEvents, { NODE_EVENTS } from '../../../../../node/src/common/services/nodeevents';
 import * as Store from '../../../../../node/src/storage/index';
 import { buildExternalServer } from '../../../../../node/src/api/rest/external';
 import { initCluster, joinCluster } from '../../../../../node/src/common/services/cluster';
@@ -18,7 +19,7 @@ import { initRegistry, getCurrentNodeIdentity } from '../../../../../node/src/co
 import eventBus, { EVENTS } from 'streembit-bc-events';
 import { createKeyPair, encodePublicKey, createUserAddress, createContractAddress, computeTxId, encodeDeterministic } from 'streembit-bc-sdk';
 import { NSkey, AssetId, TxType, SBRIT_FEE_AMOUNT, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
-import type { Transaction } from 'streembit-bc-types';
+import type { Transaction, TransactionSubmission } from 'streembit-bc-types';
 import type { FastifyInstance } from 'fastify';
 
 // Each suite listens on its own port: a connection kept alive to a closed server is never reused
@@ -57,11 +58,11 @@ class FaucetSuite {
 
     constructor(private readonly name: string, private readonly overrides: TestConfigOverrides, private readonly nodeBalance: string) { }
 
-    private readonly onSubmit = (request: { requestId: string; txJson: string }): void => {
-        const tx = deserializeTransaction(request.txJson);
+    private readonly onSubmit = (requestId: string, submission: TransactionSubmission): void => {
+        const tx = submission.transaction;
         this.submitted.push(tx);
         void Store.put(NSkey.accountSequence(tx.from), encodeDeterministic(String(tx.sequence))).then(() => {
-            eventBus.emit(EVENTS.TRANSACTION_RESPONSE, { requestId: request.requestId, success: true, txId: computeTxId(tx) });
+            eventBus.emit(EVENTS.TRANSACTION_RESPONSE, { requestId, success: true, txId: computeTxId(tx) });
         });
     };
 
@@ -77,7 +78,7 @@ class FaucetSuite {
         this.nodeAddress = createUserAddress(identity.publicKey);
         await Store.put(NSkey.accountBalance(this.nodeAddress, AssetId.SBRIT), encodeDeterministic(this.nodeBalance));
 
-        eventBus.on(EVENTS.TRANSACTION_SUBMIT, this.onSubmit);
+        nodeEvents.on(NODE_EVENTS.TRANSACTION_SUBMIT, this.onSubmit);
         this.server = buildExternalServer();
         const port = nextPort++;
         await this.server.listen({ port, host: '127.0.0.1' });
@@ -85,7 +86,7 @@ class FaucetSuite {
     }
 
     async stop(): Promise<void> {
-        eventBus.off(EVENTS.TRANSACTION_SUBMIT, this.onSubmit);
+        nodeEvents.off(NODE_EVENTS.TRANSACTION_SUBMIT, this.onSubmit);
         if (this.server) {
             await this.server.close();
             this.server = null;

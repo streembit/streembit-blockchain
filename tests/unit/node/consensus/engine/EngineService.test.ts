@@ -11,7 +11,8 @@
 
 import { describe, it, expect, beforeAll, afterAll, mock } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
-import { inboundEnvelope } from '../../../../setup/blocks';
+import { inboundEnvelope, testSet, approvedBlock } from '../../../../setup/blocks';
+import type { SignedBlock } from '../../../../setup/blocks';
 // Load the transaction module first, as the application does, so the creator module cycle resolves in the same order
 import '../../../../../node/src/core/transaction/Transaction';
 import * as Store from '../../../../../node/src/storage/index';
@@ -20,16 +21,15 @@ import { StateBuilder } from '../../../../../node/src/consensus/engine/StateBuil
 import { initEngineService } from '../../../../../node/src/consensus/engine/EngineService';
 import { Validator } from '../../../../../node/src/consensus/validators/Validator';
 import { getPeerMesh } from '../../../../../node/src/api/rest/service/PeerMesh';
-import { createApprovedBlock } from '../../../../../node/src/core/block/Block';
 import { initCluster } from '../../../../../node/src/common/services/cluster';
 import { initTransactionPool, destroyTransactionPool } from '../../../../../node/src/mempool/TransactionPool';
 import { initTransactionBatcher, destroyTransactionBatcher, getTransactionBatcher } from '../../../../../node/src/mempool/TransactionBatcher';
 import { initRegistry } from '../../../../../node/src/common/services/registry';
 import nodeEvents, { NODE_EVENTS } from '../../../../../node/src/common/services/nodeevents';
 import { logger } from '../../../../../node/src/common/util/logger';
-import { createKeyPair, encodePublicKey, createUserAddress, buildTransferTx, computeTxId, signTransaction, encodeDeterministic, decodeDeterministic } from 'streembit-bc-sdk';
+import { createKeyPair, encodePublicKey, createUserAddress, buildTransferTx, signTransaction, encodeDeterministic, decodeDeterministic } from 'streembit-bc-sdk';
 import { NSkey, AssetId, AccountableNodeStatus, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
-import type { Block, Transaction, SignerPublicKey, TxSignParam } from 'streembit-bc-types';
+import type { TransactionSubmission, SignerPublicKey, TxSignParam } from 'streembit-bc-types';
 
 const TIMESTAMP = 1760700000000;
 const PARENT = 'ef'.repeat(32);
@@ -45,7 +45,7 @@ const publicKeyOf = (pair: TxSignParam): SignerPublicKey => ({ keysource: pair.k
 // A validator's config must name an Accountable Node peer
 const CREATOR_PEER = { nodeId: 'creator', name: 'Creator Node', roles: ['creator'], baseUrl: 'http://127.0.0.1:19930', publicKey: encodePublicKey(creatorKeys) };
 
-async function transfer(to: string, amount: string, sequence: number): Promise<Transaction> {
+async function transfer(to: string, amount: string, sequence: number): Promise<TransactionSubmission> {
     const unsigned = buildTransferTx({ from: ALICE, to, amount, asset: AssetId.SBRIT, sequence, timestamp: TIMESTAMP + sequence });
     return signTransaction(unsigned, [alice]);
 }
@@ -55,16 +55,19 @@ async function balance(address: string): Promise<string> {
     return raw ? decodeDeterministic(raw) : '0';
 }
 
-/** A block of the creator on the given parent, attested by validator1, with the state hash the creator sends */
-async function blockOn(parent: string, txs: Transaction[]): Promise<{ block: Block; stateHash: string }> {
-    const attestation = await new Validator('validator1', attestor).validateSet(1, parent, txs, 'creator');
+/** A block of the creator on the given parent, attested by validator1, with its detached collection and the state hash the creator sends */
+async function blockOn(parent: string, submissions: TransactionSubmission[]): Promise<{ block: SignedBlock; stateHash: string }> {
+    const set = testSet(submissions);
+    const attested = await new Validator('validator1', attestor).checkSet(1, parent, set.transactions, set.resolved, set.detached, 'creator');
+    const block = await approvedBlock(set, 'creator', creatorKeys, parent, attested);
     const view = Store.newBlockView();
     const stateHash = await Store.runPass(view, async () => {
-        await checkAndApply(view, txs, txs.map(tx => computeTxId(tx)), 'creator', { allOrNothing: true, signaturesVerified: true, label: 'expected' });
+        await checkAndApply(view, set.transactions, set.resolved, set.detached, set.txids, 'creator', { allOrNothing: true, signaturesVerified: true, label: 'expected' });
         await StateBuilder.creditFees(ATTESTOR);
+        await StateBuilder.addNodeKeys(block.block, block.detached);
         return StateBuilder.stateHashOf(view.toBatchOps());
     });
-    return { block: await createApprovedBlock(txs, 'creator', creatorKeys, parent, attestation), stateHash };
+    return { block, stateHash };
 }
 
 async function refusal(run: () => Promise<unknown>): Promise<{ code: string; message: string }> {
@@ -80,7 +83,7 @@ describe('Engine service: a block handed over by the network side', () => {
     let gaps = 0;
     const onGap = (): void => { gaps += 1; };
     let warnMock: ReturnType<typeof mock.method>;
-    let applied: { block: Block; stateHash: string };
+    let applied: { block: SignedBlock; stateHash: string };
 
     beforeAll(async () => {
         setupTests('engine-service', { role: 'validator', peers: [CREATOR_PEER] });

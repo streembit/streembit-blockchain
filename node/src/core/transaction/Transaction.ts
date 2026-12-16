@@ -14,10 +14,12 @@ import {
     BootstrapCallTx,
     NSkey
 } from 'streembit-bc-types';
+import type { DetachedSignatures, SignatureEnvelope, TransactionSubmission } from 'streembit-bc-types';
 
 import eventBus, { BlockchainEvents, EVENTS } from 'streembit-bc-events';
 
-import { computeTxId, txToString, randomBytes, bytesToHex } from 'streembit-bc-sdk';
+import { computeTxId, randomBytes, bytesToHex, requireExactDetached, resolveTransaction } from 'streembit-bc-sdk';
+import nodeEvents, { NODE_EVENTS } from '../../common/services/nodeevents';
 import { AppError, ErrorCode } from '../../common/errors';
 import { hasBalance, verifyNewSequence } from '../account/Account';
 import { readAccountableNode } from '../../common/services/registry';
@@ -152,13 +154,24 @@ export function txFromJSON(json: any): Transaction {
     }
 }
 
-export function deserializeTransaction(jsonString: string): Transaction {
-    try {
-        const json = JSON.parse(jsonString);
-        return txFromJSON(json);
-    } catch (error) {
-        throw new Error(`Failed to deserialize transaction: ${error}`);
+/**
+ * The resolved copies of transactions that arrive in their compact form: each with the public keys and signatures
+ * its envelopes stand for, taken from the detached collection, ready for the signature and ownership checks. The
+ * collection must hold exactly what the envelopes name, no key and no signature list beyond them, so that nothing
+ * a sender adds rides along with a transaction. otherEnvelopes: the envelopes the same collection also serves,
+ * a block's attestation and creator approval. Throws with the reason; the given transactions are not changed
+ * and the txid is always that of the compact transaction.
+ */
+export function resolveTransactions(transactions: Transaction[], detached: DetachedSignatures, otherEnvelopes: SignatureEnvelope[] = []): Transaction[] {
+    const envelopes: SignatureEnvelope[] = [...otherEnvelopes];
+    for (const tx of transactions) {
+        if (!tx || !Array.isArray(tx.signature)) {
+            throw new AppError(ErrorCode.ERR_INVALID_TRANSACTION, 'Missing or invalid signature array');
+        }
+        envelopes.push(...tx.signature);
     }
+    requireExactDetached(detached, envelopes);
+    return transactions.map(tx => resolveTransaction(tx, detached));
 }
 
 
@@ -231,7 +244,8 @@ export async function validateTransactionOnState(tx: Transaction, creatorId: str
     }
 }
 
-export async function createTransaction(params: unknown): Promise<Transaction> {
+/** Build and sign a transaction of this node: the transaction in its compact form with the public keys and signatures of its signers beside it */
+export async function createTransaction(params: unknown): Promise<TransactionSubmission> {
     try {
         const { creator, txParams } = getTxCreator(params);
         if (!creator) {
@@ -247,11 +261,11 @@ export async function createTransaction(params: unknown): Promise<Transaction> {
 
 
 /**
- * Submit the serialized transaction to the mempool and wait for the response to that transaction: the engine
+ * Submit the transaction with its detached material to the mempool and wait for the response to that transaction: the engine
  * answers with the txId, the pool's failure answers with the requestId, so concurrent submissions do not receive
  * each other's result.
  */
-async function waitForTransactionResponse(serializedTx: string, txId: string): Promise<TransactionResponse> {
+async function waitForTransactionResponse(submission: TransactionSubmission, txId: string): Promise<TransactionResponse> {
     const requestId = bytesToHex(randomBytes(16));
     try {
         return await new Promise<TransactionResponse>((resolve, reject) => {
@@ -276,7 +290,7 @@ async function waitForTransactionResponse(serializedTx: string, txId: string): P
             }, RESPONSE_TIMEOUT_MS);
 
             try {
-                eventBus.emit(EVENTS.TRANSACTION_SUBMIT, { requestId, txJson: serializedTx });
+                nodeEvents.emit(NODE_EVENTS.TRANSACTION_SUBMIT, requestId, submission);
             } catch (error) {
                 if (timeoutId) {
                     clearTimeout(timeoutId);
@@ -293,14 +307,15 @@ async function waitForTransactionResponse(serializedTx: string, txId: string): P
 
 /**
  * Submit a signed transaction to this node's mempool and report whether the engine included it, is still
- * processing it when the wait ends, or rejected it. The transaction is signed by a wallet (the public route
- * verified the signature, the address ownership, the sequence and the balance) or built and signed by this node
- * (faucet, lookup callback, mint, multisig record, bootstrap); the set flow attests it.
+ * processing it when the wait ends, or rejected it. The submission is the transaction in its compact form with
+ * the public keys and signatures of its signers beside it. The transaction is signed by a wallet (the public route
+ * resolved it and verified the signature, the address ownership, the sequence and the balance) or built and signed
+ * by this node (faucet, lookup callback, mint, multisig record, bootstrap); the set flow attests it.
  */
-export async function submitToPool(tx: Transaction): Promise<SubmitToPoolResult> {
-    const txId = computeTxId(tx);
+export async function submitToPool(submission: TransactionSubmission): Promise<SubmitToPoolResult> {
+    const txId = computeTxId(submission.transaction);
 
-    const response = await waitForTransactionResponse(txToString(tx), txId);
+    const response = await waitForTransactionResponse(submission, txId);
     if (response.success) {
         return { txid: txId, status: 'included' };
     }

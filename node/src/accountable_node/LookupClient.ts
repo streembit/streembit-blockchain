@@ -307,7 +307,7 @@ export class LookupClient {
         }
         const request = JSON.parse(decodeDeterministic(raw)) as LookupRequest;
         const data = { ...request.callback.params, observation: result.observation };
-        const tx = await createTransaction({
+        const submission = await createTransaction({
             type: TxType.CONTRACT_CALL,
             from: this.from,
             to: parts.cid,
@@ -317,7 +317,7 @@ export class LookupClient {
             data,
             signer: this.key!
         });
-        const submitted = await submitToPool(tx);
+        const submitted = await submitToPool(submission);
         this.lastCallbackAt = Date.now();
         this.lastCallbackVerdict = submitted.status;
         if (submitted.status === 'rejected') {

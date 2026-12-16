@@ -1,12 +1,14 @@
 // node/tests/unit/core/block/Block.test.ts
 // Block structure, hash, index, serialization; and the structural checks of a block's set attestation: a bad signature, a transaction not attested valid,
 // an attestation for another parent, a duplicate verdict are refused, a block built by createApprovedBlock from
-// a validator's attestation passes.
+// a validator's attestation passes. The attestation and the creator approval are compact; their keys and
+// signatures are in the detached collection beside the block.
 
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
+import { approvedBlock } from '../../../../setup/blocks';
+import type { SignedBlock } from '../../../../setup/blocks';
 import {
-    createApprovedBlock,
     getTotalValue,
     createBlockIndex,
     serializeBlock,
@@ -21,6 +23,7 @@ import { attesterFeeAddress } from '../../../../../node/src/consensus/validators
 import { Validator } from '../../../../../node/src/consensus/validators/Validator';
 import { Block, GENESIS_PARENT_HASH, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
 import { Transaction, TxType, SetAttestation } from 'streembit-bc-types';
+import type { DetachedSignatures } from 'streembit-bc-types';
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
 import { AssetId } from 'streembit-bc-types';
 import { createKeyPair, createUserAddress, buildTransferTx, computeTxId } from 'streembit-bc-sdk';
@@ -37,6 +40,9 @@ const MOCK_SIGNATURE: TransactionSignature = { keysource: 'key', publickey: ['pu
 
 /** An attestation without verdicts, for the blocks that only need a header */
 const EMPTY_ATTESTATION: SetAttestation = { setNumber: 0, parentHash: GENESIS_PARENT_HASH, validatorId: '', verdicts: [], ...NO_SIGNATURE };
+
+/** The detached part of a block whose envelopes name nothing */
+const NO_DETACHED: DetachedSignatures = { publicKeys: {}, signatures: {} };
 
 /** A block without transactions and without a creator signature */
 function emptyBlock(): Block {
@@ -165,7 +171,7 @@ describe('Block', () => {
 
         it('validateBlock exists and returns validation result structure', () => {
             const block = emptyBlock();
-            const result = validateBlock(block);
+            const result = validateBlock(block, NO_DETACHED);
 
             expect(result).toBeDefined();
             expect(typeof result.valid).toBe('boolean');
@@ -179,21 +185,41 @@ describe('Block', () => {
         const creatorKeys = createKeyPair(SCHEME_ED25519_MLDSA65);
         const txs = [transfer(1), transfer(2)];
         let attestation: SetAttestation;
+        let attestationDetached: DetachedSignatures;
 
         beforeAll(async () => {
-            attestation = await validator.signSet(5, PARENT, txs.map(t => ({ txid: computeTxId(t), valid: true })));
+            const attested = await validator.signSet(5, PARENT, txs.map(t => ({ txid: computeTxId(t), valid: true })));
+            attestation = attested.attestation;
+            attestationDetached = attested.detached;
         });
 
-        function signedBlock(a: SetAttestation = attestation, parentHash: string = PARENT, transactions: Transaction[] = txs): Promise<Block> {
-            return createApprovedBlock(transactions, 'creator1', creatorKeys, parentHash, a);
+        /** The block with its detached collection; the transactions here are unsigned, so they add nothing to it */
+        function signedBlock(a: SetAttestation = attestation, parentHash: string = PARENT, transactions: Transaction[] = txs, detached: DetachedSignatures = attestationDetached): Promise<SignedBlock> {
+            return approvedBlock({ transactions, detached: NO_DETACHED }, 'creator1', creatorKeys, parentHash, { attestation: a, detached });
         }
 
         it('a block built from a validator attestation passes the structural checks', async () => {
-            const block = await signedBlock();
+            const { block, detached } = await signedBlock();
             expect(block.header.parentHash).toBe(PARENT);
             expect(block.header.attestation).toEqual(attestation);
-            expect(validateBlock(block)).toEqual({ valid: true, errors: [] });
+            expect(validateBlock(block, detached)).toEqual({ valid: true, errors: [] });
             expect(await attesterFeeAddress(block.header.attestation)).toBe(createUserAddress(validatorKeys));
+
+            // The creator approval is compact as well: it names the creator's address and the hash of its signatures
+            const approval = block.header.creatorApproval;
+            expect(approval.keysource).toBe('location');
+            expect(approval.publickey).toEqual([createUserAddress(creatorKeys)]);
+            expect(approval.signaturesource).toBe('hash');
+            expect(Object.keys(detached.publicKeys).sort()).toEqual([createUserAddress(validatorKeys), createUserAddress(creatorKeys)].sort());
+            expect(Object.keys(detached.signatures).sort()).toEqual([attestation.signature[0], approval.signature[0]].sort());
+        });
+
+        it('refuses a block without the keys and signatures its header names', async () => {
+            const { block, detached } = await signedBlock();
+            const withoutAttester = validateBlock(block, { publicKeys: { [createUserAddress(creatorKeys)]: detached.publicKeys[createUserAddress(creatorKeys)] }, signatures: detached.signatures });
+            expect(withoutAttester.errors).toContain('Invalid set attestation signature from validator validator1');
+            const withoutCreatorSignature = validateBlock(block, { publicKeys: detached.publicKeys, signatures: { [attestation.signature[0]]: detached.signatures[attestation.signature[0]] } });
+            expect(withoutCreatorSignature.errors).toEqual(['Invalid creator signature']);
         });
 
         it('the attestation hash covers the set number, the parent and the ordered verdicts', () => {
@@ -203,47 +229,53 @@ describe('Block', () => {
             expect(computeSetAttestationHash(6, PARENT, verdicts)).not.toBe(hash);
             expect(computeSetAttestationHash(5, 'cd'.repeat(32), verdicts)).not.toBe(hash);
             expect(computeSetAttestationHash(5, PARENT, [verdicts[1], verdicts[0]])).not.toBe(hash);
-            expect(verifySetAttestation(attestation)).toBe(true);
+            expect(verifySetAttestation(attestation, attestationDetached)).toBe(true);
         });
 
         it('refuses a tampered attestation signature', async () => {
-            const tampered = { ...attestation, signature: [(attestation.signature[0][0] === 'A' ? 'B' : 'A') + attestation.signature[0].slice(1)] };
-            const result = validateBlock(await signedBlock(tampered));
+            // The attestation names another signature hash than the one its signatures give
+            const tampered = { ...attestation, signature: [(attestation.signature[0][0] === 'a' ? 'b' : 'a') + attestation.signature[0].slice(1)] };
+            const { block, detached } = await signedBlock(tampered);
+            const result = validateBlock(block, detached);
             expect(result.valid).toBe(false);
             expect(result.errors).toContain('Invalid set attestation signature from validator validator1');
         });
 
         it('refuses a transaction that is not attested valid', async () => {
             const extra = transfer(3);
-            const result = validateBlock(await signedBlock(attestation, PARENT, [...txs, extra]));
+            const withExtra = await signedBlock(attestation, PARENT, [...txs, extra]);
+            const result = validateBlock(withExtra.block, withExtra.detached);
             expect(result.valid).toBe(false);
             expect(result.errors).toContain(`Transaction ${computeTxId(extra)} is not attested valid in the set attestation`);
 
             const refused = await validator.signSet(5, PARENT, [{ txid: computeTxId(txs[0]), valid: true }, { txid: computeTxId(txs[1]), valid: false }]);
-            const refusedResult = validateBlock(await signedBlock(refused));
+            const refusedBlock = await signedBlock(refused.attestation, PARENT, txs, refused.detached);
+            const refusedResult = validateBlock(refusedBlock.block, refusedBlock.detached);
             expect(refusedResult.errors).toContain(`Transaction ${computeTxId(txs[1])} is not attested valid in the set attestation`);
         });
 
         it('refuses an attestation for another parent and a duplicate verdict', async () => {
-            const otherParent = validateBlock(await signedBlock(attestation, 'cd'.repeat(32)));
+            const otherParentBlock = await signedBlock(attestation, 'cd'.repeat(32));
+            const otherParent = validateBlock(otherParentBlock.block, otherParentBlock.detached);
             expect(otherParent.errors).toContain(`Set attestation parentHash ${PARENT} differs from the header parentHash ${'cd'.repeat(32)}`);
 
             const txid = computeTxId(txs[0]);
             const duplicate = await validator.signSet(5, PARENT, [{ txid, valid: true }, { txid, valid: true }, { txid: computeTxId(txs[1]), valid: true }]);
-            expect(validateBlock(await signedBlock(duplicate)).errors).toContain(`Set attestation lists txid ${txid} twice`);
+            const duplicateBlock = await signedBlock(duplicate.attestation, PARENT, txs, duplicate.detached);
+            expect(validateBlock(duplicateBlock.block, duplicateBlock.detached).errors).toContain(`Set attestation lists txid ${txid} twice`);
         });
 
         it('a missing or malformed attestation is reported', async () => {
-            const block = await signedBlock();
+            const { block, detached } = await signedBlock();
             const missing = { ...block, header: { ...block.header, attestation: undefined as unknown as SetAttestation } };
-            expect(validateBlock(missing).errors).toContain('Missing set attestation');
+            expect(validateBlock(missing, detached).errors).toContain('Missing set attestation');
             const malformed = { ...block, header: { ...block.header, parentHash: 'xyz' } };
-            expect(validateBlock(malformed).errors).toContain('Missing or malformed parentHash');
+            expect(validateBlock(malformed, detached).errors).toContain('Missing or malformed parentHash');
         });
 
         it('the fees go to the attesting validator address', async () => {
             const other = createKeyPair(SCHEME_ED25519_MLDSA65);
-            expect(await attesterFeeAddress({ ...attestation, publickey: other.publickey })).toBe(createUserAddress(other));
+            expect(await attesterFeeAddress({ ...attestation, publickey: [createUserAddress(other)] })).toBe(createUserAddress(other));
         });
     });
 });

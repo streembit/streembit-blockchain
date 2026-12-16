@@ -1,4 +1,4 @@
-import type { Block, BlockEnvelope, BatchOp } from 'streembit-bc-types';
+import type { Block, BlockEnvelope, BatchOp, DetachedSignatures } from 'streembit-bc-types';
 import { computeBlockHash, createBlockIndex } from '../../core/block/Block';
 import { logger } from '../../common/util/logger';
 import { AppError, ErrorCode } from '../../common/errors';
@@ -91,12 +91,15 @@ export abstract class Engine {
     }
 
     /**
-     * After the transactions: the accumulated fees credited to the attester, the state hash over the writes so
-     * far (compared with the creator's when the block was received), the transaction index, the block data,
-     * index and chain meta, and the state diff, all into the view.
+     * After the transactions: the accumulated fees credited to the attester, the public keys of the two nodes that
+     * signed the header where they have no record yet, the state hash over the writes so far (compared with the
+     * creator's when the block was received), the transaction index, the block data, index and chain meta, the
+     * signature records and the state diff, all into the view. detached: the public keys and signatures the
+     * envelopes of the block's transactions and of its header name.
      */
-    protected async finishBlock(view: StateView, block: Block, blockHash: string, txIds: string[], txLogs: StateLogEntry[][], fees: BlockFee[], newCount: number, feeTo: string, expectedStateHash?: string): Promise<void> {
+    protected async finishBlock(view: StateView, block: Block, detached: DetachedSignatures, blockHash: string, txIds: string[], txLogs: StateLogEntry[][], fees: BlockFee[], newCount: number, feeTo: string, expectedStateHash?: string): Promise<void> {
         await StateBuilder.creditFees(feeTo);
+        await StateBuilder.addNodeKeys(block, detached);
 
         // The state writes of the block are complete here: the hash every node computes alike
         const stateHash = StateBuilder.stateHashOf(view.toBatchOps());
@@ -114,6 +117,9 @@ export abstract class Engine {
             ...StateBuilder.addChainMetadata(blockHash, newCount),
             StateBuilder.addPublishedMarker(blockHash)
         ]);
+
+        // The signatures the block's envelopes name by hash, in the same batch as the block that names them
+        await view.applyOps(StateBuilder.addSignatures(detached));
 
         // State diff for the read mirror, in the same batch so block and diff can never disagree
         await view.applyOps([await StateBuilder.addStateDiff(newCount, blockHash, block, txLogs, txIds, fees, feeTo)]);

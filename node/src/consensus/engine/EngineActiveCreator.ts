@@ -1,6 +1,7 @@
 import { Engine } from './Engine';
 import type { InboundBlockEnvelope } from './Engine';
-import type { Block, SetAttestation } from "streembit-bc-types";
+import type { Block, DetachedSignatures, SetAttestation } from "streembit-bc-types";
+import { mergeDetached } from 'streembit-bc-sdk';
 
 import { computeBlockHash, createApprovedBlock } from "../../core/block/Block";
 
@@ -12,6 +13,7 @@ import { getTipHash, getBlocksCount, newBlockView, runPass } from '../../storage
 import type { StateView, StateLogEntry } from '../../storage';
 import { attestSet, recordDisagreement, attesterFeeAddress } from '../validators/ValidatorService';
 import { checkAndApply } from './BlockPass';
+import { resolveTransactions } from '../../core/transaction/Transaction';
 import type { PassResult } from './BlockPass';
 import { StateBuilder } from './StateBuilder';
 import type { BlockFee } from './StateBuilder';
@@ -21,7 +23,9 @@ import type { TransactionSet } from '../../mempool/TransactionBatcher';
 /**
  * The set flow: one set at a time, checked and applied by the creator on a state view and checked by the
  * selected validator on the same parent block, compared verdict by verdict, and committed as one block of
- * the transactions both found valid, from the creator's own view.
+ * the transactions both found valid, from the creator's own view. The transactions are in their compact form;
+ * the public keys and signatures of their signers travel beside them, one collection for the set and one for
+ * the block.
  */
 export class EngineActiveCreator extends Engine {
 
@@ -41,13 +45,14 @@ export class EngineActiveCreator extends Engine {
     /**
      * Commit a block built from a pass that already ran on the view (the set's included transactions, in
      * order): the per-block records go into the same view, then its batch is written with the block's batch entry.
+     * detached: the public keys and signatures the envelopes of the block's transactions and of its header name.
      */
-    private async CommitBlock(block: Block, view: StateView, txIds: string[], txLogs: StateLogEntry[][], fees: BlockFee[]): Promise<void> {
+    private async CommitBlock(block: Block, detached: DetachedSignatures, view: StateView, txIds: string[], txLogs: StateLogEntry[][], fees: BlockFee[]): Promise<void> {
         const blockHash = computeBlockHash(block);
         const newBlockCount = await runPass(view, async () => {
             const newCount = (await getBlocksCount()) + 1;
             const feeTo = await attesterFeeAddress(block.header.attestation);
-            await this.finishBlock(view, block, blockHash, txIds, txLogs, fees, newCount, feeTo);
+            await this.finishBlock(view, block, detached, blockHash, txIds, txLogs, fees, newCount, feeTo);
             return newCount;
         });
 
@@ -104,11 +109,16 @@ export class EngineActiveCreator extends Engine {
         const parentHash = await getTipHash();
         const parentHeight = await getBlocksCount();
 
+        // The set's one collection of the public keys and signatures of its signers, and the resolved copies of
+        // its transactions for the checks, the state builders and the contracts
+        const setDetached = mergeDetached(...set.detached);
+        const resolved = resolveTransactions(transactions, setDetached);
+
         // The creator's own pass and the validator's attestation, on the same parent, at the same time
         let view = newBlockView();
-        const [own, { attestation, reasons }] = await Promise.all([
-            checkAndApply(view, transactions, txids, identity.nodeId, { signaturesVerified: true, label: `set ${setNumber}` }),
-            attestSet(setNumber, parentHash, transactions, txids)
+        const [own, { attestation, detached: attestationDetached, reasons }] = await Promise.all([
+            checkAndApply(view, transactions, resolved, setDetached, txids, identity.nodeId, { signaturesVerified: true, label: `set ${setNumber}` }),
+            attestSet(setNumber, parentHash, transactions, setDetached, txids)
         ]);
 
         const agreedIds = this.compareVerdicts(setNumber, parentHeight, own, attestation, reasons, answered);
@@ -121,10 +131,11 @@ export class EngineActiveCreator extends Engine {
         const sameSet = own.includedIds.length === agreedIds.size && own.includedIds.every(txid => agreedIds.has(txid));
         if (!sameSet) {
             const agreed = transactions.filter((_, i) => agreedIds.has(txids[i]));
+            const agreedResolved = resolved.filter((_, i) => agreedIds.has(txids[i]));
             const ids = txids.filter(txid => agreedIds.has(txid));
             logger.warn(`[EngineActiveCreator] set ${setNumber}: pass runs again on ${agreed.length} agreed transaction(s)`);
             view = newBlockView();
-            pass = await checkAndApply(view, agreed, ids, identity.nodeId, { signaturesVerified: true, label: `set ${setNumber} again` });
+            pass = await checkAndApply(view, agreed, agreedResolved, setDetached, ids, identity.nodeId, { signaturesVerified: true, label: `set ${setNumber} again` });
             for (const verdict of pass.verdicts) {
                 if (!verdict.valid) {
                     logger.warn(`[EngineActiveCreator] set ${setNumber}: txid ${verdict.txid} no longer applies without the excluded transactions: ${verdict.reason}`);
@@ -142,8 +153,11 @@ export class EngineActiveCreator extends Engine {
         requireActive();
 
         try {
-            const block = await createApprovedBlock(pass.included, identity.nodeId, await getCurrentNodeKey(), parentHash, attestation);
-            await this.CommitBlock(block, view, pass.includedIds, pass.txLogs, pass.fees);
+            const { block, detached: creatorDetached } = await createApprovedBlock(pass.included, identity.nodeId, await getCurrentNodeKey(), parentHash, attestation);
+            // The block's one collection: what the envelopes of its transactions and the two of its header name, and nothing of a transaction left out
+            const includedDetached = set.detached.filter((_, i) => pass.includedIds.includes(txids[i]));
+            const blockDetached = mergeDetached(...includedDetached, attestationDetached, creatorDetached);
+            await this.CommitBlock(block, blockDetached, view, pass.includedIds, pass.txLogs, pass.fees);
             for (const txid of pass.includedIds) {
                 this.respond(answered, txid, true);
             }

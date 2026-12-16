@@ -8,7 +8,7 @@ import { getCurrentNodeIdentity } from '../../../common/services/registry';
 import { encodeDeterministicJSON, decodeDeterministicJSON } from 'streembit-bc-sdk';
 import { createSignedRequestHeaders, verifySignedResponse } from '../auth/peer-auth';
 import { computeBlockHash } from '../../../core/block/Block';
-import { get, getBlock, getBlockIndex, getBlockIndexByCount, getBlocksCount, getTipHash } from '../../../storage';
+import { get, getBlock, getBlockDetached, getBlockIndex, getBlockIndexByCount, getBlocksCount, getTipHash } from '../../../storage';
 import type { BlockBatchEntry, InboundBlockEnvelope } from '../../../consensus/engine/Engine';
 import { ClusterMachines } from '../../../common/services/config';
 import nodeEvents, { NODE_EVENTS } from '../../../common/services/nodeevents';
@@ -156,7 +156,8 @@ class PeerMesh {
     }
 
     /**
-     * Queue a block for every registered peer and return at once. The envelope is encoded and signed once and the
+     * Queue a block for every registered peer and return at once. The envelope carries the block and, beside it,
+     * the public keys and signatures its envelopes name, read from the store. The envelope is encoded and signed once and the
      * same bytes go into each peer's send queue; a peer with only the mirror role gets the envelope with the block's
      * state diff. Each queue sends one block at a time in height order, so a slow or dead peer delays only itself.
      * A peer whose queue holds SEND_QUEUE_MAX blocks does not get this one and recovers it by catch-up sync.
@@ -176,7 +177,8 @@ class PeerMesh {
         const envelope: BlockEnvelope = {
             cursor: await this.cursorOf(blockCount, blockHash),
             parentHash,
-            block
+            block,
+            detached: await getBlockDetached(block)
         };
 
         const peers = Array.from(this.peers.entries());
@@ -242,7 +244,8 @@ class PeerMesh {
         const envelope: BlockEnvelope = {
             cursor: await this.cursorOf(blockCount, tipHash),
             parentHash: blockCount > 1 ? await this.getParentHash(blockCount) : '',
-            block
+            block,
+            detached: await getBlockDetached(block)
         };
         logger.debug(`[PeerMesh] Pushing tip ${blockCount} to peer ${peerId} before a set`);
         this.enqueue(peerId, state, await this.signEntry(envelope));

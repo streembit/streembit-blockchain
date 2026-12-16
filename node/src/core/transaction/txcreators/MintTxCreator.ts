@@ -7,7 +7,7 @@ import { TxCreator, CreateTxParams } from './TxCreator';
 import {
     MintTx, TxType, SYSTEM_MINT_ADDRESS,
     MintReward, AssetId, NSkey,
-    TxSignParam, MintRuleset
+    TxSignParam, MintRuleset, TransactionSubmission
 } from 'streembit-bc-types';
 import { ChainId, Version } from '../../../common/services/config';
 import { get } from '../../../storage';
@@ -23,7 +23,7 @@ export class MintTxCreator extends TxCreator {
      * Create a mint transaction
      * System transaction - no user signature required
      */
-    async createTx(params: CreateTxParams): Promise<MintTx> {
+    async createTx(params: CreateTxParams): Promise<TransactionSubmission & { transaction: MintTx }> {
 
         const rulesVersion = await get(NSkey.governanceCurrentMintRules());
         const versionText = rulesVersion ? decodeDeterministic(rulesVersion) : '0';
@@ -89,10 +89,8 @@ export class MintTxCreator extends TxCreator {
         };
 
         const signParam: TxSignParam = params.signer;
-        // Sign the transaction and return it
-        const signedTx = await this.signTransaction(mintTx, [signParam]) as MintTx;
-
-        return signedTx;
+        // Sign the transaction and return it with the signer's public key and signatures
+        return this.signTransaction(mintTx, [signParam]);
     }
 
     /**

@@ -17,6 +17,7 @@ import { EventEmitter } from 'node:events';
 import type { NodeStatus } from './cluster';
 import type { InboundBlockEnvelope } from '../../consensus/engine/Engine';
 import type { BlockNotApplied, SetRequestPayload, SetReplyPayload, ValidatorAvailability } from '../types/nodeTypes';
+import type { TransactionSubmission } from 'streembit-bc-types';
 
 export const NODE_EVENTS = {
     /**
@@ -87,7 +88,15 @@ export const NODE_EVENTS = {
      * this node's cluster, with the error code of the refusal when the peer sent one. The validator service
      * listens: a validator whose chain the block did not apply on is taken out of set selection.
      */
-    BLOCK_REFUSED_BY_PEER: 'node:block-refused-by-peer'
+    BLOCK_REFUSED_BY_PEER: 'node:block-refused-by-peer',
+
+    /**
+     * A signed transaction is handed to the pool: the transaction in its compact form with the public keys and
+     * signatures of its signers beside it. Emitted by submitToPool, for a transaction of the public route and for
+     * one this node built. The pool listens and admits it. The answer comes on the transaction response event:
+     * the engine answers with the txid, the pool's own refusal with the request id.
+     */
+    TRANSACTION_SUBMIT: 'node:transaction-submit'
 } as const;
 
 /** The answer to a catch-up request: an error when the machine could not catch up, otherwise the height it is at */
@@ -120,6 +129,7 @@ export interface NodeEvents {
     [NODE_EVENTS.NOT_APPLIED_REQUEST]: (done: NotAppliedDone) => void;
     [NODE_EVENTS.VALIDATOR_AVAILABILITY_REQUEST]: (done: ValidatorAvailabilityDone) => void;
     [NODE_EVENTS.BLOCK_REFUSED_BY_PEER]: (peerId: string, height: number, reason: string, code: string | undefined) => void;
+    [NODE_EVENTS.TRANSACTION_SUBMIT]: (requestId: string, submission: TransactionSubmission) => void;
 }
 
 class NodeEventEmitter extends EventEmitter {

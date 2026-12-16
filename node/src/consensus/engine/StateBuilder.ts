@@ -7,9 +7,9 @@
  */
 
 import { Block, NSkey, BatchOp, TxType } from 'streembit-bc-types';
-import type { Transaction, MintTx, StateDiff, StateDiffAccount, StateDiffRole, StateDiffCell } from 'streembit-bc-types';
+import type { Transaction, MintTx, StateDiff, StateDiffAccount, StateDiffRole, StateDiffCell, DetachedSignatures, SignerPublicKey } from 'streembit-bc-types';
 import { AssetId } from 'streembit-bc-types';
-import { encodeDeterministicJSON, sha256, bytesToHex, hexToBytes } from 'streembit-bc-sdk';
+import { encodeDeterministicJSON, sha256, bytesToHex, hexToBytes, createSignatureBytes } from 'streembit-bc-sdk';
 import type { BlockBatchEntry } from './Engine';
 import { getBalance } from '../../core/account/Account';
 import { dec } from '../../common/services/decimal';
@@ -48,6 +48,13 @@ function parseAccountKey(key: string): AccountKey | null {
 async function balanceInPass(address: string, asset: AssetId): Promise<string> {
     const raw = await get(NSkey.accountBalance(address, asset));
     return raw ? decodeDeterministic(raw) : '0';
+}
+
+/** The value of acct/<address>/publickey: the signer's public key as the detached collection holds it under the address */
+function publicKeyRecord(detached: DetachedSignatures, address: string): Uint8Array {
+    const supplied = detached.publicKeys[address];
+    const key: SignerPublicKey = { keysource: supplied.keysource, publickey: supplied.publickey, scheme: supplied.scheme };
+    return encodeDeterministicJSON(key);
 }
 
 function decodeBalance(value: Uint8Array | undefined): string {
@@ -145,6 +152,58 @@ export class StateBuilder {
             key: NSkey.accountSequence(address),
             value: encodeDeterministic(sequence.toString())
         };
+    }
+
+    /**
+     * Store the public keys of a transaction's signers, each once under acct/<address>/publickey, where a past
+     * block's keys are read from. tx is the transaction in its compact form, whose envelopes name the signers'
+     * addresses; detached holds their keys, checked against those addresses when the transaction was resolved.
+     * The sender: its first transaction, sequence 1, writes the key, and a later one writes nothing, with no read,
+     * because only a transaction of the sender moves its sequence. Any other signer (a multisig co-signer, the
+     * Accountable Node's key on a mint): written when the view holds no record. Called inside the transaction's
+     * savepoint, after its state is built.
+     */
+    public static async addTransactionSignerKeys(tx: Transaction, detached: DetachedSignatures): Promise<void> {
+        const view = requireView();
+        for (const envelope of tx.signature) {
+            const address = envelope.publickey[0];
+            const key = NSkey.accountPublicKey(address);
+            if (address === tx.from) {
+                if (tx.sequence === 1) {
+                    await view.put(key, publicKeyRecord(detached, address));
+                }
+                continue;
+            }
+            if (!(await view.has(key))) {
+                await view.put(key, publicKeyRecord(detached, address));
+            }
+        }
+    }
+
+    /**
+     * Store the public keys of the two nodes that sign a block header, each once under acct/<address>/publickey:
+     * the validator's key of the set attestation and the Accountable Node's key of the creator approval. Neither
+     * signs as the sender of a transaction, so each is written when the view holds no record. detached holds the
+     * two keys, checked against the addresses the header envelopes name. Called inside the pass, after the
+     * transactions and before the state hash.
+     */
+    public static async addNodeKeys(block: Block, detached: DetachedSignatures): Promise<void> {
+        const view = requireView();
+        for (const envelope of [block.header.attestation, block.header.creatorApproval]) {
+            const address = envelope.publickey[0];
+            const key = NSkey.accountPublicKey(address);
+            if (!(await view.has(key))) {
+                await view.put(key, publicKeyRecord(detached, address));
+            }
+        }
+    }
+
+    /**
+     * The signature records of a block: sig/<signatureHash> holds the signature bytes of every signature list the
+     * block's envelopes name by hash, those of its transactions and of its header, one key per list.
+     */
+    public static addSignatures(detached: DetachedSignatures): BatchOp[] {
+        return Object.keys(detached.signatures).sort().map(hash => ({ type: 'put' as const, key: NSkey.signature(hash), value: createSignatureBytes(detached.signatures[hash]) }));
     }
 
     /**
