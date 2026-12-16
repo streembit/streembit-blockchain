@@ -290,7 +290,7 @@ async function waitForTransactionResponse(submission: TransactionSubmission, txI
             }, RESPONSE_TIMEOUT_MS);
 
             try {
-                nodeEvents.emit(NODE_EVENTS.TRANSACTION_SUBMIT, requestId, submission);
+                nodeEvents.emit(NODE_EVENTS.TRANSACTION_SUBMIT, requestId, submission, txId);
             } catch (error) {
                 if (timeoutId) {
                     clearTimeout(timeoutId);

@@ -102,14 +102,14 @@ describe('TransactionPool', () => {
         const onResponse = (response: { requestId: string; success: boolean; errors?: string[] }): void => { responses.push(response); };
         eventBus.on(EVENTS.TRANSACTION_RESPONSE, onResponse);
         try {
-            nodeEvents.emit(NODE_EVENTS.TRANSACTION_SUBMIT, 'request-1', submission);
+            nodeEvents.emit(NODE_EVENTS.TRANSACTION_SUBMIT, 'request-1', submission, txid);
             await new Promise(resolve => setImmediate(resolve));
             expect(pool.has(txid)).toBe(true);
             expect(pool.get(txid)).toBe(submission.transaction);
             expect(responses).toEqual([]);
 
             // The same submission again is refused, and the submitter is answered by its request id
-            nodeEvents.emit(NODE_EVENTS.TRANSACTION_SUBMIT, 'request-2', submission);
+            nodeEvents.emit(NODE_EVENTS.TRANSACTION_SUBMIT, 'request-2', submission, txid);
             await new Promise(resolve => setImmediate(resolve));
             expect(responses.length).toBe(1);
             expect(responses[0].requestId).toBe('request-2');

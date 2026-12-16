@@ -86,22 +86,19 @@ export class TransactionPool {
     }
 
     // Submissions through submitToPool: the public API and the transactions this node builds
-    private readonly onSubmit = (requestId: string, submission: TransactionSubmission): void => {
-        void this.handleSubmission(requestId, submission);
+    private readonly onSubmit = (requestId: string, submission: TransactionSubmission, txId: string): void => {
+        void this.handleSubmission(requestId, submission, txId);
     };
 
     /**
-     * Handle a submitted transaction (the public API and the transactions this node builds): adds it to the pool with its detached material
+     * Handle a submitted transaction (the public API and the transactions this node builds): adds it to the pool with its detached material.
+     * txId is the id submitToPool computed for it, the one computation on the creator's side; it travels with the transaction.
      */
-    private async handleSubmission(requestId: string, submission: TransactionSubmission): Promise<void> {
+    private async handleSubmission(requestId: string, submission: TransactionSubmission, txId: string): Promise<void> {
         let tx: Transaction | null = null;
-        let txId: string | null = null;
 
         try {
             tx = submission.transaction;
-
-            // The one computation of the id on the creator's side of the pool; it travels with the transaction
-            txId = computeTxId(tx);
 
             // Basic structure validation (just check required fields exist)
             // Salt must be provided by client - we don't generate it
@@ -116,7 +113,7 @@ export class TransactionPool {
             // Log with full transaction context for debugging
             logger.error('Failed to add submitted transaction', {
                 requestId,
-                txId: txId ?? 'unknown',
+                txId,
                 type: tx?.type ?? 'unknown',
                 from: tx?.from ?? 'unknown',
                 timeSinceInit: Date.now() - this.initTime,

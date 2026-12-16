@@ -129,7 +129,7 @@ export interface NodeEvents {
     [NODE_EVENTS.NOT_APPLIED_REQUEST]: (done: NotAppliedDone) => void;
     [NODE_EVENTS.VALIDATOR_AVAILABILITY_REQUEST]: (done: ValidatorAvailabilityDone) => void;
     [NODE_EVENTS.BLOCK_REFUSED_BY_PEER]: (peerId: string, height: number, reason: string, code: string | undefined) => void;
-    [NODE_EVENTS.TRANSACTION_SUBMIT]: (requestId: string, submission: TransactionSubmission) => void;
+    [NODE_EVENTS.TRANSACTION_SUBMIT]: (requestId: string, submission: TransactionSubmission, txId: string) => void;
 }
 
 class NodeEventEmitter extends EventEmitter {
