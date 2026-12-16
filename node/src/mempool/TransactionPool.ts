@@ -27,8 +27,18 @@ import nodeEvents, { NODE_EVENTS } from '../common/services/nodeevents';
 import { computeTxId } from 'streembit-bc-sdk';
 import { Sets } from '../common/services/config';
 
-// 200KB per transaction with the public keys and signatures beside it, the admission cap; a set is at most setSize times this
+// 200KB per transaction with the public keys and signatures beside it, the admission cap of a transaction that
+// carries contract code and sandbox; a set is at most setSize times this
 export const MAX_TX_SIZE = 204800;
+// 64KB, the admission cap of every other transaction, counted the same way: a transfer, a mint or a contract call
+// has no code to carry, so nothing of a deployment's size is accepted as one
+export const MAX_ORDINARY_TX_SIZE = 65536;
+const CODE_TX_TYPES: TxType[] = [TxType.CONTRACT, TxType.CONTRACT_UPGRADE, TxType.BOOTSTRAP_DEPLOY];
+
+/** The admission cap of a transaction type on its size */
+export function maxTxSize(type: TxType): number {
+    return CODE_TX_TYPES.includes(type) ? MAX_TX_SIZE : MAX_ORDINARY_TX_SIZE;
+}
 
 // Admission window on the transaction timestamp, judged once here on the creator's clock: a wallet signs with
 // "now", so a transaction older than this, or this far in the future, is refused and the wallet re-signs.
@@ -143,9 +153,10 @@ export class TransactionPool {
             throw new Error(`timestamp out of range: ${tx.timestamp} is ${Math.round(age / 1000)} s from now, the window for ${tx.type} is ${window / 1000} s`);
         }
 
-        // Check size limit: the transaction together with the public keys and signatures submitted beside it
+        // Check the size limit of its type: the transaction together with the public keys and signatures submitted beside it
         const size = encodeDeterministicJSON(tx).length + encodeDeterministicJSON(detached).length;
-        if (size > MAX_TX_SIZE) {
+        const maxSize = maxTxSize(tx.type);
+        if (size > maxSize) {
             // Log detailed breakdown BEFORE throwing
             const contractPath = (tx as any).contractCodePath;
             logger.error('Transaction size limit exceeded', {
@@ -153,12 +164,12 @@ export class TransactionPool {
                 type: tx.type,
                 from: tx.from,
                 actualSize: size,
-                maxSize: MAX_TX_SIZE,
-                exceedsBy: size - MAX_TX_SIZE,
+                maxSize,
+                exceedsBy: size - maxSize,
                 contractCodePath: contractPath ?? undefined,
                 timestamp: tx.timestamp
             });
-            throw new Error(`Transaction too large: ${size} > ${MAX_TX_SIZE}`);
+            throw new Error(`Transaction too large: ${size} > ${maxSize}, the limit for ${tx.type}`);
         }
 
         // Pool limit: refuse, never evict. Every transaction in the pool is in a set or in the queue.

@@ -1,13 +1,14 @@
 // tests/unit/node/mempool/TransactionPool.test.ts
 // The pool is the one queue: it announces every admitted transaction, keeps it until taken, hands transactions
 // out oldest first in arrival order, refuses duplicates and new transactions at its limit, and reports its stats.
-// Every transaction is held with the public keys and signatures submitted beside it, and the size limit counts both.
+// Every transaction is held with the public keys and signatures submitted beside it, and the size limit counts both:
+// 64KB for a transaction that carries no contract code, 200KB for a deployment or an upgrade.
 
 import { describe, it, expect, beforeAll, afterAll } from '../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../setup/testEnv';
 // Load the transaction module first, as the application does, so the creator module cycle resolves in the same order
 import '../../../../node/src/core/transaction/Transaction';
-import { initTransactionPool, destroyTransactionPool, TX_TIMESTAMP_WINDOW_MS, MULTISIG_TIMESTAMP_WINDOW_MS, MAX_TX_SIZE, timestampWindowMs, type TransactionPool } from '../../../../node/src/mempool/TransactionPool';
+import { initTransactionPool, destroyTransactionPool, TX_TIMESTAMP_WINDOW_MS, MULTISIG_TIMESTAMP_WINDOW_MS, MAX_TX_SIZE, MAX_ORDINARY_TX_SIZE, timestampWindowMs, maxTxSize, type TransactionPool } from '../../../../node/src/mempool/TransactionPool';
 import nodeEvents, { NODE_EVENTS } from '../../../../node/src/common/services/nodeevents';
 import { createKeyPair, createUserAddress, buildTransferTx, buildContractCallTx, computeTxId, signTransaction } from 'streembit-bc-sdk';
 import eventBus, { EVENTS } from 'streembit-bc-events';
@@ -22,6 +23,11 @@ const SENDER = createUserAddress(senderKeys);
 // The pool reads nothing of the detached part: the unsigned transactions of these tests carry an empty one
 const NO_DETACHED: DetachedSignatures = { publicKeys: {}, signatures: {} };
 const RECEIVER = createUserAddress(createKeyPair(SCHEME_ED25519_MLDSA65));
+
+/** A detached part of at least the given size */
+function padded(bytes: number): DetachedSignatures {
+    return { publicKeys: {}, signatures: { ['ab'.repeat(32)]: ['A'.repeat(bytes)] } };
+}
 
 function tx(sequence: number): Transaction {
     return buildTransferTx({ from: SENDER, to: RECEIVER, amount: '1', asset: AssetId.SBRIT, sequence, timestamp: TIMESTAMP + sequence });
@@ -123,9 +129,32 @@ describe('TransactionPool', () => {
 
     it('counts the detached part in the size limit', async () => {
         const large = tx(701);
-        const padding: DetachedSignatures = { publicKeys: {}, signatures: { ['ab'.repeat(32)]: ['A'.repeat(MAX_TX_SIZE)] } };
-        await expect(pool.add(large, padding)).rejects.toThrow('Transaction too large');
+        await expect(pool.add(large, padded(MAX_ORDINARY_TX_SIZE))).rejects.toThrow('Transaction too large');
         expect(pool.has(computeTxId(large))).toBe(false);
+        expect(pool.size()).toBe(1);
+    });
+
+    it('gives the transactions that carry contract code the 200KB limit, every other type 64KB', async () => {
+        expect(maxTxSize(TxType.CONTRACT)).toBe(MAX_TX_SIZE);
+        expect(maxTxSize(TxType.CONTRACT_UPGRADE)).toBe(MAX_TX_SIZE);
+        expect(maxTxSize(TxType.BOOTSTRAP_DEPLOY)).toBe(MAX_TX_SIZE);
+        expect(maxTxSize(TxType.TRANSFER)).toBe(MAX_ORDINARY_TX_SIZE);
+        expect(maxTxSize(TxType.CONTRACT_CALL)).toBe(MAX_ORDINARY_TX_SIZE);
+        expect(maxTxSize(TxType.BOOTSTRAP_CALL)).toBe(MAX_ORDINARY_TX_SIZE);
+        expect(maxTxSize(TxType.SBRIT_MINT)).toBe(MAX_ORDINARY_TX_SIZE);
+
+        // A contract call of a deployment's size is refused, with its type's limit in the reason
+        const call = buildContractCallTx({ from: SENDER, to: RECEIVER, method: 'publishRules', data: { rules: {} }, codeHash: 'ab'.repeat(32), sandboxHash: 'cd'.repeat(32), sequence: 710, timestamp: Date.now() });
+        await expect(pool.add(call, padded(100000))).rejects.toThrow(`> ${MAX_ORDINARY_TX_SIZE}, the limit for contract_call`);
+        expect(pool.has(computeTxId(call))).toBe(false);
+
+        // A deployment of the same size is admitted; one above the 200KB limit is refused
+        const deployment = { ...tx(711), type: TxType.CONTRACT } as Transaction;
+        await pool.add(deployment, padded(100000));
+        expect(pool.has(computeTxId(deployment))).toBe(true);
+        pool.remove([computeTxId(deployment)]);
+        const tooLarge = { ...tx(712), type: TxType.CONTRACT } as Transaction;
+        await expect(pool.add(tooLarge, padded(MAX_TX_SIZE))).rejects.toThrow(`> ${MAX_TX_SIZE}, the limit for contract`);
         expect(pool.size()).toBe(1);
     });
 
