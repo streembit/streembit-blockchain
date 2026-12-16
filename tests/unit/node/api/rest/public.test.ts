@@ -21,7 +21,7 @@ import { computeBlockHash, createBlockIndex } from '../../../../../node/src/core
 import { ChainId, Version } from '../../../../../node/src/common/services/config';
 import { initRegistry, getCurrentNodeIdentity } from '../../../../../node/src/common/services/registry';
 import { createKeyPair, encodePublicKey, createUserAddress, createContractAddress, buildTransferTx, signTransaction, getTxSignatures, detachEnvelope, computeTxId, encodeDeterministic, encodeDeterministicJSON } from 'streembit-bc-sdk';
-import { NSkey, AssetId, SBRIT_FEE_AMOUNT, GENESIS_PARENT_HASH, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
+import { NSkey, AssetId, TxType, SBRIT_FEE_AMOUNT, GENESIS_PARENT_HASH, SCHEME_ED25519_MLDSA65 } from 'streembit-bc-types';
 import type { Block, TransferTransaction, TransactionSignature, TransactionSubmission } from 'streembit-bc-types';
 import type { FastifyInstance } from 'fastify';
 
@@ -217,6 +217,12 @@ describe('Public API routes', () => {
         const wrongType = await postRaw(bodyOf({ transaction: { ...good.transaction, type: 'CONTRACT' }, detached: good.detached }));
         expect(wrongType.status).toBe(400);
         expect(wrongType.body.error).toBe('ERR_INVALID_TRANSACTION');
+
+        // A mint is created by the Accountable Node only: one submitted by a wallet or the CLI is refused on the route
+        const mint = await postRaw(bodyOf({ transaction: { ...good.transaction, type: TxType.SBRIT_MINT }, detached: good.detached }));
+        expect(mint.status).toBe(400);
+        expect(mint.body.error).toBe('ERR_INVALID_TRANSACTION');
+        expect(mint.body.message).toContain('Transaction type mint cannot be submitted here');
 
         const notObject = await postRaw('[1,2]');
         expect(notObject.status).toBe(400);
