@@ -59,7 +59,7 @@
     }
   ],
   "policyMode": "registry",
-  "policyFile": "devnet-3",
+  "policyFile": "devnet-1",
   "peers": [
     {
       "nodeId": "node1",

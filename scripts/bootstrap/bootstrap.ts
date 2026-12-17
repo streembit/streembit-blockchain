@@ -24,7 +24,7 @@
  * Prerequisites:
  * - CONFIG_PATH: the Accountable Node's config, with its identity and the policy file (policyMode, policyFile)
  * - The identity's private key in the environment variable its privkeyEnv names
- * - Contract input files in contract_inputs/, compiled contracts in dist/
+ * - The contract input files of the policy in the streembit-blockchain-registry package, compiled contracts in dist/
  *
  * Usage: node dist/scripts/bootstrap/bootstrap.js [--fnindex <n>]   runs the first n steps
  */
@@ -33,7 +33,7 @@
 import 'dotenv/config';
 
 import { rm } from 'fs/promises';
-import { existsSync, readFileSync } from 'fs';
+import { existsSync } from 'fs';
 
 import { initNodeConfig, openNodeStorage } from '../../node/src/app/appstart';
 import { initVerifyPool, shutdownVerifyPool } from '../../node/src/common/services/verifypool';
@@ -55,16 +55,16 @@ import { ContractCallTxCreator } from '../../node/src/core/transaction/txcreator
 import { getSequence } from '../../node/src/core/account/Account';
 import { submitRecord } from '../../node/src/api/rest/routes/multisig/handlers';
 import { initValidatorSrvc, getValidatorAvailability } from '../../node/src/consensus/validators/ValidatorService';
-import { DataDir, Network, GetNodeIdentity, GetBootstrapPolicy } from '../../node/src/common/services/config';
+import { DataDir, Network, GetNodeIdentity, GetBootstrapPolicy, GetContractInput } from '../../node/src/common/services/config';
 import * as Store from '../../node/src/storage/index';
 import { NSkey, ContractFiles, TxType, AccountableNodeStatus } from 'streembit-bc-types';
 import type { BootstrapPolicy, BootstrapCompletion, ValidatorData, AccountableNodeData, TransactionSubmission, TxSignParam } from 'streembit-bc-types';
 import { createUserAddress, createContractAddress, decodeSecret, encodePublicKey, samePublicKey } from 'streembit-bc-sdk';
 
-// Contract inputs
-const GOVERNANCE_RULES_PATH = './contract_inputs/governance_rules.json';
-const GOVERNANCE_MINT_RULES_PATH = './contract_inputs/mint_rules.json';
-const ACNODE_APPLICATION_PATH = './contract_inputs/acnode_application.json';
+// Contract inputs: the files of this node's policy in the registry package
+const GOVERNANCE_RULES_FILE = 'governance_rules.json';
+const GOVERNANCE_MINT_RULES_FILE = 'mint_rules.json';
+const ACNODE_APPLICATION_FILE = 'acnode_application.json';
 
 // The system contracts and their registry names (the file name without .js)
 const SYSTEM_CONTRACTS = [
@@ -111,7 +111,7 @@ function getConfigPath(): string {
 }
 
 function validateFiles(): void {
-    const required: string[] = [GOVERNANCE_RULES_PATH, GOVERNANCE_MINT_RULES_PATH, ACNODE_APPLICATION_PATH, ...SYSTEM_CONTRACTS.map(c => c.file), ContractFiles.SANDBOX];
+    const required: string[] = [...SYSTEM_CONTRACTS.map(c => c.file), ContractFiles.SANDBOX];
     const missing = required.filter(file => !existsSync(file));
     if (missing.length > 0) {
         throw new Error(`Missing required files: ${missing.join(', ')}`);
@@ -178,6 +178,11 @@ async function StartBootstrapRuntime(): Promise<void> {
  */
 async function StartNode(): Promise<void> {
     await initNodeConfig({ configPath: getConfigPath() });
+
+    // The contract inputs of the policy must be readable before the database is deleted
+    for (const file of [GOVERNANCE_RULES_FILE, GOVERNANCE_MINT_RULES_FILE, ACNODE_APPLICATION_FILE]) {
+        GetContractInput(file);
+    }
 
     const dataDir = DataDir();
     if (existsSync(dataDir)) {
@@ -284,14 +289,14 @@ async function InitializeContracts(key: AccountableNodeKey): Promise<void> {
 
 async function PublishGovernanceRules(key: AccountableNodeKey): Promise<void> {
     console.log('\nPublishing the governance rules...');
-    const rulesData = JSON.parse(readFileSync(GOVERNANCE_RULES_PATH, 'utf-8'));
+    const rulesData = GetContractInput(GOVERNANCE_RULES_FILE);
     await bootstrapCall(key, requireAddress(state.governance, 'governance contract'), 'publishRules', rulesData);
     await waitUntil('the governance rules', async () => (await Store.get(NSkey.governanceRules())) !== undefined, TX_WAIT_MS);
 }
 
 async function PublishMintRules(key: AccountableNodeKey): Promise<void> {
     console.log('\nPublishing the mint rules...');
-    const mintRulesData = JSON.parse(readFileSync(GOVERNANCE_MINT_RULES_PATH, 'utf-8'));
+    const mintRulesData = GetContractInput(GOVERNANCE_MINT_RULES_FILE);
     await bootstrapCall(key, requireAddress(state.governance, 'governance contract'), 'publishMintRules', mintRulesData);
     await waitUntil('the mint rules', async () => (await Store.get(NSkey.governanceCurrentMintRules())) !== undefined, TX_WAIT_MS);
 }
@@ -299,7 +304,7 @@ async function PublishMintRules(key: AccountableNodeKey): Promise<void> {
 /** The Accountable Node's application, registered from its identity address (no deposit: it accrues from rewards) */
 async function RegisterAccountableNode(key: AccountableNodeKey, policy: BootstrapPolicy): Promise<void> {
     console.log('\nRegistering the Accountable Node application...');
-    const applicationData = JSON.parse(readFileSync(ACNODE_APPLICATION_PATH, 'utf-8'));
+    const applicationData = GetContractInput(ACNODE_APPLICATION_FILE);
     // Devnet only: the application file holds the real applicant, so the node ID and the key come from the devnet policy
     if (Network() === 'devnet' && applicationData.nodeId !== policy.accountableNode.nodeId) {
         console.log(`Devnet: registering the application of ${applicationData.nodeId} with the node ID and public key of the bootstrap policy Accountable Node ${policy.accountableNode.nodeId}`);

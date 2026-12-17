@@ -21,6 +21,7 @@ import {
     Network,
     GetBootstrapPolicy,
     GetBootstrapPolicyFile,
+    GetContractInput,
     EtcdLease,
     ClusterSelfUrl
 } from '../../../../../node/src/common/services/config';
@@ -291,14 +292,29 @@ describe('config service policy file', () => {
         expect(GetBootstrapPolicy()).toEqual(file.policy);
     });
 
-    it('registry mode loads the published devnet-3 policy from the installed registry package', () => {
-        editConfig(config => { config.policyMode = 'registry'; config.policyFile = 'devnet-3'; });
+    it('registry mode loads the published devnet-1 policy from the installed registry package', () => {
+        editConfig(config => { config.policyMode = 'registry'; config.policyFile = 'devnet-1'; });
         restart();
         const file = GetBootstrapPolicyFile();
-        expect(file.name).toBe('devnet-3');
+        expect(file.name).toBe('devnet-1');
         expect(file.network).toBe('devnet');
         expect(file.genesisTimestamp).toBe(1795778846000);
         expect(file.policy.validators.map(v => v.validatorId)).toEqual(['validator1', 'validator2']);
+    });
+
+    it('GetContractInput reads a contract input file from the folder of the policy in the registry package', () => {
+        editConfig(config => { config.policyMode = 'registry'; config.policyFile = 'devnet-1'; });
+        restart();
+        const mintRules = GetContractInput('mint_rules.json');
+        expect(mintRules.intervalMilliSeconds).toBe(120000);
+        expect(mintRules.amountPerInterval).toBe('1000');
+        expect(GetContractInput('governance_rules.json').rules.validator.minimumDepositSBRIT).toBe('1000');
+        expect(GetContractInput('acnode_application.json').nodeId).toBe(GetBootstrapPolicy().accountableNode.nodeId);
+        expect(() => GetContractInput('no_such_file.json')).toThrow('not found in the installed streembit-blockchain-registry package');
+    });
+
+    it('GetContractInput reads the devnet-1 folder for a node with a local policy file', () => {
+        expect(GetContractInput('mint_rules.json').intervalMilliSeconds).toBe(120000);
     });
 
     it('registry mode refuses a policy name the registry package does not hold', () => {

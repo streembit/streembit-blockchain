@@ -860,6 +860,29 @@ export function GetBootstrapPolicy(): BootstrapPolicy {
     return GetBootstrapPolicyFile().policy;
 }
 
+// The contract inputs folder a devnet node with a local policy file reads
+const LOCAL_POLICY_CONTRACT_INPUTS = 'devnet-1';
+
+/**
+ * A contract input file of the bootstrap (governance_rules.json, mint_rules.json, acnode_application.json), parsed:
+ * from the folder of this node's policy in the registry package, contract-inputs/<policy name>/<file name>.
+ */
+export function GetContractInput(fileName: string): any {
+    const config = getConfigInstance();
+    const folder = config.policyMode === 'registry' ? config.policyFile : LOCAL_POLICY_CONTRACT_INPUTS;
+    let filePath: string;
+    try {
+        filePath = require.resolve(`${REGISTRY_PACKAGE}/contract-inputs/${folder}/${fileName}`);
+    } catch {
+        throw new Error(`Contract input "${folder}/${fileName}" not found in the installed ${REGISTRY_PACKAGE} package`);
+    }
+    try {
+        return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    } catch (error) {
+        throw new Error(`Contract input file ${filePath} cannot be read as JSON: ${error instanceof Error ? error.message : String(error)}`);
+    }
+}
+
 export function GetPeers(): PeerConfig[] {
     return getConfigInstance().peers || [];
 }

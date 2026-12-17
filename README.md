@@ -40,7 +40,7 @@ The repository ships a three-node devnet in `node/config/`:
    ```
    npx tsx scripts/foundation/generate-keys.ts --network devnet
    ```
-   Put each private key in `.env`. In all three config files, replace the matching public key everywhere it appears: `identity`, `creators`, `validators` and `peers`, and in the policy file `node/config/devnet-policy.json`. The three devnet configs use the published policy `devnet-3` (`policyMode` `registry`), which holds the devnet's own public keys; with your own keys, set `policyMode` to `local` and `policyFile` to `node/config/devnet-policy.json` in all three.
+   Put each private key in `.env`. In all three config files, replace the matching public key everywhere it appears: `identity`, `creators`, `validators` and `peers`, and in the policy file `node/config/devnet-policy.json`. The three devnet configs use the published policy `devnet-1` (`policyMode` `registry`), which holds the devnet's own public keys; with your own keys, set `policyMode` to `local` and `policyFile` to `node/config/devnet-policy.json` in all three.
 4. Create the chain, with no node running and one terminal per node. Each script starts its own node and does its side of the bootstrap with its own key only. See [scripts/bootstrap/README.md](scripts/bootstrap/README.md) for each step.
    - The Accountable Node, with `CONFIG_PATH` from `.env`. It deletes its own data directory, writes the bootstrap policy into its store and waits for a validator:
      ```
@@ -237,7 +237,6 @@ npm run type-check    # tsc --noEmit
 | `node/smart-contracts/` | Governance, Accountable Node, validator and external payment contracts |
 | `node/config/` | Devnet configs |
 | `scripts/bootstrap/` | Chain bootstrap (contract deployments and registrations) |
-| `contract_inputs/` | Governance rules, mint rules and the Accountable Node application template used by the bootstrap |
 | `tests/unit/` | Unit tests |
 
 Signing, hashing, addresses, the wallet file and transaction building live in `streembit-bc-sdk`. Shared types and protocol constants live in `streembit-bc-types`.

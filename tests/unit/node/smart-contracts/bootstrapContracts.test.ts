@@ -16,7 +16,6 @@ import { NSkey, ContractFiles, AccountableNodeStatus, SCHEME_ED25519_MLDSA65 } f
 import type { Transaction, ContractMethodResult, BootstrapPolicy, BootstrapCompletion, ValidatorData, ValidatorStatus, TxSignParam, SignerPublicKey, AccountableNodeKeyChangeParams } from 'streembit-bc-types';
 import { createKeyPair, encodePublicKey, createUserAddress, createContractAddress, encodeDeterministic, decodeDeterministicJSON, buildContractCallTx, buildBootstrapCallTx, signTransaction, resolveTransaction } from 'streembit-bc-sdk';
 import * as fs from 'fs';
-import * as path from 'path';
 
 const T0 = 1_700_000_000_000;
 
@@ -156,7 +155,7 @@ describe('system contracts - Accountable Node methods during and after the boots
         });
 
         it('publishRules: the policy Accountable Node during the bootstrap, an ACTIVE Accountable Node after it, nobody else', async () => {
-            const { rules } = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'contract_inputs/governance_rules.json'), 'utf8'));
+            const { rules } = JSON.parse(fs.readFileSync(require.resolve('streembit-blockchain-registry/contract-inputs/devnet-1/governance_rules.json'), 'utf8'));
             await expect(governance.publishRules(await bootstrapCall([outsider], GOVERNANCE, 'publishRules', { rules }), { rules }, GOVERNANCE)).rejects.toThrow('is not an Accountable Node');
             await apply(await governance.publishRules(await bootstrapCall([an], GOVERNANCE, 'publishRules', { rules }), { rules }, GOVERNANCE));
 
@@ -215,8 +214,8 @@ describe('system contracts - Accountable Node methods during and after the boots
     });
 
     describe('accountable_node_v1.register', () => {
-        const { rules } = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'contract_inputs/governance_rules.json'), 'utf8'));
-        const application = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'contract_inputs/acnode_application.json'), 'utf8'));
+        const { rules } = JSON.parse(fs.readFileSync(require.resolve('streembit-blockchain-registry/contract-inputs/devnet-1/governance_rules.json'), 'utf8'));
+        const application = JSON.parse(fs.readFileSync(require.resolve('streembit-blockchain-registry/contract-inputs/devnet-1/acnode_application.json'), 'utf8'));
 
         async function register(publicKeys: Array<string | SignerPublicKey> | undefined): Promise<ContractMethodResult> {
             const params = { ...application, nodeId: 'node1', publicKeys };

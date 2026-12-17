@@ -1,7 +1,7 @@
 // tests/unit/node/core/mint/util.test.ts
 // Verifies the SBRIT mint schedule utility: slot arithmetic, the allocation rule of the protocol,
 // the maximum supply and the check of a mint against the ACTIVE participants.
-// The rules are defined here with the protocol values, so the tests do not depend on contract_inputs/mint_rules.json.
+// The rules are defined here with the protocol values, so the tests do not depend on a network's mint_rules.json.
 
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';

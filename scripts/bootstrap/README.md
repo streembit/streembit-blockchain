@@ -15,7 +15,7 @@ Both scripts run node code in their own process, with their own config and datab
 
 ## The bootstrap policy
 
-Every node's config names the same policy file with `policyMode` and `policyFile`: a published policy in the `streembit-blockchain-registry` package (`registry`, for example `devnet-2`) or, on devnet only, a file on disk (`local`, for example `node/config/devnet-policy.json`). The file holds the genesis timestamp and the bootstrap policy:
+Every node's config names the same policy file with `policyMode` and `policyFile`: a published policy in the `streembit-blockchain-registry` package (`registry`, for example `devnet-1`) or, on devnet only, a file on disk (`local`, for example `node/config/devnet-policy.json`). The file holds the genesis timestamp and the bootstrap policy:
 
 - `accountableNode`: the `nodeId` and `publicKey` of the selected Accountable Node
 - `validators`: the `validatorId` and `publicKey` of each admitted genesis validator, at least 2
@@ -28,7 +28,7 @@ Each node writes this policy and the genesis timestamp from the file into its ow
 
 - **The Accountable Node:** its config (for example `node/config/devnet-node1.json`) with `identity.role` `creator`, its identity key equal to the policy's `accountableNode.publicKey`, `policyMode` and `policyFile`, and every genesis validator in `peers` with the `validator` role and a `baseUrl`: the Accountable Node sends them the sets to attest, and they reach its coordinator. Its private key is in the environment variable `identity.privkeyEnv` names (`PRIVKEY_NODE_001` on devnet).
 - **Each validator:** its own config (for example `node/config/devnet-validator1.json`) with `identity.role` `validator`, its `identity.nodeId` and key equal to its entry in the policy's `validators`, the same `policyMode` and `policyFile`, and the Accountable Node in `peers` with the `creator` role and a `baseUrl`. Its private key is in the environment variable its `identity.privkeyEnv` names (`PRIVKEY_VALIDATOR_0001`, `PRIVKEY_VALIDATOR_0002` on devnet). No other machine holds it.
-- **Input files** on the Accountable Node, in `contract_inputs/`: `governance_rules.json`, `mint_rules.json` and `acnode_application.json`, whose `nodeId` must be the policy's Accountable Node. `acnode_application.json` in the repository is a template with placeholder data; the applicant's own data replaces it through a pull request. On devnet only, when the file's `nodeId` is not the policy's Accountable Node, the bootstrap registers the application with the `nodeId` and public key of the devnet policy and says so in its output; on every other network a mismatch stops the bootstrap.
+- **Input files:** `governance_rules.json`, `mint_rules.json` and `acnode_application.json`, whose `nodeId` must be the policy's Accountable Node. The bootstrap reads them from the `streembit-blockchain-registry` package, from the folder `contract-inputs/<policy name>/` of the policy the config names; a devnet node with a local policy file reads the folder `devnet-1`. The applicant's own data enters `acnode_application.json` through a pull request to the registry. On devnet only, when the file's `nodeId` is not the policy's Accountable Node, the bootstrap registers the application with the `nodeId` and public key of the devnet policy and says so in its output; on every other network a mismatch stops the bootstrap.
 - **Environment:** `CONFIG_PATH`, the path of that machine's config, set on every machine (the scripts load a `.env` file).
 
 ## Launch order
@@ -46,9 +46,9 @@ Each node writes this policy and the genesis timestamp from the file into its ow
 1. **Wait for a validator** - no block is produced without a validator's attestation, so the script waits until a bootstrap policy validator is reachable.
 2. **The system contracts** - the governance, Accountable Node and validator contracts, each deployed by the Accountable Node with a `BOOTSTRAP_DEPLOY`.
 3. **Initialization** - each contract's `initialize`, once, signed by the Accountable Node.
-4. **The governance rules** - `contract_inputs/governance_rules.json`, published through the governance contract.
-5. **The mint rules** - `contract_inputs/mint_rules.json`, published through the governance contract.
-6. **The Accountable Node's application** - `contract_inputs/acnode_application.json`, registered from the Accountable Node's identity address with no deposit.
+4. **The governance rules** - `governance_rules.json` of the contract inputs, published through the governance contract.
+5. **The mint rules** - `mint_rules.json` of the contract inputs, published through the governance contract.
+6. **The Accountable Node's application** - `acnode_application.json` of the contract inputs, registered from the Accountable Node's identity address with no deposit.
 7. **The validators** - each policy validator registers itself; the Accountable Node then approves each one, which sets it ACTIVE.
 8. **The approval request** - the unsigned `approveApplication`, sent from the approval sender's address, parked in the Accountable Node's coordinator for the validators' signatures.
 9. **The completion** - the validators' signatures; the approval sets the Accountable Node ACTIVE, lists it and writes the completion record.
@@ -68,9 +68,9 @@ No participant locks a deposit during the bootstrap. Deposits are built from rew
 
 ## Minting after the bootstrap
 
-The Accountable Node's mint scheduler issues one mint transaction per slot counted from the genesis timestamp, following the mint rules published from `contract_inputs/mint_rules.json`. A mint is signed by an ACTIVE Accountable Node, so mints start once the bootstrap completes; a slot that passed before is not caught up. Scheduled mints are fee-free. The rate is constant: each ACTIVE Accountable Node receives 10% of the amount scheduled for the slot, each ACTIVE validator 5% or an equal part of the remainder when that is less, and what is not allocated is not minted. While a deposit is below its target, 95% of each reward is locked into it and 5% is paid out; after that the reward is paid out in full. Issuance ends 100,000 hours after the genesis timestamp.
+The Accountable Node's mint scheduler issues one mint transaction per slot counted from the genesis timestamp, following the mint rules published from the policy's `mint_rules.json`. A mint is signed by an ACTIVE Accountable Node, so mints start once the bootstrap completes; a slot that passed before is not caught up. Scheduled mints are fee-free. The rate is constant: each ACTIVE Accountable Node receives 10% of the amount scheduled for the slot, each ACTIVE validator 5% or an equal part of the remainder when that is less, and what is not allocated is not minted. While a deposit is below its target, 95% of each reward is locked into it and 5% is paid out; after that the reward is paid out in full. Issuance ends 100,000 hours after the genesis timestamp.
 
-The files in `contract_inputs` currently hold test values, not the protocol values: a slot of 2 minutes with 1,000 SBRIT scheduled, and deposit targets of 200 SBRIT (Accountable Node) and 100 SBRIT (validator). With one Accountable Node and two validators each slot mints 200 SBRIT (100 and 50 + 50), and both deposits are full in the third slot. Before launch they must be set to the protocol values: a slot of one hour with 100 SBRIT scheduled, and deposit targets of 10,000 and 1,000 SBRIT.
+The mint rules of `devnet-1` are devnet values, not the protocol schedule: a slot of 2 minutes with 1,000 SBRIT scheduled, so with one Accountable Node and two validators each slot mints 200 SBRIT (100 and 50 + 50). `testnet-1` and `mainnet-1` hold the protocol values: a slot of one hour with 100 SBRIT scheduled. The deposit targets are the protocol's on every network: 10,000 SBRIT (Accountable Node) and 1,000 SBRIT (validator).
 
 Until the first mint, the Accountable Node has no spendable SBRIT, so it cannot pay the fee of an ordinary transaction: after the bootstrap, a validator approval, a rule publication or an identity attestation waits for the first reward, of which 5% is paid out.
 
