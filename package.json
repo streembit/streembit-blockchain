@@ -2,7 +2,7 @@
   "name": "streembit-blockchain",
   "version": "1.0.3",
   "private": true,
-  "description": "Streembit Blockchain - Proof of Collaboration consensus protocol implementation",
+  "description": "Streembit Blockchain - reference node of the Streembit blockchain and its native asset SBRIT",
   "main": "dist/index.js",
   "scripts": {
     "build": "tsc",
@@ -26,7 +26,6 @@
   },
   "keywords": [
     "blockchain",
-    "proof-of-collaboration",
     "cryptocurrency",
     "typescript",
     "nodejs",

@@ -1,13 +1,13 @@
 # Accountable Nodes Registry
 
-This directory contains the essential registry data for Proof of Collaboration (PoC) consensus, defining which business entities are authorized to participate in block creation and validation.
+This directory contains the essential registry data for Streembit consensus, defining which business entities are authorized to participate in block creation and validation.
 
 ## Registry Structure
 
 ### accountable-nodes.json
 The main registry file containing all accountable business entities. Each entry includes:
 
-#### Required Fields (per PoC specification)
+#### Required Fields (per the protocol specification)
 - **businessName**: Legal name of the collaborating business
 - **registrationNumber**: Official business registration number  
 - **jurisdiction**: Legal jurisdiction (country/state)
@@ -57,7 +57,7 @@ This registry data is:
 - **Version controlled**: All changes tracked in Git history
 - **Publicly auditable**: Anyone can verify accountable entities
 - **Immutable by design**: Changes require consensus and legal validation
-- **Transparent**: Essential for PoC trust model
+- **Transparent**: Essential for the trust model
 
 ## Usage
 
@@ -78,4 +78,4 @@ Registry updates require:
 
 ---
 
-**Note**: Current entries are development entities with mock data for testing the PoC workflow. Production deployment requires real business entities with verified credentials and CA-issued certificates.
+**Note**: Current entries are development entities with mock data for testing the workflow. Production deployment requires real business entities with verified credentials and CA-issued certificates.

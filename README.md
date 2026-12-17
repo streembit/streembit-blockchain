@@ -4,13 +4,13 @@
 
 Streembit is a blockchain with the native asset SBRIT. This repository is the node: the program that runs the network. It receives signed transactions, checks them, builds blocks, runs the smart contracts and keeps the state of the chain. Every machine that takes part in the network runs this same program.
 
-The network has two kinds of participant. An Accountable Node is an identified business that produces the blocks. Validators are admitted participants that check each set of transactions and sign that it is valid before it goes into a block. This way of agreeing is called Proof of Collaboration. The role a machine plays is set in its configuration file.
+The network has two kinds of participant. An Accountable Node is an identified business that produces the blocks. Validators are admitted participants that check each set of transactions and sign that it is valid before it goes into a block. The role a machine plays is set in its configuration file.
 
 You need this repository if you want to run a validator or an Accountable Node, study or audit how the chain works, or develop the node and its contracts. To send SBRIT or build an application you do not need it: use the command line wallet `streembit-bc-cli` or the library `streembit-bc-sdk`.
 
 ## Overview
 
-The reference node of the Streembit blockchain and its native asset SBRIT. Streembit uses Proof of Collaboration: an identified Accountable Node produces the blocks, and admitted validators attest the sets of transactions the blocks are built from. The protocol is defined in [docs/specifications/streembit-sbrit-protocol-specification.md](docs/specifications/streembit-sbrit-protocol-specification.md).
+The reference node of the Streembit blockchain and its native asset SBRIT. In Streembit an identified Accountable Node produces the blocks, and admitted validators attest the sets of transactions the blocks are built from. The protocol is defined in [docs/specifications/streembit-sbrit-protocol-specification.md](docs/specifications/streembit-sbrit-protocol-specification.md).
 
 The same program runs every role. The `identity.role` in the config file decides whether a node is the Accountable Node (`creator`) or a `validator`.
 

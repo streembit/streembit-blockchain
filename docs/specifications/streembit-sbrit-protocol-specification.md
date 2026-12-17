@@ -7,9 +7,9 @@
 ## Table of Contents
 
 - [Definitions](#definitions)
-- [The Streembit blockchain and smart contracts](#the-streembit-blockchain-and-smart-contracts)
 - [Problems in current blockchains and protocols](#problems-in-current-blockchains-and-protocols)
-- [Proof of Collaboration Consensus Protocol (PoC)](#proof-of-collaboration-consensus-protocol-poc)
+- [Post-quantum cryptography](#post-quantum-cryptography)
+- [The Streembit Blockchain](#the-streembit-blockchain)
   - [Introduction: The Evolution of Blockchain Consensus](#introduction-the-evolution-of-blockchain-consensus)
   - [The Collaborative Framework](#the-collaborative-framework)
   - [Foundational Principles and Key Assumptions](#foundational-principles-and-key-assumptions)
@@ -45,8 +45,6 @@
 ---
 
 ## Definitions
-
-**Proof of Collaboration (PoC):** the consensus mechanism of the Streembit blockchain, in which identifiable Accountable Nodes produce blocks and validators attest transactions, with accountability enforced through locked deposits.
 
 **SBRIT:** the native crypto-asset of the Streembit blockchain, created only as automatic rewards under the SBRIT Issuance Schedule; genesis creates no SBRIT.
 
@@ -110,7 +108,7 @@
 
 John Nash argued for “Ideal Money”: money capable of serving as a reliable standard of measurement, while recognising the political difficulty of creating such a system through governments with competing interests.
 
-Streembit explores a different approach by combining distributed-ledger technology with cryptographic verification, economic incentives and legally accountable participants. Phase 1 focuses on establishing the SBRIT network and its Proof-of-Collaboration protocol.
+Streembit explores a different approach by combining distributed-ledger technology with cryptographic verification, economic incentives and legally accountable participants. Phase 1 focuses on establishing the SBRIT network and its protocol.
 
 
 ## Problems in current blockchains and protocols
@@ -137,7 +135,7 @@ Most blockchains authorise every transaction with elliptic-curve signatures, whi
 
 ### How does Streembit solve these issues?
 
-Our blockchain protocol does not favour higher computational power or wallet balances. Streembit’s Proof-of-Collaboration combines cryptographic verification, economic incentives and legal accountability. Accountable Nodes create blocks, while validators verify and attest the sets of transactions the blocks are built from. This division is designed to support efficient transaction processing without competitive mining.
+Our blockchain protocol does not favour higher computational power or wallet balances. Streembit combines cryptographic verification, economic incentives and legal accountability. Accountable Nodes create blocks, while validators verify and attest the sets of transactions the blocks are built from. This division is designed to support efficient transaction processing without competitive mining.
 
 Phase 1 begins with Accountable Nodes admitted through the genesis Open Call. Anyone may become a validator anonymously under published admission rules. Genesis validators join without purchasing SBRIT or providing an upfront deposit and build deposits from earned validation rewards; validators admitted after bootstrap lock a stake. The admitted Accountable Nodes earn ordinary block-production rewards without premine rights or preferential founder issuance. 
 
@@ -153,9 +151,9 @@ Streembit does not have to migrate, because it is already post-quantum. From the
 
 ## Introduction: The Evolution of Blockchain Consensus
 
-Bitcoin, proposed in 2008, introduced a permissionless blockchain operating without a central authority. Its Proof-of-Work (PoW) consensus relies on honest participants controlling a majority of the hashing power. Proof-of-Stake (PoS) provides another approach. Streembit uses Proof-of-Collaboration (PoC).
+Bitcoin, proposed in 2008, introduced a permissionless blockchain operating without a central authority. Its Proof-of-Work (PoW) consensus relies on honest participants controlling a majority of the hashing power. Proof-of-Stake (PoS) provides another approach. Streembit takes a different approach: accountable block producers, validator attestation and locked deposits.
 
-Using PoC, participants agree on one chain of blocks created sequentially and ordered by block height; an accepted block is final. Streembit draws on Cooperative Game Theory through economic collaboration, binding agreements and existing legal frameworks. Explicit accountability from Accountable Nodes, combined with cryptographic verification and economic penalties, is intended to deter attacks and support faster transaction processing.
+In Streembit, participants agree on one chain of blocks created sequentially and ordered by block height; an accepted block is final. Streembit draws on Cooperative Game Theory through economic collaboration, binding agreements and existing legal frameworks. Explicit accountability from Accountable Nodes, combined with cryptographic verification and economic penalties, is intended to deter attacks and support faster transaction processing.
 
 Validators verify sets of transactions and digitally sign one attestation per set. The Accountable Node checks the same set, compares its verdicts with the attestation, assembles and signs the block, and broadcasts it. Receiving nodes independently validate the block before accepting it.
 
@@ -169,7 +167,7 @@ Honest nodes reject blocks that violate protocol rules. However, an attacker may
 
 ## Foundational Principles and Key Assumptions
 
-The PoC protocol operates under several fundamental premises and key assumptions that differentiate it from existing blockchain systems:
+The protocol operates under several fundamental premises and key assumptions that differentiate it from existing blockchain systems:
 
 ### A) No Genesis Allocation
 
@@ -234,7 +232,7 @@ Genesis validators join without holding SBRIT or providing an upfront deposit. 9
 
 ## Technical Implementation and Network Operation
 
-PoC uses digital signatures, hash functions and public-key infrastructure, supported by economic incentives and legal accountability.
+Streembit uses digital signatures, hash functions and public-key infrastructure, supported by economic incentives and legal accountability.
 
 Accountable Nodes register their public keys and required credentials, and validators register their public keys and endpoints; both are admitted under the applicable admission rules. The validator of each set is selected from the eligible participants by the deterministic selection rule (see *Deterministic Validator Selection*).
 
@@ -250,7 +248,7 @@ Network operation also includes maintaining peer connectivity, serving light cli
 
 ## Legal Framework and Regulatory Integration
 
-PoC integrates cryptographic and economic safeguards with accountability under existing legal systems. Accountable Nodes must be registered businesses with verified assets and identified leadership, establishing identifiable parties responsible for network operations.
+Streembit integrates cryptographic and economic safeguards with accountability under existing legal systems. Accountable Nodes must be registered businesses with verified assets and identified leadership, establishing identifiable parties responsible for network operations.
 
 Business, contract and criminal law may provide grounds for legal action arising from misconduct. Liability and enforcement depend on the conduct, applicable law and relevant proceedings; protocol participation alone does not establish a legal outcome.
 
@@ -305,13 +303,13 @@ Protocol-scheduled SBRIT mint transactions remain fee-free after bootstrap, so r
 
 ### The Fundamental Innovation
 
-Streembit combines Byzantine Agreement with economic incentives and legal accountability. Cooperative Game Theory provides conceptual motivation for aligning participants’ interests; it does not define a separate consensus mechanism or reward-calculation algorithm in PoC.
+Streembit combines Byzantine Agreement with economic incentives and legal accountability. Cooperative Game Theory provides conceptual motivation for aligning participants’ interests; it does not define a separate consensus mechanism or reward-calculation algorithm.
 
 ### Dual-Layer Consensus Architecture
 
 ### Layer 1: Enhanced Byzantine Agreement
 
-PoC combines technical validation with accountability for the participants performing it.
+The protocol combines technical validation with accountability for the participants performing it.
 
 **Cryptographic Layer:**
 - Validators verify and digitally sign transactions.
@@ -374,7 +372,7 @@ Identifiable operators and auditable activity may support institutional use and 
 
 #### Key Advantages Over Pure Byzantine Agreement
 
-PoC supplements technical agreement with identified operators, deposits at risk, published penalties and access to legal remedies. These measures are intended to strengthen incentives for honest operation; they do not replace consensus rules or guarantee that misconduct is unprofitable.
+The protocol supplements technical agreement with identified operators, deposits at risk, published penalties and access to legal remedies. These measures are intended to strengthen incentives for honest operation; they do not replace consensus rules or guarantee that misconduct is unprofitable.
 
 #### Cooperative vs. Competitive Framework
 
@@ -382,11 +380,11 @@ Accountable Nodes and validators perform complementary tasks: validators attest 
 
 #### Real-World Implementation
 
-PoC is intended to support enterprise applications, financial services, government services and individual users requiring auditable transactions and accountable operators. Suitability depends on operational performance and application-specific requirements. Consensus participation requires admission under the protocol rules.
+Streembit is intended to support enterprise applications, financial services, government services and individual users requiring auditable transactions and accountable operators. Suitability depends on operational performance and application-specific requirements. Consensus participation requires admission under the protocol rules.
 
 #### Secure the consensus with deposit schemes
 
-PoC uses locked SBRIT deposits to discourage misconduct. Ordinary transfers require the creating Accountable Node’s deposit to satisfy **D ≥ 2 × TV**, where TV is the aggregate transaction value subject to collateral coverage in the block.
+The protocol uses locked SBRIT deposits to discourage misconduct. Ordinary transfers require the creating Accountable Node’s deposit to satisfy **D ≥ 2 × TV**, where TV is the aggregate transaction value subject to collateral coverage in the block.
 
 Coverage is always measured against the Accountable Node's actual locked deposit. Confiscation and burning follow the protocol's misconduct and appeal rules; legal consequences are determined separately.
 
@@ -656,7 +654,7 @@ Streembit uses an account-based ledger rather than Bitcoin’s UTXO model. Users
 
 The account model separates internal ledger design from external interfaces. Familiar CLI and RPC operations, including `getbalance` and `sendtoaddress`, support integration without requiring Streembit to reproduce Bitcoin’s transaction structure.
 
-**Alignment with PoC Requirements**
+**Alignment with Protocol Requirements**
 
 **Deposit Validation (D ≥ 2 × TV):** Deposit coverage is checked against the Accountable Node’s locked SBRIT deposit recorded in contract state, not its freely spendable wallet balance. Accountable Nodes and receiving nodes enforce coverage for the aggregate transaction value requiring collateral in each block.
 
@@ -736,7 +734,7 @@ Transfer validation checks the sender’s spendable balance, including the fee, 
 
 # Block production
 
-PoC combines identifiable block producers, set attestations and deposit-backed accountability to support rapid transaction processing. During initial operation, active Accountable Nodes produce blocks sequentially. Block height establishes their order, and an accepted block is final. This arrangement is designed to enable sub-second transaction confirmation.
+Streembit combines identifiable block producers, set attestations and deposit-backed accountability to support rapid transaction processing. During initial operation, active Accountable Nodes produce blocks sequentially. Block height establishes their order, and an accepted block is final. This arrangement is designed to enable sub-second transaction confirmation.
 
 #### Main attributes
 
@@ -911,7 +909,7 @@ Deposits remain locked under their contract rules. Ordinary transfers must satis
 
 For the future epoch proposal, deposit reductions would be restricted during an active epoch, with changes applied at epoch boundaries. These are not initial-operation rules.
 
-### Summary: The PoC Validation Architecture
+### Summary: The Validation Architecture
 
 Validators check and attest sets, one signature per set. Accountable Nodes check the same sets themselves, compare, and enforce aggregate coverage during assembly. Receiving nodes independently verify the completed block, transaction by transaction in order. This division supports rapid processing without treating signatures, deposits or accountability as substitutes for complete protocol validation.
 
@@ -986,7 +984,7 @@ A contract interacts with the node only through a service interface delivered ov
 - Account balance queries.
 - Signature verification and hashing.
 
-The service interface has no write operation. A contract does not change state; it returns a state change proposal consisting of storage operations and balance changes. The PoC Engine validates every balance change against the state the block has built so far, the ledger plus the effects of the earlier transactions of the same block: the prior balance must match it, the arithmetic must be correct and a debit must be covered. Storage operations are applied as returned; keeping them within the contract's own namespace is a property of the approved code, not an engine check. The engine applies the proposal, any applicable fee debit and the sender's sequence update to the block's state, a proposal that fails validation fails the transaction alone, and the block's transactions are committed together in one atomic batch.
+The service interface has no write operation. A contract does not change state; it returns a state change proposal consisting of storage operations and balance changes. The node validates every balance change against the state the block has built so far, the ledger plus the effects of the earlier transactions of the same block: the prior balance must match it, the arithmetic must be correct and a debit must be covered. Storage operations are applied as returned; keeping them within the contract's own namespace is a property of the approved code, not an engine check. The engine applies the proposal, any applicable fee debit and the sender's sequence update to the block's state, a proposal that fails validation fails the transaction alone, and the block's transactions are committed together in one atomic batch.
 
 
 ## Wallet
