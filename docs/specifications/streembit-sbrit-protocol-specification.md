@@ -1,10 +1,46 @@
 # Streembit Blockchain Protocol Specification v.1.0
 
+### *Streembit Blockchain: a post-quantum ledger*
+
+---
 
 ## Table of Contents
 
-  - [The Streembit blockchain and smart contracts](#the-streembit-blockchain-and-smart-contracts)
-    - [Preface](#preface)
+- [Definitions](#definitions)
+- [The Streembit blockchain and smart contracts](#the-streembit-blockchain-and-smart-contracts)
+- [Problems in current blockchains and protocols](#problems-in-current-blockchains-and-protocols)
+- [Proof of Collaboration Consensus Protocol (PoC)](#proof-of-collaboration-consensus-protocol-poc)
+  - [Introduction: The Evolution of Blockchain Consensus](#introduction-the-evolution-of-blockchain-consensus)
+  - [The Collaborative Framework](#the-collaborative-framework)
+  - [Foundational Principles and Key Assumptions](#foundational-principles-and-key-assumptions)
+  - [Technical Implementation and Network Operation](#technical-implementation-and-network-operation)
+  - [Legal Framework and Regulatory Integration](#legal-framework-and-regulatory-integration)
+  - [Economic Model and Sustainability](#economic-model-and-sustainability)
+  - [Enhanced Byzantine Agreement with Cooperative Game Theory Economics](#enhanced-byzantine-agreement-with-cooperative-game-theory-economics)
+- [SBRIT](#sbrit)
+  - [The Streembit Reserve coin (SBRIT)](#the-streembit-reserve-coin-sbrit)
+  - [Genesis Strategy](#genesis-strategy)
+  - [Open Call](#open-call)
+  - [How to become an Accountable Node](#how-to-become-an-accountable-node)
+  - [Validator Requirements](#validator-requirements)
+- [Governance](#governance)
+- [Streembit Account-Based Transaction Model](#streembit-account-based-transaction-model)
+- [Block production](#block-production)
+  - [The first block](#the-first-block)
+  - [Producing subsequent blocks](#producing-subsequent-blocks)
+  - [The right to create a block](#the-right-to-create-a-block)
+  - [Validator Role and Set-Level Validation Process](#validator-role-and-set-level-validation-process)
+  - [Transactions](#transactions)
+  - [Keys, signatures and addresses](#keys-signatures-and-addresses)
+  - [Smart contracts](#smart-contracts)
+  - [Smart contracts deployment](#smart-contracts-deployment)
+  - [Wallet](#wallet)
+  - [Streembit CLI](#streembit-cli)
+  - [Emergency Response](#emergency-response)
+  - [Success Metrics & Monitoring](#success-metrics--monitoring)
+  - [Summary](#summary)
+  - [APPENDIX: Additional Elements Under Consideration](#appendix-additional-elements-under-consideration)
+  - [References](#references)
 
 ---
 
@@ -40,7 +76,7 @@
 
 **Contract-approval contract:** the system contract that records participant approval of contract code and service-interface hashes for deployment or upgrade after bootstrap.
 
-**Governance contract:** the contract established during bootstrap that records the governance ruleset, the mint rules, the capacity ceilings and the on-chain registry of Accountable Nodes and validators.
+**Governance contract:** the contract established during bootstrap that records the governance ruleset, the mint rules and the capacity ceilings; the on-chain registry of Accountable Nodes and validators is recorded by their own system contracts.
 
 **Governance ruleset:** the published set of parameters and procedures recorded in the Governance contract, including the amendment procedure, the current instances of the Open Call channels and the protocol version in force.
 
@@ -68,7 +104,7 @@
 
 **Voting body:** the set of ACTIVE Accountable Nodes and ACTIVE validators, with one vote per participant. For each proposal, the voting body and approval threshold are fixed at the block voting opens and remain unchanged for that vote.
 
-## The Streembit blockchain and smart contracts
+---
 
 ### Preface
 
@@ -76,7 +112,6 @@ John Nash argued for “Ideal Money”: money capable of serving as a reliable s
 
 Streembit explores a different approach by combining distributed-ledger technology with cryptographic verification, economic incentives and legally accountable participants. Phase 1 focuses on establishing the SBRIT network and its Proof-of-Collaboration protocol.
 
----
 
 ## Problems in current blockchains and protocols
 
@@ -96,6 +131,10 @@ Proof-of-Stake generally weights consensus influence by committed stake, giving 
 
 Preferential initial allocations and control over protocol changes can give founders or developers disproportionate influence. These advantages and governance powers should be disclosed so participants can assess who controls the network and under what rules.
 
+### No post-quantum signatures
+
+Most blockchains authorise every transaction with elliptic-curve signatures, which a sufficiently powerful quantum computer running Shor's algorithm can break: it derives the private key from the public key, and public keys are permanently visible on the ledger once an account has transacted. Standards bodies treat this as a scheduled risk, not a distant one: NIST published its first post-quantum signature standards in 2024 and plans to retire today's elliptic-curve signatures over the next decade. For an existing chain the remedy is a network-wide migration, which requires agreement on a protocol change, room for signatures many times larger, and every holder moving funds to new keys; coins whose owners do not act remain exposed.
+
 ### How does Streembit solve these issues?
 
 Our blockchain protocol does not favour higher computational power or wallet balances. Streembit’s Proof-of-Collaboration combines cryptographic verification, economic incentives and legal accountability. Accountable Nodes create blocks, while validators verify and attest the sets of transactions the blocks are built from. This division is designed to support efficient transaction processing without competitive mining.
@@ -104,21 +143,25 @@ Phase 1 begins with Accountable Nodes admitted through the genesis Open Call. An
 
 Validators verify a set of transactions and digitally sign one attestation with a verdict per transaction; the Accountable Node, which checked the same set itself, assembles the block from the transactions both found valid, then signs and broadcasts it to the network. This collaboration is designed to enable sub-second transaction confirmation. 
 
----
 
-# Proof of Collaboration Consensus Protocol (PoC)
+## Post-quantum cryptography
+
+Streembit does not have to migrate, because it is already post-quantum. From the first block, every signature on the network, of a user, a validator and an Accountable Node alike, is a hybrid of two independent schemes: Ed25519, a proven elliptic-curve signature, and ML-DSA-65, the lattice-based signature standardised by NIST as FIPS 204. Both parts must verify, so an attacker has to break both families at once: a quantum computer that defeats the elliptic curve gains nothing, and an unforeseen weakness in the newer scheme gains nothing either. The ledger is built for the size of these signatures, keeping keys and signatures outside the transaction and the block, and the accepted scheme is set by the protocol version, so a stronger scheme, such as ML-DSA-87 or the hash-based SLH-DSA, can be adopted later without redesigning the chain. No account on Streembit will ever hold funds behind a signature that a quantum computer alone can forge.
+
+
+# The Streembit Blockchain
 
 ## Introduction: The Evolution of Blockchain Consensus
 
 Bitcoin, proposed in 2008, introduced a permissionless blockchain operating without a central authority. Its Proof-of-Work (PoW) consensus relies on honest participants controlling a majority of the hashing power. Proof-of-Stake (PoS) provides another approach. Streembit uses Proof-of-Collaboration (PoC).
 
-Using PoC, participants agree on the longest valid chain and its blocks, linked through block height identifiers, ordering by block height where the blocks are created sequentially. Streembit draws on Cooperative Game Theory through economic collaboration, binding agreements and existing legal frameworks. Explicit accountability from Accountable Nodes, combined with cryptographic verification and economic penalties, is intended to deter attacks and support faster transaction processing.
+Using PoC, participants agree on one chain of blocks created sequentially and ordered by block height; an accepted block is final. Streembit draws on Cooperative Game Theory through economic collaboration, binding agreements and existing legal frameworks. Explicit accountability from Accountable Nodes, combined with cryptographic verification and economic penalties, is intended to deter attacks and support faster transaction processing.
 
 Validators verify sets of transactions and digitally sign one attestation per set. The Accountable Node checks the same set, compares its verdicts with the attestation, assembles and signs the block, and broadcasts it. Receiving nodes independently validate the block before accepting it.
 
 ## The Collaborative Framework
 
-PoC collaborators have distinct responsibilities: Accountable Nodes create blocks, while validators verify and attest transactions before their inclusion. Phase 1 begins with admitted Accountable Nodes working with admitted validators. This collaboration is designed to enable sub-second transaction confirmation.
+The Streembit collaborators have distinct responsibilities: Accountable Nodes create blocks, while validators verify and attest transactions before their inclusion. Phase 1 begins with admitted Accountable Nodes working with admitted validators. This collaboration is designed to enable sub-second transaction confirmation.
 
 Collaborators must run software implementing the agreed protocol rules to produce blocks, process transactions, execute smart contracts, communicate with peers and maintain the ledger. The software must be open source and available for public review. Accountable Nodes and validators earn SBRIT through automatic protocol rewards for block production and transaction validation, respectively.
 
@@ -199,7 +242,7 @@ The Accountable Node groups pending transactions into a set, cut when it reaches
 
 The Accountable Node includes the set attestation in the block header, signs the block and broadcasts it. The set attestation and the block signature identify the participants responsible for validation and block production.
 
-Receiving nodes independently verify the block, its transactions and required signatures before acceptance. They apply the protocol’s longest-valid-chain selection rules to maintain the ledger by accepting validated blocks in sequential height order.
+Receiving nodes independently verify the block, its transactions and required signatures before acceptance. They accept a validated block only at the next height on their chain, and an accepted block is final.
 
 Accountable Nodes earn block-production rewards, and validators earn transaction-validation rewards under the published issuance rules. During deposit accumulation, 95% of each reward enters the participant’s locked deposit and 5% is paid to the participant, until the required target is reached; subsequent rewards are paid to that participant in full.
 
@@ -273,7 +316,7 @@ PoC combines technical validation with accountability for the participants perfo
 **Cryptographic Layer:**
 - Validators verify and digitally sign transactions.
 - Accountable Nodes assemble and sign blocks.
-- Receiving nodes validate blocks and apply the longest-valid-chain selection rules by sequential block-height checks.
+- Receiving nodes validate blocks and accept them only at the next sequential height; an accepted block is final.
 
 **Legal Accountability Layer:**
 - Accountable Nodes are identified business entities subject to published admission requirements.
@@ -440,7 +483,7 @@ The genesis contents, system contracts and initial registrations are published a
 
 Bootstrap ends when the published startup conditions, verifiable by every node, are satisfied. From the first block after that boundary, only ACTIVE validators attest ordinary transactions, and network operation and administration require no Foundation authorisation. The Foundation's launch-administration role ends at that boundary without a discretionary extension. Participants set subsequent procedures through the source code they adopt and the Governance contract.
 
-If the number of ACTIVE validators later falls below the published minimum, ordinary transactions are not processed until the minimum is restored through the registration procedure; the halt is a liveness condition, not a fault of the producer.
+If no ACTIVE validator is available, no block is produced until one is; the halt is a liveness condition, not a fault of the producer.
 
 95% of each reward accumulates in the participant's locked deposit towards **10,000 SBRIT for each Accountable Node** and **1,000 SBRIT per validator**; the other 5% and all subsequent rewards are paid out. Every Accountable Node starts at zero and accrues its deposit under this rule, and the target is not a prerequisite for block production.
 
@@ -540,7 +583,7 @@ Validators independently verify and attest sets of transactions. After bootstrap
 
 ### Eligibility requirements
 
-1. **Identity.** Validators are anonymous. No identity information is collected, and no identity check is made by the Foundation, an Accountable Node or anyone else, so no officer ever decides on a person's identity. Each validator has a unique ID and a published secp256k1 signing public key. Blacklisted participants are ineligible.
+1. **Identity.** Validators are anonymous. No identity information is collected, and no identity check is made by the Foundation, an Accountable Node or anyone else, so no officer ever decides on a person's identity. Each validator has a unique ID and a published signing public key. Blacklisted participants are ineligible.
 
 2. **Capacity.** At genesis the ceiling is **36**, and the genesis Open Call offers those places.
 
@@ -641,7 +684,7 @@ The account model separates internal ledger design from external interfaces. Fam
 
 **Storage Layout:**
 - User and contract accounts are identified by addresses.
-- Contract state uses a 32-byte CID internally.
+- Contract state is stored under the contract address.
 - Balances are stored as `(address, assetId) → amount`.
 
 **Transaction Model:**
@@ -650,11 +693,7 @@ The account model separates internal ledger design from external interfaces. Fam
 - Debit-credit balance updates.
 - Locked funds are moved under contract control and reported through contract views; they are unavailable for ordinary spending.
 
-**Address Unification:**
-- User addresses use the user version byte and an `S` prefix.
-- Contract addresses use the contract version byte and a `C` prefix.
-- Both use Base58Check encoding with a 20-byte payload.
-- These are Streembit address formats; similar encoding does not establish compatibility with Bitcoin addresses.
+**Addresses:** see *Keys, signatures and addresses*.
 
 #### Account Model in Practice
 
@@ -697,7 +736,7 @@ Transfer validation checks the sender’s spendable balance, including the fee, 
 
 # Block production
 
-PoC combines identifiable block producers, set attestations and deposit-backed accountability to support rapid transaction processing. During initial operation, active Accountable Nodes produce blocks sequentially. Block height establishes their order; the longest-chain selection via block height. This arrangement is designed to enable sub-second transaction confirmation.
+PoC combines identifiable block producers, set attestations and deposit-backed accountability to support rapid transaction processing. During initial operation, active Accountable Nodes produce blocks sequentially. Block height establishes their order, and an accepted block is final. This arrangement is designed to enable sub-second transaction confirmation.
 
 #### Main attributes
 
@@ -742,7 +781,7 @@ Until multi-producer consensus is implemented and activated, the sole ACTIVE Acc
 
 #### Performance
 
-- Our current measured TPS: 100 tx/s at a 95th percentile of 0.33 s, and 200 tx/s at 0.58 s;
+- Our current measured TPS (measured with secp256k1 signatures): 100 tx/s at a 95th percentile of 0.33 s, and 200 tx/s at 0.58 s;
 - The ceiling with the current design: about 220–250 tx/s.
 
 *Design note: in Phase 2 or Phase 3, alongside design improvements such as parallel execution of independent transactions and pipelined block production, we aim to move the performance-critical core (state execution, signature verification and block processing) into Rust modules, with the goal of reaching at least 100,000 transactions per second.*
@@ -890,7 +929,7 @@ Ordinary user transactions include:
 
 There are no UTXO inputs or outputs. Phase 1 uses SBRIT; spendability depends on available account balances. Deposits and escrow remain under contract control and are queried through contract state.
 
-The CLI provides familiar operations such as `getbalance` and `sendtoaddress`. Contract code and storage use the protocol’s CID-based identification and namespacing.
+The CLI provides familiar operations such as `getbalance` and `sendtoaddress`. Contract code and storage are identified by the contract address.
 
 ### Replay handling
 
@@ -908,19 +947,13 @@ During initial operation, the authorised Accountable Node publishes blocks seque
 
 ---
 
-## Unified Addressing, Contract Identity & Resolution
+## Keys, signatures and addresses
 
-Streembit presents one **BTC-style address format** for both key-owned (user) accounts and contract accounts to keep exchange and wallet workflows familiar. 
+Every signer, user, Accountable Node and validator alike, signs with the signature scheme of the protocol version in force. Version 1 accepts one scheme, the hybrid `ed25519+ml-dsa-65`: a signature is valid only when both of its parts verify. A later protocol version may accept other schemes.
 
-Under the hood, however, each contract still has a canonical **32-byte Contract ID (CID)** — the deterministic identifier derived as specified in the CID derivation section. 
+A user address is derived from the scheme name and the public key, so an address belongs to one scheme and one key. A contract address is the contract's identity, derived as in *CID derivation*, and contract state is stored under it. Both are Base58Check with a 32-byte payload and distinct prefixes, `SB` for users and `CB` for contracts. These are Streembit formats, not compatible with Bitcoin addresses.
 
-The human-readable address shown in CLIs, wallets, and explorers is a **Base58Check address** (“contract address”) that is deterministically derived from the CID using domain-separated HASH160. User accounts retain the standard HASH160(pubkey) form. 
-
-Different **version bytes** are used so user addresses and contract addresses are unambiguous at a glance. This preserves Streembit’s determinism and content-addressed storage while giving operators a single, Bitcoin-like address convention for all accounts. 
-
-Storage and consensus continue to rely on **explicit namespaces** keyed by binary identifiers, so human address formatting does not affect on-chain structure or validation.
-
-**Resolution model**: The RPC layer resolves address→CID by reading `acct/<address>/meta` (single source of truth). The CID→address display form is derived on the fly from cid32 (domain-separated HASH160); no separate index is stored. Operators and exchanges pass the BTC-like address to standard commands (e.g., getbalance, sendtoaddress); the node resolves it internally to the canonical CID when the target is a contract account. 
+A transaction and a block header name each signer by its address and each signature by its hash. The public key is stored once in the chain state under its address, and the signatures under their hash. A transaction and a block travel with the keys and signatures they name, and are refused when one is missing or surplus.
 
 ### CID derivation
 
@@ -941,11 +974,7 @@ After bootstrap, participant governance authorises deployments and upgrades thro
 
 Contracts whose operation requires a licence or is unlawful are excluded by the published inclusion criteria.
 
-**Addressing clarification**: While addresses are unified externally, internally:
-- User accounts: Direct balance storage under address
-- Contract accounts: Balance under address, state under CID
-
-**Contract storage keys**. All contract state is stored as cells under ```sc/<cid>/kv/<keyHex32>```, where ```<cid>``` is the canonical 32-byte contract ID. This ensures instance-scoped, Merkle-provable state that is independent of human address formatting.
+**Contract storage keys**. A contract's balance and its state are both stored under the contract address; the state as cells under ```sc/<contract address>/kv/<key>```.
 
 ### Smart Contract Execution
 
@@ -962,29 +991,19 @@ The service interface has no write operation. A contract does not change state; 
 
 ## Wallet
 
-The Streembit wallet manages keys, accounts and transactions on the account-based ledger. User and contract addresses use Base58Check encoding with distinct version bytes. Contracts also retain a 32-byte Contract ID (`cid32`) for identification and storage.
+The Streembit wallet manages keys, accounts and transactions on the account-based ledger. Addresses are defined in *Keys, signatures and addresses*.
 
 #### Scope and goals
 
 - Manage SBRIT accounts and transactions.
 - Provide familiar balance and transfer operations.
 - Display contract-controlled deposits and escrow separately from spendable balances.
-- Resolve contract addresses to their corresponding CIDs.
 
 #### Key material and derivation
 
-The wallet uses hierarchical deterministic keys through BIP32. Sensitive key material is stored locally and encrypted using a passphrase-derived AES-256 key.
+The wallet derives its keys from a 24-word recovery phrase, each part of the signature scheme on its own path. Sensitive key material is stored locally and encrypted using a passphrase-derived AES-256 key.
 
 A usable seed or backup enables recovery after losing the wallet file. Without the required keys or recovery material, access to the corresponding funds cannot be restored.
-
-#### Addressing and identity
-
-Address payloads are derived as follows:
-
-- **User accounts:** `HASH160(pubkey)`.
-- **Contract accounts:** `HASH160("SB-CID" || chainId || cid32)`.
-
-The appropriate user or contract version byte and Base58Check encoding produce the displayed address. Contract details may also display `cid32`; derivation follows the Contract Identity section.
 
 #### Balances and encumbrances
 
@@ -1008,7 +1027,7 @@ Transaction status reflects inclusion in accepted blocks under the sequential bl
 
 #### Developer and explorer integration
 
-Account metadata is accessed through `acct/<address>/meta`, balances through `acct/<address>/balance/<asset>`, and contract state through `sc/<cid>/kv/*`. Address presentation does not alter the underlying contract identity or validation rules.
+Account metadata is accessed through `acct/<address>/meta`, balances through `acct/<address>/balance/<asset>`, and contract state through `sc/<contract address>/kv/*`.
 
 ## Streembit CLI
 
@@ -1024,13 +1043,13 @@ Exact identifiers and response formats follow the implemented interface referenc
 
 ### 2) Security & ops notes
 
-- Explicit deployment parameters, support deterministic CID calculation before deployment.
+- Explicit deployment parameters, support deterministic calculation of the contract address before deployment.
 - Including `chainId` binds identifiers to the intended network.
 - Replay protection additionally requires account-sequence enforcement and duplicate-transaction rejection.
 
 ### 3) Conformance
 
-Implementations must follow the specified address and CID derivation, serialization and transaction-validation rules. Deterministic inputs must produce consistent identifiers, and malformed inputs must be rejected. Conformance claims require matching test vectors and verified interface behaviour.
+Implementations must follow the specified address derivation, serialization and transaction-validation rules. Deterministic inputs must produce consistent identifiers, and malformed inputs must be rejected. Conformance claims require matching test vectors and verified interface behaviour.
 
 
 ### Reputation management on Streembit
