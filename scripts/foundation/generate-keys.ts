@@ -1,8 +1,8 @@
 /**
  * Streembit key pair generator
  *
- * Generates one key pair per run, of the signature scheme of the named network, and prints the secret string, the
- * public key string and the Streembit user address. The two strings are what a person keeps: each carries its scheme and
+ * Generates one key pair per run, of the signature scheme of the protocol, and prints the secret string, the
+ * public key string and the Streembit user address. The key is the same kind on every network. The two strings are what a person keeps: each carries its scheme and
  * a checksum. Each pair is verified by signing and verifying a test message before it is printed.
  *
  * The script is standalone: it boots no node, opens no storage, loads no environment file and
@@ -10,11 +10,10 @@
  * configuration entry references it are deployment steps outside this script.
  *
  * Usage:
- *   npx tsx scripts/foundation/generate-keys.ts --network <network>
- *   npx tsx scripts/foundation/generate-keys.ts --network <network> --derive <secret string>
+ *   npx tsx scripts/foundation/generate-keys.ts
+ *   npx tsx scripts/foundation/generate-keys.ts --derive <secret string>
  *
- * --network names the network the key is for: mainnet, testnet or devnet. It is required. The scheme of the new key
- *   pair is the one the protocol version of that network accepts; no scheme is named here.
+ * The scheme of the new key pair is the one the protocol version accepts; no scheme and no network is named here.
  * --derive prints the public key string and address of an existing secret string without generating a new one.
  * Put the secret strings in /etc/streembit/<node>.env, owned by root, mode 0600, referenced by EnvironmentFile= in the unit. 
  * systemd reads that file as root and injects the variables into the service process, so the service user never has read access to the file itself, 
@@ -25,9 +24,9 @@
 
  */
 
-import { configureNetwork, walletSchemeOf, createKeyPair, keyPairOf, decodeSecret, encodeSecret, encodePublicKey, sign, verify } from 'streembit-bc-sdk';
+import { walletSchemeOf, createKeyPair, keyPairOf, decodeSecret, encodeSecret, encodePublicKey, sign, verify } from 'streembit-bc-sdk';
 import { createUserAddress } from 'streembit-bc-sdk';
-import type { NetworkName, TxSignParam } from 'streembit-bc-types';
+import type { TxSignParam } from 'streembit-bc-types';
 
 function print(line: string): void {
     process.stdout.write(`${line}
@@ -40,8 +39,8 @@ function fail(message: string): never {
     process.exit(1);
 }
 
-function parseArgs(argv: string[]): { derive?: string; network?: string } {
-    const result: { derive?: string; network?: string } = {};
+function parseArgs(argv: string[]): { derive?: string } {
+    const result: { derive?: string } = {};
     for (let i = 0; i < argv.length; i++) {
         if (argv[i] === '--derive') {
             const value = argv[i + 1];
@@ -49,13 +48,6 @@ function parseArgs(argv: string[]): { derive?: string; network?: string } {
                 fail('--derive requires a secret string');
             }
             result.derive = value.trim();
-            i++;
-        } else if (argv[i] === '--network') {
-            const value = argv[i + 1];
-            if (!value) {
-                fail('--network requires the name of a network');
-            }
-            result.network = value.trim();
             i++;
         } else {
             fail(`Unknown argument: ${argv[i]}`);
@@ -83,17 +75,6 @@ function printKey(key: TxSignParam, includePrivate: boolean): void {
 async function main(): Promise<void> {
     const args = parseArgs(process.argv.slice(2));
 
-    // The network decides the scheme, and the key is checked by signing and verifying for it
-    if (!args.network) {
-        fail('--network <mainnet|testnet|devnet> is required');
-    }
-    const network = args.network as NetworkName;
-    try {
-        configureNetwork(network);
-    } catch (error) {
-        fail(error instanceof Error ? error.message : String(error));
-    }
-
     if (args.derive !== undefined) {
         let key: TxSignParam;
         try {
@@ -107,7 +88,7 @@ async function main(): Promise<void> {
         return;
     }
 
-    const key = createKeyPair(walletSchemeOf(network));
+    const key = createKeyPair(walletSchemeOf());
     await verifyKeyPair(key);
     printKey(key, true);
 }

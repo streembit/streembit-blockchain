@@ -38,7 +38,7 @@ The repository ships a three-node devnet in `node/config/`:
 2. Create `.env` from `.env.example`. Keep `CONSENSUS_MODE=instant` and `CONFIG_PATH=./node/config/devnet-node1.json`.
 3. Provide the private keys. `.env.example` holds placeholders only, so generate one key pair per key variable (`PRIVKEY_NODE_001`, `PRIVKEY_VALIDATOR_0001`, `PRIVKEY_VALIDATOR_0002`):
    ```
-   npx tsx scripts/foundation/generate-keys.ts --network devnet
+   npx tsx scripts/foundation/generate-keys.ts
    ```
    Put each private key in `.env`. In all three config files, replace the matching public key everywhere it appears: `identity`, `creators`, `validators` and `peers`, and in the policy file `node/config/devnet-policy.json`. The three devnet configs use the published policy `devnet-1` (`policyMode` `registry`), which holds the devnet's own public keys; with your own keys, set `policyMode` to `local` and `policyFile` to `node/config/devnet-policy.json` in all three.
 4. Create the chain, with no node running and one terminal per node. Each script starts its own node and does its side of the bootstrap with its own key only. See [scripts/bootstrap/README.md](scripts/bootstrap/README.md) for each step.
