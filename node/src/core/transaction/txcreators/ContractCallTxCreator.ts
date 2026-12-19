@@ -21,7 +21,6 @@ import { AssetId } from 'streembit-bc-types';
 
 
 // Import services - all verified to exist
-import { dec } from '../../../common/services/decimal';
 import { buildContractCallTx, combineTxWithSigs as sdkCombineTxWithSigs } from 'streembit-bc-sdk';
 import { getSequence, getAccountMeta } from '../../account/Account';
 import { AccountType } from 'streembit-bc-types';
@@ -47,7 +46,6 @@ export class ContractCallTxCreator extends TxCreator {
         to: string;
         method: string;
         data: any;  
-        amount?: string;
         signer: TxSignParam;
     }): Promise<{
         tx: Omit<ContractCallTransaction, 'signature'>;
@@ -95,7 +93,6 @@ export class ContractCallTxCreator extends TxCreator {
             codeHash,
             sandboxHash,
             location,
-            amount: params.amount,
             sequence: currentSequence + 1,
             salt: this.generateSalt(params.from)
         });
@@ -235,7 +232,6 @@ export class ContractCallTxCreator extends TxCreator {
             codeHash,
             sandboxHash,
             location,
-            amount: params.amount,
             sequence: currentSequence + 1,
             salt: this.generateSalt(params.from)
         });
@@ -308,15 +304,14 @@ export class ContractCallTxCreator extends TxCreator {
             codeHash,
             sandboxHash,
             location,
-            amount: params.amount,
             sequence: currentSequence + 1,
             salt: this.generateSalt(params.from)
         });
     }
 
     /**
-     * Validate contract call specific parameters
-     * Contract calls can have non-zero amounts (for payable methods)
+     * Validate contract call specific parameters. A contract call carries no amount of its own: the SDK's builder
+     * writes '0', and value moves only through the parameters of the method.
      */
     private validateContractCallParams(params: CreateTxParams): void {
         // Validate method name (REQUIRED)
@@ -331,27 +326,6 @@ export class ContractCallTxCreator extends TxCreator {
             }
         }
         // data can be undefined for methods that don't need parameters
-
-        // Validate amount (can be zero or non-zero for contract calls)
-        // Contract calls allow 0 amount (non-payable methods) or positive amounts (payable methods)
-        if (params.amount !== undefined && params.amount !== null && params.amount !== '') {
-
-            try {
-                const callAmount = dec(params.amount);
-
-                // Only reject negative amounts - zero is OK for contract calls
-                if (callAmount.lt('0')) {
-                    throw new Error('Amount cannot be negative');
-                }
-                // dec() will throw if the amount is not a valid number format
-            } catch (error) {
-                // dec() will throw if the amount is not a valid number
-                if ((error as Error).message === 'Amount cannot be negative') {
-                    throw error;
-                }
-                throw new Error('Invalid amount format');
-            }
-        }
     }
 
     private async resolveContractMetadata(address: string): Promise<{ codeHash: string; sandboxHash: string; location: ContractLocation }> {
