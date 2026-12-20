@@ -23,7 +23,7 @@ import { getSequence, hasBalance, verifyNewSequence } from '../../../../core/acc
 import { txFromJSON, createTransaction, submitToPool, resolveTransactions } from '../../../../core/transaction/Transaction';
 import { verifySignatures } from '../../../../common/services/verifypool';
 import { validateTransactionAddressOwnership } from '../../../../core/transaction/common/addressValidator';
-import { askBlockNotApplied, askValidatorAvailability } from '../node-state';
+import { askStalled, askValidatorAvailability } from '../node-state';
 import type { BlockNotApplied, ValidatorAvailability } from '../../../../common/types/nodeTypes';
 import { creatorContact } from '../../../../net/http/HttpBlockTransport';
 import type { CreatorContact } from '../../../../net/http/HttpBlockTransport';
@@ -48,7 +48,7 @@ export interface StatusResponse {
     creator?: CreatorContact;
     // Present on a validator while it cannot apply the Accountable Node's next block: that block's height, hash
     // and the reason; the validator attests no set until the block is applied
-    notApplied?: BlockNotApplied;
+    stalled?: BlockNotApplied;
     // The lookup client's state: worker reachability, open requests, last result and callback; present on an
     // Accountable Node whose config has a lookup section
     lookup?: LookupStatus;
@@ -101,9 +101,9 @@ export async function nodeStatusPayload(): Promise<StatusResponse> {
     if (creator) {
         payload.creator = creator;
     }
-    const failure = await askBlockNotApplied();
+    const failure = await askStalled();
     if (failure) {
-        payload.notApplied = failure;
+        payload.stalled = failure;
     }
     const lookup = lookupStatus();
     if (lookup) {

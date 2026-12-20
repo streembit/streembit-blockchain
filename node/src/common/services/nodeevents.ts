@@ -75,7 +75,7 @@ export const NODE_EVENTS = {
      * A route asks which block of the Accountable Node this validator could not apply, for the tip reply and
      * the status route. The validator node answers through the callback: the block, or null while it applies blocks.
      */
-    NOT_APPLIED_REQUEST: 'node:not-applied-request',
+    STALLED_REQUEST: 'node:stalled-request',
 
     /**
      * The status route asks for the availability of the validators. The validator service, which runs on the
@@ -112,7 +112,7 @@ export type BlockReceivedDone = (error: Error | null) => void;
 export type SetReceivedDone = (reply: SetReplyPayload) => void;
 
 /** The answer to the question which block could not be applied: the block, or null while the validator applies blocks */
-export type NotAppliedDone = (failure: BlockNotApplied | null) => void;
+export type StalledDone = (failure: BlockNotApplied | null) => void;
 
 /** The answer to the question how available the validators are */
 export type ValidatorAvailabilityDone = (availability: ValidatorAvailability) => void;
@@ -126,7 +126,7 @@ export interface NodeEvents {
     [NODE_EVENTS.BLOCK_GAP]: () => void;
     [NODE_EVENTS.BLOCK_NOT_APPLIED]: (failure: BlockNotApplied) => void;
     [NODE_EVENTS.SET_RECEIVED]: (request: SetRequestPayload, done: SetReceivedDone) => void;
-    [NODE_EVENTS.NOT_APPLIED_REQUEST]: (done: NotAppliedDone) => void;
+    [NODE_EVENTS.STALLED_REQUEST]: (done: StalledDone) => void;
     [NODE_EVENTS.VALIDATOR_AVAILABILITY_REQUEST]: (done: ValidatorAvailabilityDone) => void;
     [NODE_EVENTS.BLOCK_REFUSED_BY_PEER]: (peerId: string, height: number, reason: string, code: string | undefined) => void;
     [NODE_EVENTS.TRANSACTION_SUBMIT]: (requestId: string, submission: TransactionSubmission, txId: string) => void;

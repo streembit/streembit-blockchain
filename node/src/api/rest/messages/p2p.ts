@@ -17,5 +17,5 @@ import type { BlockNotApplied } from '../../../common/types/nodeTypes';
  * Node it could not apply, while that lasts. The field is declared here until it is in streembit-bc-types.
  */
 export interface LatestReply extends LatestResponse {
-    notApplied?: BlockNotApplied;
+    stalled?: BlockNotApplied;
 }

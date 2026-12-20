@@ -336,11 +336,12 @@ describe('P2P state diffs and the mirror role', () => {
         const validatorStub = await stubPeer();
         const mirrorStub = await stubPeer();
         try {
+            // The peers of the config: the peer mesh asks the config service for them at every use
+            const selfPeer = { nodeId: SELF, name: 'self as creator peer', roles: ['creator'], baseUrl: baseUrl2, publicKey: encodePublicKey((await getCurrentNodeIdentity()).publicKey) };
+            const validatorPeer = { nodeId: 'validator-1', name: 'validator', roles: ['validator'], baseUrl: validatorStub.url, publicKey: encodePublicKey(createKeyPair(SCHEME_ED25519_MLDSA65)) };
+            const mirrorPeer = { nodeId: MIRROR, name: 'read mirror', roles: ['mirror'], baseUrl: mirrorStub.url, publicKey: encodePublicKey(mirror) };
+            initTestConfig('p2p-mirror', { peers: [selfPeer, validatorPeer, mirrorPeer] });
             const mesh = getPeerMesh();
-            mesh.initPeers([
-                { nodeId: 'validator-1', name: 'validator', roles: ['validator'], baseUrl: validatorStub.url, publicKey: publicKeyOf(createKeyPair(SCHEME_ED25519_MLDSA65)) },
-                { nodeId: MIRROR, name: 'read mirror', roles: ['mirror'], baseUrl: mirrorStub.url, publicKey: publicKeyOf(mirror) }
-            ], SELF);
 
             const block = blockAt(3);
             const hash = computeBlockHash(block);
@@ -362,6 +363,27 @@ describe('P2P state diffs and the mirror role', () => {
             expect(validatorStub.received[0].body.cursor).toEqual({ height: 3, hash });
             expect(validatorStub.received[0].body.stateDiff).toBeUndefined();
             expect(validatorStub.received[0].body.detached).toEqual(HEADER_DETACHED);
+
+            // The validator's address changes in the config: the next block goes to the new address, and the
+            // mesh's own state of the peer (here its failed count, one per unsigned ack) is kept
+            const movedStub = await stubPeer();
+            try {
+                initTestConfig('p2p-mirror', { peers: [selfPeer, { ...validatorPeer, baseUrl: movedStub.url }, mirrorPeer] });
+                await mesh.broadcastBlock(block, 3);
+                await mesh.sendQueuesDrained();
+                expect(movedStub.received.length).toBe(1);
+                expect(validatorStub.received.length).toBe(1);
+                expect(mesh.peerSendStats().find(s => s.peerId === 'validator-1')?.failed).toBe(2);
+
+                // A peer removed from the config is no longer a peer of the mesh
+                initTestConfig('p2p-mirror', { peers: [selfPeer, mirrorPeer] });
+                expect(mesh.listPeers()).toEqual([MIRROR]);
+                await mesh.broadcastBlock(block, 3);
+                await mesh.sendQueuesDrained();
+                expect(movedStub.received.length).toBe(1);
+            } finally {
+                await new Promise<void>(resolve => movedStub.server.close(() => resolve()));
+            }
         } finally {
             await new Promise<void>(resolve => validatorStub.server.close(() => resolve()));
             await new Promise<void>(resolve => mirrorStub.server.close(() => resolve()));

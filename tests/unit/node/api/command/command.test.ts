@@ -3,13 +3,14 @@
 // socket on Linux, a named pipe on Windows) and answers POST /command/<name>. A machine of the Accountable Node
 // answers status, set-active and set-standby; the two set commands change the machine's status and announce it
 // once each; set-active waits for the catch-up, which a listener of the test answers in place of the block
-// transport. Every node answers get with the value it stores under one storage key. A validator answers status and get only. An unknown command is answered 404 with the list of commands. A
+// transport. Every node answers get with the value it stores under one storage key. Every node also answers read-config with the config it has loaded and reload-peers by reading the peers section of its config file again. A validator answers status, get, read-config and reload-peers only. An unknown command is answered 404 with the list of commands. A
 // node without commandSocket takes no commands. The client side takes the socket path as a value, as the operator's
 // script does: it reads it from the config file without the config service. The test runs the channel of the
 // system it runs on.
 
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as fs from 'node:fs';
 import { describe, it, expect, beforeAll, afterAll } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
 import { createKeyPair, encodePublicKey, encodeDeterministic, encodeDeterministicJSON } from 'streembit-bc-sdk';
@@ -128,7 +129,7 @@ describe('Operator command channel on a machine of the Accountable Node', () => 
         expect(answer.status).toBe(404);
         const body = answer.body as Record<string, unknown>;
         expect(body.error).toBe('ERR_KEY_NOT_FOUND');
-        expect(String(body.message)).toContain('get, set-active, set-standby, status');
+        expect(String(body.message)).toContain('get, read-config, reload-peers, set-active, set-standby, status');
     });
 
     it('get answers a text value, a JSON record and a block as the node stores them', async () => {
@@ -167,6 +168,34 @@ describe('Operator command channel on a machine of the Accountable Node', () => 
         const noKey = await sendCommand(socketPath('command-an'), 'get');
         expect(noKey.status).toBe(400);
         expect(String((noKey.body as Record<string, unknown>).message)).toContain('key=<storage key>');
+    });
+
+    it('read-config answers the config the node has loaded, with public key strings as the file writes them', async () => {
+        const file = JSON.parse(fs.readFileSync(configFile('command-an'), 'utf8'));
+        const answer = await sendCommand(socketPath('command-an'), 'read-config');
+        expect(answer.status).toBe(200);
+        const body = answer.body as Record<string, any>;
+        expect(body.identity).toEqual(file.identity);
+        expect(body.peers).toEqual([]);
+        expect(body.commandSocket).toBe(socketPath('command-an'));
+    });
+
+    it('reload-peers reads the peers of the config file again; a file that fails a check is refused and the peers stay', async () => {
+        const file = JSON.parse(fs.readFileSync(configFile('command-an'), 'utf8'));
+        file.peers = [CREATOR_PEER];
+        fs.writeFileSync(configFile('command-an'), JSON.stringify(file, null, 2), 'utf8');
+
+        const answer = await sendCommand(socketPath('command-an'), 'reload-peers');
+        expect(answer.status).toBe(200);
+        expect(answer.body).toEqual({ added: ['creator-node'], changed: [], removed: [] });
+        expect(((await sendCommand(socketPath('command-an'), 'read-config')).body as Record<string, any>).peers).toEqual([CREATOR_PEER]);
+
+        file.peers = [{ ...CREATOR_PEER, publicKey: 'not a key' }];
+        fs.writeFileSync(configFile('command-an'), JSON.stringify(file, null, 2), 'utf8');
+        const refused = await sendCommand(socketPath('command-an'), 'reload-peers');
+        expect(refused.status === 200).toBe(false);
+        expect(String((refused.body as Record<string, unknown>).message)).toContain('peers[0].publicKey');
+        expect(((await sendCommand(socketPath('command-an'), 'read-config')).body as Record<string, any>).peers).toEqual([CREATOR_PEER]);
     });
 
     it('a second node cannot listen on the same command socket', async () => {
@@ -212,7 +241,7 @@ describe('Operator command channel on a validator', () => {
         for (const name of ['set-active', 'set-standby']) {
             const answer = await sendCommand(socketPath('command-validator'), name);
             expect(answer.status).toBe(404);
-            expect(String((answer.body as Record<string, unknown>).message)).toContain('the commands of this node: get, status');
+            expect(String((answer.body as Record<string, unknown>).message)).toContain('the commands of this node: get, read-config, reload-peers, status');
         }
     });
 

@@ -6,7 +6,7 @@
  * calls the service that owns the concern.
  */
 
-import { IsCreatorIdentity, GetNodeIdentity } from '../../common/services/config';
+import { IsCreatorIdentity, GetNodeIdentity, ReloadPeers, LoadedConfig } from '../../common/services/config';
 import { getNodeStatus, makeActive, makeStandby } from '../../common/services/cluster';
 import { nodeStatusPayload } from '../rest/routes/public/handlers';
 import { readValue } from '../../storage';
@@ -57,6 +57,23 @@ const getValueCommand: CommandDef = {
     }
 };
 
+/**
+ * The peers section of the node's config file, read again by the config service. Every module asks the service for
+ * a peer at the moment it uses one, so the new addresses, keys and roles hold from the next request on.
+ */
+const reloadPeersCommand: CommandDef = {
+    name: 'reload-peers',
+    summary: 'Read the peers section of the config file again; answers the node ids added, changed and removed',
+    handler: async () => ({ ...ReloadPeers() })
+};
+
+/** The config the node runs with, which differs from the file when the file changed since the start or the last reload-peers */
+const readConfigCommand: CommandDef = {
+    name: 'read-config',
+    summary: 'The config this node has loaded, in the layout of the config file',
+    handler: async () => LoadedConfig()
+};
+
 const setActiveCommand: CommandDef = {
     name: 'set-active',
     summary: 'Make this machine the active machine of the Accountable Node',
@@ -70,13 +87,15 @@ const setStandbyCommand: CommandDef = {
 };
 
 /**
- * Fill the table with the commands of this node's role. Every node answers status and get; only a machine of the
- * Accountable Node has an active or standby status to set.
+ * Fill the table with the commands of this node's role. Every node answers status, get, read-config and
+ * reload-peers; only a machine of the Accountable Node has an active or standby status to set.
  */
 export function registerCommands(): void {
     table.clear();
     table.set(statusCommand.name, statusCommand);
     table.set(getValueCommand.name, getValueCommand);
+    table.set(readConfigCommand.name, readConfigCommand);
+    table.set(reloadPeersCommand.name, reloadPeersCommand);
     if (IsCreatorIdentity()) {
         table.set(setActiveCommand.name, setActiveCommand);
         table.set(setStandbyCommand.name, setStandbyCommand);

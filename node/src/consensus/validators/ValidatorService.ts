@@ -8,9 +8,10 @@
  * - ValidatorManager: Selection by the set's first txid over the sorted candidates, fallback to the next ones
  *
  * The candidate list is the ACTIVE validators of the chain state, and while the bootstrap is open the bootstrap
- * policy's validators (which attest the bootstrap before they are ACTIVE), that have a peer entry with a baseUrl. It is
- * loaded at Init and refreshed when a finalized block carries a contract call, which is how a validator registers
- * or changes status. A validator's peer entry is read from the config, so a new or changed one needs a restart.
+ * policy's validators (which attest the bootstrap before they are ACTIVE). It is loaded at Init and refreshed when a
+ * finalized block carries a contract call, which is how a validator registers or changes status. A validator's
+ * address is its peer entry in the config, which its provider asks of the config service at every request: a
+ * validator without one is unavailable until the peers hold it.
  *
  * Service pattern implementation - no dependency injection
  */
@@ -29,7 +30,7 @@ import { AppError, ErrorCode } from "../../common/errors/index";
 import { logger } from "../../common/util/logger";
 import { getCurrentNodeIdentity, readActiveValidators, readValidator } from "../../common/services/registry";
 import { readBootstrapPolicy, readBootstrapCompletion } from '../../core/utils/genesis_helper';
-import { Consensus, GetPeerByNodeId } from "../../common/services/config";
+import { Consensus } from "../../common/services/config";
 import nodeEvents, { NODE_EVENTS } from '../../common/services/nodeevents';
 import eventBus, { EVENTS } from 'streembit-bc-events';
 import {
@@ -61,21 +62,9 @@ async function loadCandidateValidators(): Promise<ValidatorInfo[]> {
     return candidates;
 }
 
-/**
- * The network providers of the chain validators: one per ACTIVE validator with a peer entry with baseUrl.
- * The endpoint comes from the peers configuration since the on-chain registry stores no endpoint.
- */
+/** The network providers of the candidate validators, one per validator; each asks the config service for its address at every request */
 function buildNetworkProviders(chainValidators: ValidatorInfo[]): NetworkValidatorProvider[] {
-    const providers: NetworkValidatorProvider[] = [];
-    for (const v of chainValidators) {
-        const peer = GetPeerByNodeId(v.id);
-        if (!peer?.baseUrl) {
-            logger.warn(`[Validator Srvc] Chain validator ${v.id} has no peer entry with baseUrl in config, skipping network provider`);
-            continue;
-        }
-        providers.push(new NetworkValidatorProvider(v, peer.baseUrl));
-    }
-    return providers;
+    return chainValidators.map(v => new NetworkValidatorProvider(v));
 }
 
 /** The address the fees of the block's transactions go to: the attester's address, which the attestation names in its compact form */
@@ -226,7 +215,7 @@ class ValidatorService implements IValidatorService {
 
     /** Number of network validators, the configured minimum, the unavailable and excluded ids, every validator's state and the set counters; empty before Init */
     availability(): ValidatorAvailability {
-        return this.manager ? this.manager.availability() : { total: 0, minimum: Consensus().minValidators, unavailable: [], disagreed: [], notApplied: [], states: [], sets: { attested: 0, failed: 0 } };
+        return this.manager ? this.manager.availability() : { total: 0, minimum: Consensus().minValidators, unavailable: [], disagreed: [], stalled: [], states: [], sets: { attested: 0, failed: 0 } };
     }
 
     /** Stop the manager's availability probing and the candidate refresh; attestations already in progress complete. */

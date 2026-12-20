@@ -5,7 +5,8 @@
 // error) exclude nothing; the service listens only between its start and its shutdown. The status route asks for
 // the validators' availability with the node event VALIDATOR_AVAILABILITY_REQUEST: the service answers it while it
 // runs, and the route gets null when it does not.
-// The validators are the two of the bootstrap policy; one has a peer entry with an address nothing listens on.
+// The validators are the two of the bootstrap policy; one has a peer entry with an address nothing listens on, the
+// other has no peer entry: both are in the list, since a validator's address is asked of the config at every request.
 
 import { describe, it, expect, beforeAll, afterAll, mock } from '../../../../helper';
 import { setupTests, cleanupTestEnvironment } from '../../../../setup/testEnv';
@@ -54,7 +55,7 @@ describe('Validator service: a peer refused a block', () => {
 
     it('a refusal for a gap or without a code excludes nothing', async () => {
         await initValidatorSrvc();
-        expect(getValidatorAvailability()!.total).toBe(1);
+        expect(getValidatorAvailability()!.total).toBe(2);
         expect(nodeEvents.emit(NODE_EVENTS.BLOCK_REFUSED_BY_PEER, VALIDATOR, 5, 'Block height gap detected', 'ERR_SYNC_FAILED')).toBe(true);
         nodeEvents.emit(NODE_EVENTS.BLOCK_REFUSED_BY_PEER, VALIDATOR, 5, 'HTTP 500', undefined);
         expect(getValidatorAvailability()!.disagreed).toEqual([]);

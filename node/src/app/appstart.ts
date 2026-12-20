@@ -31,8 +31,7 @@ import { initTransactionPool } from "../mempool/TransactionPool";
 import { initTransactionBatcher } from "../mempool/TransactionBatcher";
 import { initializeContractServiceHandlers } from "../core/contract/ContractEngine";
 import { startExternalServer } from "../api/rest/index";
-import { getPeerMesh } from "../api/rest/service/PeerMesh";
-import { initRegistry, getCurrentNodeIdentity, getPeers } from "../common/services/registry";
+import { initRegistry, getCurrentNodeIdentity } from "../common/services/registry";
 import { writeBootstrapPolicy } from "../core/utils/genesis_helper";
 import { initValidatorSrvc, shutdownValidatorSrvc } from "../consensus/validators/ValidatorService";
 import { initVerifyPool } from "../common/services/verifypool";
@@ -179,12 +178,10 @@ export async function startNodeRuntime(): Promise<void> {
             initTransactionBatcher();
         }
 
-        // Initialize the HTTP peer mesh and block transport
-        logger.info("Initializing peer mesh and block transport...");
-        const peers = await getPeers();
-        getPeerMesh().initPeers(peers, identity.nodeId);
+        // The block transport; the peer mesh under it asks the config service for the peers at every use
+        logger.info("Initializing block transport...");
         await initBlockTransport();
-        logger.info("Peer mesh and block transport initialized");
+        logger.info("Block transport initialized");
 
         // If validator mode, start validator node listener
         if (isValidator === true) {

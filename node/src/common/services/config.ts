@@ -23,7 +23,7 @@ import * as path from "path";
 
 import { type PeerRole, type BootstrapPolicy, type BootstrapPolicyFile, type SignerPublicKey, type NetworkName, BOOTSTRAP_MIN_VALIDATORS, MAX_ALLOWED_SIGNATURES, NETWORKS, NETWORK_VERSION, CHAIN_SCHEMES } from 'streembit-bc-types';
 import { AppError, ErrorCode } from '../errors/index';
-import { decodePublicKey, decodeSecret, isKeyPair, samePublicKey, configureNetwork, configuredChainId } from 'streembit-bc-sdk';
+import { decodePublicKey, encodePublicKey, decodeSecret, isKeyPair, samePublicKey, configureNetwork, configuredChainId } from 'streembit-bc-sdk';
 import { logger, type LogLevel } from "../util/logger";
 
 // The networks are those of streembit-bc-types; the name is exported for the callers of this service
@@ -269,6 +269,32 @@ function readPublicKey(text: unknown, field: string): SignerPublicKey {
     }
 }
 
+/** The peers of a config file, each public key string read once into its key object */
+function readPeers(file: NodeConfigFile): PeerConfig[] {
+    return (file.peers ?? []).map((peer, index) => {
+        try {
+            return { ...peer, publicKey: readPublicKey(peer.publicKey, `peers[${index}].publicKey (${String(peer.nodeId)})`) };
+        } catch (error) {
+            throw new AppError(ErrorCode.ERR_INVALID_PUBLIC_KEY, `Invalid config: ${error instanceof Error ? error.message : String(error)}`, { field: 'peers' });
+        }
+    });
+}
+
+/**
+ * The rules a peers list must meet for this node, checked at start and at every reload of the peers. A non-creator
+ * node syncs from an Accountable Node peer, so it needs one with a baseUrl. The machines of a cluster sign with the
+ * node's own key and are looked up under the node's own id, so with a cluster section that id must be in the list
+ * with the creator role.
+ */
+function checkPeerRules(nodeId: string, role: string, peers: PeerConfig[], hasCluster: boolean): void {
+    if (role !== 'creator' && !peers.some((peer) => peer.nodeId !== nodeId && !!peer.baseUrl && (peer.roles ?? []).includes('creator'))) {
+        throw new Error(`Invalid config: node ${nodeId} has role ${role} but the peers list has no other node with the creator role and a baseUrl; a non-creator node cannot sync without an Accountable Node peer`);
+    }
+    if (hasCluster && !peers.some(peer => peer.nodeId === nodeId && (peer.roles ?? []).includes('creator'))) {
+        throw new Error(`Invalid config: with a cluster section the peers list must hold this node (${nodeId}) with the creator role; the machines of the cluster authenticate each other under it`);
+    }
+}
+
 function readConfigFile(configPath: string): NodeConfigFile {
     if (!fs.existsSync(configPath)) {
         throw new AppError(
@@ -338,6 +364,8 @@ let configInstance: ResolvedNodeConfig | null = null;
 // The policy file the config names, loaded at its first use
 let policyFileInstance: BootstrapPolicyFile | null = null;
 let configMeta: ConfigResolutionMeta | null = null;
+// The path of the config file the instance was loaded from; the peers are read from it again at a reload
+let configFilePath: string | null = null;
 
 function ensureValidNetworkName(network: string): asserts network is NetworkName {
     if (!(NETWORKS as readonly string[]).includes(network)) {
@@ -371,10 +399,7 @@ function validateSets(sets: SetsConfig | undefined): void {
  * The config names its policy file with policyMode and policyFile, both required. Local mode is for devnet only:
  * the nodes of a published network load the policy from the registry package.
  */
-/**
- * The cluster section. The machines of a cluster sign with the node's own key and are looked up under the
- * node's own id, so that id must be in the peers list with the creator role.
- */
+/** The cluster section; the rule it sets for the peers list is in checkPeerRules */
 function validateCluster(config: NodeConfig): void {
     const cluster = config.cluster;
     if (cluster === undefined) {
@@ -402,10 +427,6 @@ function validateCluster(config: NodeConfig): void {
     const selfCount = cluster.filter(machine => machine.self === true).length;
     if (selfCount !== 1) {
         throw new Error(`Invalid config: exactly one cluster entry must have "self": true, the entry of this machine; found ${selfCount}`);
-    }
-    const nodeId = config.identity.nodeId;
-    if (!(config.peers ?? []).some(peer => peer.nodeId === nodeId && (peer.roles ?? []).includes('creator'))) {
-        throw new Error(`Invalid config: with a cluster section the peers list must hold this node (${nodeId}) with the creator role; the machines of the cluster authenticate each other under it`);
     }
 }
 
@@ -546,13 +567,7 @@ function loadValidatedConfig(configPath: string, networkSource: ResolutionSource
     } catch (error) {
         throw new AppError(ErrorCode.ERR_INVALID_PUBLIC_KEY, `Invalid config: ${error instanceof Error ? error.message : String(error)}`, { field: 'identity.publicKey' });
     }
-    const peers: PeerConfig[] = (file.peers ?? []).map((peer, index) => {
-        try {
-            return { ...peer, publicKey: readPublicKey(peer.publicKey, `peers[${index}].publicKey (${String(peer.nodeId)})`) };
-        } catch (error) {
-            throw new AppError(ErrorCode.ERR_INVALID_PUBLIC_KEY, `Invalid config: ${error instanceof Error ? error.message : String(error)}`, { field: 'peers' });
-        }
-    });
+    const peers = readPeers(file);
     const base: NodeConfig = { ...file, identity: { ...file.identity, publicKey }, peers };
 
     logger.debug(`Validating identity for identity.nodeId=${nodeId}, role=${role}, publicKey=${file.identity.publicKey}, privkeyEnv=${privkeyEnv}`);
@@ -596,14 +611,10 @@ function loadValidatedConfig(configPath: string, networkSource: ResolutionSource
         );
     }
 
-    // A non-creator node syncs from an Accountable Node peer, so it needs one with a baseUrl
-    if (role !== 'creator' && !(base.peers ?? []).some((peer) => peer.nodeId !== nodeId && !!peer.baseUrl && (peer.roles ?? []).includes('creator'))) {
-        throw new Error(`Invalid config: node ${nodeId} has role ${role} but the peers list has no other node with the creator role and a baseUrl; a non-creator node cannot sync without an Accountable Node peer`);
-    }
-
     validateSets(base.sets);
     validatePolicySource(base);
     validateCluster(base);
+    checkPeerRules(nodeId, role, peers, base.cluster !== undefined);
     validateEtcd(base);
     validateCommandSocket(base.commandSocket);
 
@@ -674,6 +685,7 @@ function getConfigInstance(): ResolvedNodeConfig {
         const loaded = loadValidatedConfig(configPath, networkSource);
         configInstance = loaded.config;
         configMeta = loaded.meta;
+        configFilePath = configPath;
     }
     return configInstance;
 }
@@ -891,6 +903,56 @@ export function GetPeerByNodeId(nodeId: string): PeerConfig | undefined {
     return GetPeers().find(peer => peer.nodeId === nodeId);
 }
 
+/** The node ids of the peers a reload added, changed (address, key, roles or name) and removed */
+export interface PeersChange {
+    added: string[];
+    changed: string[];
+    removed: string[];
+}
+
+function samePeer(a: PeerConfig, b: PeerConfig): boolean {
+    return a.baseUrl === b.baseUrl && a.name === b.name && (a.roles ?? []).join(',') === (b.roles ?? []).join(',') && samePublicKey(a.publicKey, b.publicKey);
+}
+
+/**
+ * Read the peers section of the config file again and replace the list of the running node with it. The section is
+ * checked as at start; a file that fails a check throws and the running list stays as it was. Nothing else of the
+ * config is read again. Every module asks this service for a peer at the moment it uses one, so the new values
+ * hold from the next request on.
+ */
+export function ReloadPeers(): PeersChange {
+    const config = getConfigInstance();
+    if (!configFilePath) {
+        throw new AppError(ErrorCode.ERR_NOT_INITIALIZED, 'The config was not loaded from a file: there is no peers section to read again');
+    }
+    const peers = readPeers(readConfigFile(configFilePath));
+    checkPeerRules(config.identity.nodeId, config.identity.role, peers, config.cluster !== undefined);
+
+    const before = config.peers ?? [];
+    const change: PeersChange = {
+        added: peers.filter(peer => !before.some(old => old.nodeId === peer.nodeId)).map(peer => peer.nodeId),
+        changed: peers.filter(peer => before.some(old => old.nodeId === peer.nodeId) && !samePeer(before.find(old => old.nodeId === peer.nodeId)!, peer)).map(peer => peer.nodeId),
+        removed: before.filter(old => !peers.some(peer => peer.nodeId === old.nodeId)).map(old => old.nodeId)
+    };
+    configInstance = { ...config, peers };
+    logger.info(`[config] Peers read again from ${configFilePath}: ${peers.length} peer(s), added ${change.added.join(',') || 'none'}, changed ${change.changed.join(',') || 'none'}, removed ${change.removed.join(',') || 'none'}`);
+    return change;
+}
+
+/**
+ * The config this node runs with, in the layout of the config file: the values as resolved at start (the data
+ * directory, the chain id, the REST host and its origins) and the peers as last read, every public key as its
+ * public key string. It holds no secret: identity.privkeyEnv is the name of a variable.
+ */
+export function LoadedConfig(): Record<string, unknown> {
+    const config = getConfigInstance();
+    return {
+        ...config,
+        identity: { ...config.identity, publicKey: encodePublicKey(config.identity.publicKey) },
+        peers: (config.peers ?? []).map(peer => ({ ...peer, publicKey: encodePublicKey(peer.publicKey) }))
+    };
+}
+
 /**
  * Get the current node's identity configuration
  * @returns The identity configuration for this node
@@ -968,6 +1030,7 @@ export function resetConfigForTesting(): void {
     configInstance = null;
     policyFileInstance = null;
     configMeta = null;
+    configFilePath = null;
     cliParams = {};
 }
 

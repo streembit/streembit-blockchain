@@ -8,9 +8,11 @@
  * Usage:
  *   CONFIG_PATH=<config file> npm run node:cmd -- <command> [name=value ...]
  *
- * Commands: status and get key=<storage key> on every node (get answers the value the node stores under one
- * storage key, for example get key=meta/blockcount); set-active and set-standby on a machine of the Accountable Node. An unknown
- * command is answered by the node with the list of its commands.
+ * Commands: status, get key=<storage key>, read-config and reload-peers on every node (get answers the value the
+ * node stores under one storage key, for example get key=meta/blockcount; read-config answers the config the node
+ * has loaded; reload-peers makes the node read the peers section of its config file again); set-active and
+ * set-standby on a machine of the Accountable Node. An unknown command is answered by the node with the list of its
+ * commands.
  */
 
 import { existsSync } from 'node:fs';

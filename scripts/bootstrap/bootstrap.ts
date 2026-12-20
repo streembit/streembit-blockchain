@@ -41,7 +41,6 @@ import { initCluster, joinCluster } from '../../node/src/common/services/cluster
 import { logger } from '../../node/src/common/util/logger';
 import { initTransactionPool } from '../../node/src/mempool/TransactionPool';
 import { initTransactionBatcher } from '../../node/src/mempool/TransactionBatcher';
-import { getCurrentNodeIdentity, getPeers } from '../../node/src/common/services/registry';
 import { getPeerMesh } from '../../node/src/api/rest/service/PeerMesh';
 import { initBlockTransport } from '../../node/src/net/http/HttpBlockTransport';
 import { initEngineService } from '../../node/src/consensus/engine/EngineService';
@@ -155,8 +154,7 @@ async function StartBootstrapRuntime(): Promise<void> {
     initTransactionPool();
     initTransactionBatcher();
 
-    const identity = await getCurrentNodeIdentity();
-    getPeerMesh().initPeers(await getPeers(), identity.nodeId);
+    // The peer mesh under the transport asks the config service for the peers at every use
     await initBlockTransport();
 
     // The engine service creates the engines and becomes the batcher's set consumer

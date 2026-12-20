@@ -1,6 +1,6 @@
 import { URL } from 'node:url';
 
-import type { Block, BlockIndex, PeerInfo, StateDiff, SignerPublicKey } from 'streembit-bc-types';
+import type { Block, BlockIndex, StateDiff } from 'streembit-bc-types';
 import { NSkey } from 'streembit-bc-types';
 
 import { logger } from '../../../common/util/logger';
@@ -10,7 +10,7 @@ import { createSignedRequestHeaders, verifySignedResponse } from '../auth/peer-a
 import { computeBlockHash } from '../../../core/block/Block';
 import { get, getBlock, getBlockDetached, getBlockIndex, getBlockIndexByCount, getBlocksCount, getTipHash } from '../../../storage';
 import type { BlockBatchEntry, InboundBlockEnvelope } from '../../../consensus/engine/Engine';
-import { ClusterMachines } from '../../../common/services/config';
+import { ClusterMachines, GetPeers, GetNodeIdentity } from '../../../common/services/config';
 import nodeEvents, { NODE_EVENTS } from '../../../common/services/nodeevents';
 import { AppError, ErrorCode } from '../../../common/errors';
 import fastq from 'fastq';
@@ -62,12 +62,17 @@ interface PeerDown {
     reportedAt: number;
 }
 
-interface PeerState {
+/** A peer as the config service describes it at this moment; the mesh keeps no copy of these values */
+interface MeshPeer {
+    peerId: string;
     baseUrl: string;
-    publicKey: SignerPublicKey | null;
     roles: string[];
     // The node id the peer signs its replies under: its own, or this node's for a machine of this node's cluster
     signerId: string;
+}
+
+/** What the mesh itself keeps per peer: its send queue and what it observed of the deliveries */
+interface PeerState {
     // One send at a time per peer, in height order; a slow or dead peer delays only its own queue
     queue: queueAsPromised<SendEntry, void>;
     // Totals since the peer table was built
@@ -103,56 +108,63 @@ const LATEST_TIMEOUT_MS = 3_000;
 const CLUSTER_LATEST_TIMEOUT_MS = 1_000;
 
 class PeerMesh {
-    private peers = new Map<string, PeerState>();
+    // The mesh's own state per peer id; the peers themselves are the config service's
+    private states = new Map<string, PeerState>();
 
     private initializedIdentity = false;
 
     /**
-     * Populate the peer table from configuration.
-     * Must be called once during bootstrap, before the external server starts.
-     * The current node is excluded so a producer never publishes to itself.
+     * The peers of this node, asked of the config service at every use: the peers list without this node (a
+     * producer never publishes to itself) and without entries that have no baseUrl, and the other machines of the
+     * Accountable Node's cluster. Those run this node's identity, so each is a peer under its URL with the role
+     * cluster and signs its replies under this node's own id. The state of a peer that is no longer a peer is
+     * dropped here.
      */
-    public initPeers(peers: PeerInfo[], selfNodeId: string): void {
-        for (const state of this.peers.values()) {
-            state.queue.kill();
+    private currentPeers(): MeshPeer[] {
+        const selfNodeId = GetNodeIdentity().nodeId;
+        const peers: MeshPeer[] = [];
+        for (const peer of GetPeers()) {
+            if (peer.nodeId === selfNodeId || !peer.baseUrl) {
+                continue;
+            }
+            peers.push({ peerId: peer.nodeId, baseUrl: peer.baseUrl, roles: peer.roles ?? [], signerId: peer.nodeId });
         }
-        this.peers.clear();
-        for (const peer of peers) {
-            if (peer.nodeId === selfNodeId) {
-                continue;
-            }
-            if (!peer.baseUrl) {
-                logger.warn('[PeerMesh] Skipping peer without baseUrl', { nodeId: peer.nodeId });
-                continue;
-            }
-            const state: PeerState = {
-                baseUrl: peer.baseUrl,
-                publicKey: peer.publicKey,
-                roles: peer.roles ?? [],
-                signerId: peer.nodeId,
-                queue: fastq.promise((entry: SendEntry) => this.sendQueued(peer.nodeId, state, entry), 1),
-                counts: { skipped: 0, failed: 0, rejected: 0 },
-                down: null
-            };
-            this.peers.set(peer.nodeId, state);
+        for (const machine of ClusterMachines()) {
+            peers.push({ peerId: machine.url, baseUrl: machine.url, roles: [CLUSTER_ROLE], signerId: selfNodeId });
         }
 
-        // The other machines of the Accountable Node's cluster: they run this node's identity, so each is in the
-        // table under its URL with the role cluster, and signs its replies under this node's own id
-        const selfKey = peers.find(peer => peer.nodeId === selfNodeId)?.publicKey ?? null;
-        for (const machine of ClusterMachines()) {
-            const state: PeerState = {
-                baseUrl: machine.url,
-                publicKey: selfKey,
-                roles: [CLUSTER_ROLE],
-                signerId: selfNodeId,
-                queue: fastq.promise((entry: SendEntry) => this.sendQueued(machine.url, state, entry), 1),
+        for (const [peerId, state] of this.states) {
+            if (!peers.some(peer => peer.peerId === peerId)) {
+                state.queue.kill();
+                this.states.delete(peerId);
+                logger.info(`[PeerMesh] Peer ${peerId} is no longer a peer of this node: its send queue is dropped`);
+            }
+        }
+        return peers;
+    }
+
+    /** The peer of that id as the config service describes it now; throws when it is not a peer */
+    private peerOf(peerId: string): MeshPeer {
+        const peer = this.currentPeers().find(candidate => candidate.peerId === peerId);
+        if (!peer) {
+            throw new AppError(ErrorCode.ERR_PEER_UNKNOWN, 'Peer not registered', { peerId });
+        }
+        return peer;
+    }
+
+    /** The mesh's state of a peer, created the first time the peer is used */
+    private stateOf(peerId: string): PeerState {
+        let state = this.states.get(peerId);
+        if (!state) {
+            const created: PeerState = {
+                queue: fastq.promise((entry: SendEntry) => this.sendQueued(peerId, created, entry), 1),
                 counts: { skipped: 0, failed: 0, rejected: 0 },
                 down: null
             };
-            this.peers.set(machine.url, state);
+            this.states.set(peerId, created);
+            state = created;
         }
-        logger.info(`[PeerMesh] Peer table initialized with ${this.peers.size} peer(s): ${Array.from(this.peers.keys()).join(', ')}`);
+        return state;
     }
 
     /**
@@ -165,7 +177,8 @@ class PeerMesh {
     public async broadcastBlock(block: Block, blockCount: number): Promise<void> {
         await this.ensureIdentity();
 
-        if (this.peers.size === 0) {
+        const peers = this.currentPeers();
+        if (peers.length === 0) {
             return;
         }
 
@@ -181,32 +194,31 @@ class PeerMesh {
             detached: await getBlockDetached(block)
         };
 
-        const peers = Array.from(this.peers.entries());
-        const mirrors = peers.filter(([, state]) => isMirrorOnly(state.roles));
-        const machines = peers.filter(([, state]) => isClusterMachine(state.roles));
-        const validators = peers.filter(([, state]) => !isMirrorOnly(state.roles) && !isClusterMachine(state.roles));
+        const mirrors = peers.filter(peer => isMirrorOnly(peer.roles));
+        const machines = peers.filter(peer => isClusterMachine(peer.roles));
+        const validators = peers.filter(peer => !isMirrorOnly(peer.roles) && !isClusterMachine(peer.roles));
 
         // The standby machines of this Accountable Node get the envelope with the block's batch entry
         if (machines.length > 0) {
             const batch = await this.readBatchEntry(blockCount);
             const machineEntry = await this.signEntry(batch ? { ...envelope, batch } : envelope);
-            for (const [peerId, state] of machines) {
-                this.enqueue(peerId, state, machineEntry);
+            for (const peer of machines) {
+                this.enqueue(peer.peerId, this.stateOf(peer.peerId), machineEntry);
             }
         }
 
         if (validators.length > 0) {
             const entry = await this.signEntry(envelope);
-            for (const [peerId, state] of validators) {
-                this.enqueue(peerId, state, entry);
+            for (const peer of validators) {
+                this.enqueue(peer.peerId, this.stateOf(peer.peerId), entry);
             }
         }
 
         if (mirrors.length > 0) {
             const stateDiff = await this.readStateDiff(blockCount);
             const mirrorEntry = await this.signEntry(stateDiff ? { ...envelope, stateDiff } : envelope);
-            for (const [peerId, state] of mirrors) {
-                this.enqueue(peerId, state, mirrorEntry);
+            for (const peer of mirrors) {
+                this.enqueue(peer.peerId, this.stateOf(peer.peerId), mirrorEntry);
             }
         }
     }
@@ -220,10 +232,8 @@ class PeerMesh {
      */
     public async pushTipIfBehind(peerId: string): Promise<void> {
         await this.ensureIdentity();
-        const state = this.peers.get(peerId);
-        if (!state) {
-            throw new AppError(ErrorCode.ERR_PEER_UNKNOWN, 'Peer not registered', { peerId });
-        }
+        this.peerOf(peerId);
+        const state = this.stateOf(peerId);
 
         // An empty chain has no block to push
         const tipHash = await getTipHash();
@@ -253,21 +263,24 @@ class PeerMesh {
 
     /** Per-peer send queue state, for the status route and tests */
     public peerSendStats(): PeerSendStats[] {
-        return Array.from(this.peers.entries()).map(([peerId, state]) => ({
-            peerId,
-            waiting: state.queue.length(),
-            running: state.queue.running(),
-            down: state.down !== null,
-            skipped: state.counts.skipped,
-            failed: state.counts.failed,
-            rejected: state.counts.rejected,
-            lastAck: state.lastAck
-        }));
+        return this.currentPeers().map(({ peerId }) => {
+            const state = this.stateOf(peerId);
+            return {
+                peerId,
+                waiting: state.queue.length(),
+                running: state.queue.running(),
+                down: state.down !== null,
+                skipped: state.counts.skipped,
+                failed: state.counts.failed,
+                rejected: state.counts.rejected,
+                lastAck: state.lastAck
+            };
+        });
     }
 
     /** Resolves once every peer's send queue is empty. For shutdown and tests. */
     public async sendQueuesDrained(): Promise<void> {
-        await Promise.all(Array.from(this.peers.values()).map(state => state.queue.drained()));
+        await Promise.all(Array.from(this.states.values()).map(state => state.queue.drained()));
     }
 
     private async signEntry(envelope: InboundBlockEnvelope): Promise<SendEntry> {
@@ -285,7 +298,7 @@ class PeerMesh {
         void state.queue.push(entry).catch(() => undefined);
     }
 
-    /** The per-peer queue worker: sends one queued block and never rejects */
+    /** The per-peer queue worker: sends one queued block to the peer's address of that moment and never rejects */
     private async sendQueued(peerId: string, state: PeerState, entry: SendEntry): Promise<void> {
         try {
             let headers = entry.headers;
@@ -293,14 +306,15 @@ class PeerMesh {
                 logger.debug(`[PeerMesh] Signing block ${entry.cursor.height} again for peer ${peerId} after waiting in its queue`);
                 headers = await createSignedRequestHeaders('POST', PUBLISH_PATH, entry.canonicalBody);
             }
-            const result = await this.sendPublish(peerId, state, entry.cursor, entry.canonicalBody, headers);
+            const peer = this.peerOf(peerId);
+            const result = await this.sendPublish(peer, entry.cursor, entry.canonicalBody, headers);
             if (result.status === 'ack') {
                 this.delivered(peerId, state, result.cursor);
                 return;
             }
             this.notDelivered(peerId, state, 'rejected', `block ${entry.cursor.height} rejected: ${result.reason}`);
             // Announced for the validator service; a machine of this node's cluster is not a validator
-            if (!isClusterMachine(state.roles)) {
+            if (!isClusterMachine(peer.roles)) {
                 nodeEvents.emit(NODE_EVENTS.BLOCK_REFUSED_BY_PEER, peerId, entry.cursor.height, result.reason ?? 'unknown', result.code);
             }
         } catch (error) {
@@ -370,9 +384,9 @@ class PeerMesh {
         return index?.stateHash ? { height, hash, stateHash: index.stateHash } : { height, hash };
     }
 
-    private async sendPublish(peerId: string, state: PeerState, cursor: BlockCursor, canonicalBody: string, headers: Record<string, string>): Promise<{ status: 'ack' | 'nak'; cursor: BlockCursor; reason?: string; code?: string; }> {
+    private async sendPublish(peer: MeshPeer, cursor: BlockCursor, canonicalBody: string, headers: Record<string, string>): Promise<{ status: 'ack' | 'nak'; cursor: BlockCursor; reason?: string; code?: string; }> {
         const path = PUBLISH_PATH;
-        const url = new URL(path, `${state.baseUrl}/`).toString();
+        const url = new URL(path, `${peer.baseUrl}/`).toString();
         const response = await fetch(url, {
             method: 'POST',
             headers,
@@ -396,13 +410,13 @@ class PeerMesh {
             return { status: 'nak', cursor, reason, code };
         }
 
-        await verifySignedResponse('POST', path, text, response.headers, state.signerId);
+        await verifySignedResponse('POST', path, text, response.headers, peer.signerId);
 
         let parsed: any;
         try {
             parsed = JSON.parse(text);
         } catch (error) {
-            logger.error('[PeerMesh] Failed to parse peer response', { peerId, error: error instanceof Error ? error.message : String(error) });
+            logger.error('[PeerMesh] Failed to parse peer response', { peerId: peer.peerId, error: error instanceof Error ? error.message : String(error) });
             return { status: 'nak', cursor, reason: 'ERR_INVALID_RESPONSE' };
         }
 
@@ -439,15 +453,12 @@ class PeerMesh {
 
     public async requestRange(peerId: string, request: BlockRangeRequest): Promise<BlockRangeResponse> {
         await this.ensureIdentity();
-        const state = this.peers.get(peerId);
-        if (!state) {
-            throw new AppError(ErrorCode.ERR_PEER_UNKNOWN, 'Peer not registered', { peerId });
-        }
+        const peer = this.peerOf(peerId);
 
         const path = '/p2p/blocks';
         const canonicalBody = encodeDeterministicJSON(request, { asString: true });
         const headers = await createSignedRequestHeaders('POST', path, canonicalBody);
-        const url = new URL(path, `${state.baseUrl}/`).toString();
+        const url = new URL(path, `${peer.baseUrl}/`).toString();
 
         const response = await fetch(url, {
             method: 'POST',
@@ -464,7 +475,7 @@ class PeerMesh {
         }
 
         const text = await response.text();
-        await verifySignedResponse('POST', path, text, response.headers, state.signerId);
+        await verifySignedResponse('POST', path, text, response.headers, peer.signerId);
 
         const parsed = JSON.parse(text) as BlockRangeResponse;
         return parsed;
@@ -476,21 +487,18 @@ class PeerMesh {
      */
     public async requestLatest(peerId: string): Promise<LatestResponse> {
         await this.ensureIdentity();
-        const state = this.peers.get(peerId);
-        if (!state) {
-            throw new AppError(ErrorCode.ERR_PEER_UNKNOWN, 'Peer not registered', { peerId });
-        }
+        const peer = this.peerOf(peerId);
 
         const path = '/p2p/latest';
         const canonicalBody = encodeDeterministicJSON({}, { asString: true });
         const headers = await createSignedRequestHeaders('POST', path, canonicalBody);
-        const url = new URL(path, `${state.baseUrl}/`).toString();
+        const url = new URL(path, `${peer.baseUrl}/`).toString();
 
         const response = await fetch(url, {
             method: 'POST',
             headers,
             body: canonicalBody,
-            signal: AbortSignal.timeout(isClusterMachine(state.roles) ? CLUSTER_LATEST_TIMEOUT_MS : LATEST_TIMEOUT_MS)
+            signal: AbortSignal.timeout(isClusterMachine(peer.roles) ? CLUSTER_LATEST_TIMEOUT_MS : LATEST_TIMEOUT_MS)
         });
 
         if (!response.ok) {
@@ -501,18 +509,18 @@ class PeerMesh {
         }
 
         const text = await response.text();
-        await verifySignedResponse('POST', path, text, response.headers, state.signerId);
+        await verifySignedResponse('POST', path, text, response.headers, peer.signerId);
 
         return JSON.parse(text) as LatestResponse;
     }
 
     public listPeers(): string[] {
-        return Array.from(this.peers.keys());
+        return this.currentPeers().map(peer => peer.peerId);
     }
 
     /** Peer ids whose configured roles include the given role, for example 'creator'. */
     public listPeersByRole(role: string): string[] {
-        return Array.from(this.peers.entries()).filter(([, peer]) => peer.roles.includes(role)).map(([id]) => id);
+        return this.currentPeers().filter(peer => peer.roles.includes(role)).map(peer => peer.peerId);
     }
 
     private async ensureIdentity(): Promise<void> {

@@ -14,7 +14,7 @@ import { createServer, type Server } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import * as Store from '../../../../../node/src/storage/index';
-import { initRegistry, getCurrentNodeIdentity, getCurrentNodeKey, getPeers } from '../../../../../node/src/common/services/registry';
+import { initRegistry, getCurrentNodeIdentity, getCurrentNodeKey } from '../../../../../node/src/common/services/registry';
 import { initCluster, joinCluster, makeActive, makeStandby, getNodeStatus, NodeStatus } from '../../../../../node/src/common/services/cluster';
 import nodeEvents, { NODE_EVENTS } from '../../../../../node/src/common/services/nodeevents';
 import { logger } from '../../../../../node/src/common/util/logger';
@@ -86,7 +86,8 @@ describe('HttpBlockTransport - a validator reports its Accountable Node unreacha
         await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
         const address = server.address();
         url = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`;
-        getPeerMesh().initPeers([{ nodeId: CREATOR, publicKey: publicKeyOf(creatorKeys), baseUrl: url, roles: ['creator'] }], 'node001');
+        // The Accountable Node peer at the stub's address: the peer mesh asks the config service for it at every use
+        initTestConfig(SUITE, { peers: [{ nodeId: CREATOR, name: 'creator', roles: ['creator'], baseUrl: url, publicKey: encodePublicKey(creatorKeys) }] });
 
         errorMock = mock.method(logger, 'error');
         infoMock = mock.method(logger, 'info');
@@ -248,7 +249,6 @@ describe('HttpBlockTransport - the catch-up before a machine of the Accountable 
         await initCluster();
         await initRegistry();
         Store.configureStorage(await Store.makeStorage('memory', { type: 'memory' }));
-        getPeerMesh().initPeers(await getPeers(), nodeId);
         await initBlockTransport();
 
         warnMock = mock.method(logger, 'warn', () => undefined);

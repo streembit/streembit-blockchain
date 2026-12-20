@@ -1,6 +1,7 @@
 // tests/unit/node/common/services/config.test.ts
 // Test setup: Uses runtime-generated keypairs and config file; a test rewrites the file and reads it again as a
-// node start does. The config is read once at start: a changed file takes effect at the next start only.
+// node start does. The config is read once at start: a changed file takes effect at the next start only, except its
+// peers section, which ReloadPeers reads again. LoadedConfig returns the config the node runs with.
 
 import * as path from 'path';
 import * as fs from 'fs';
@@ -13,6 +14,8 @@ import {
     initConfig,
     resetConfigForTesting,
     GetPeers,
+    ReloadPeers,
+    LoadedConfig,
     ChainId,
     Version,
     GetNodeIdentity,
@@ -94,6 +97,69 @@ describe('config service at start', () => {
         writeConfigFile(config);
 
         expect(GetPeers()).toEqual([asLoaded(VALIDATOR_PEER)]);
+    });
+
+    it('ReloadPeers reads the peers section again and answers the node ids added, changed and removed', () => {
+        const added = { ...CREATOR_PEER, nodeId: 'mirror-1', name: 'mirror-1', roles: ['mirror'] };
+        const config = readConfigFile();
+        config.peers = [VALIDATOR_PEER, CREATOR_PEER];
+        writeConfigFile(config);
+        start();
+
+        config.peers = [{ ...VALIDATOR_PEER, baseUrl: 'http://127.0.0.1:7999' }, added];
+        writeConfigFile(config);
+
+        expect(ReloadPeers()).toEqual({ added: ['mirror-1'], changed: ['validator-0001'], removed: ['creator-1'] });
+        expect(GetPeers()).toEqual([asLoaded({ ...VALIDATOR_PEER, baseUrl: 'http://127.0.0.1:7999' }), asLoaded(added)]);
+
+        // The same file again: nothing changed
+        expect(ReloadPeers()).toEqual({ added: [], changed: [], removed: [] });
+    });
+
+    it('ReloadPeers reads nothing but the peers', () => {
+        const config = readConfigFile();
+        const setSize = Sets().setSize;
+        config.sets.setSize = setSize + 5;
+        config.peers = [CREATOR_PEER];
+        writeConfigFile(config);
+
+        expect(ReloadPeers()).toEqual({ added: ['creator-1'], changed: [], removed: ['validator-0001'] });
+        expect(Sets().setSize).toBe(setSize);
+    });
+
+    it('ReloadPeers refuses a peers section that fails a check of the start, and the running list stays', () => {
+        const config = readConfigFile();
+        config.peers = [{ ...CREATOR_PEER, publicKey: 'not a key' }];
+        writeConfigFile(config);
+        expect(() => ReloadPeers()).toThrow('peers[0].publicKey');
+        expect(GetPeers()).toEqual([asLoaded(VALIDATOR_PEER)]);
+
+        // A validator must keep another node with the creator role and a baseUrl
+        const validatorConfig = readConfigFile();
+        validatorConfig.identity.role = 'validator';
+        validatorConfig.peers = [CREATOR_PEER];
+        writeConfigFile(validatorConfig);
+        start();
+        validatorConfig.peers = [VALIDATOR_PEER];
+        writeConfigFile(validatorConfig);
+        expect(() => ReloadPeers()).toThrow('cannot sync without an Accountable Node peer');
+        expect(GetPeers()).toEqual([asLoaded(CREATOR_PEER)]);
+    });
+
+    it('LoadedConfig answers the running config in the layout of the file: public key strings, resolved values, the peers as last read', () => {
+        const file = readConfigFile();
+        const loaded = LoadedConfig() as any;
+        expect(loaded.identity).toEqual(file.identity);
+        expect(loaded.peers).toEqual([VALIDATOR_PEER]);
+        expect(loaded.sets).toEqual(file.sets);
+        expect(loaded.dataDir).toBe(path.resolve(process.cwd(), file.dataDir));
+        expect(loaded.chainId).toBe(ChainId());
+
+        file.peers = [CREATOR_PEER];
+        writeConfigFile(file);
+        expect((LoadedConfig() as any).peers).toEqual([VALIDATOR_PEER]);
+        ReloadPeers();
+        expect((LoadedConfig() as any).peers).toEqual([CREATOR_PEER]);
     });
 
     it('refuses a file that is invalid JSON', () => {

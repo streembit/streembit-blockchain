@@ -1,7 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { getTipHash, getBlockIndex } from '../../../../storage';
-import { askBlockNotApplied } from '../node-state';
+import { askStalled } from '../node-state';
 import type { LatestReply } from '../../messages/p2p';
 import type { BlockIndex } from 'streembit-bc-types';
 
@@ -25,9 +25,9 @@ export async function handleGetLatest(_request: FastifyRequest, _reply: FastifyR
         hash
     };
 
-    const failure = await askBlockNotApplied();
+    const failure = await askStalled();
     if (failure) {
-        payload.notApplied = { height: failure.height, hash: failure.hash, reason: failure.reason };
+        payload.stalled = { height: failure.height, hash: failure.hash, reason: failure.reason };
     }
 
     return payload;

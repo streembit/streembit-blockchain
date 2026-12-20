@@ -12,7 +12,6 @@
 
 import * as Store from '../../storage/index';
 import {
-    GetPeers,
     GetPeerByNodeId,
     GetNodeIdentity,
     Network,
@@ -305,10 +304,6 @@ function mapPeerConfig(config: PeerConfig): PeerInfo {
         baseUrl: config.baseUrl,
         roles: config.roles,
     };
-}
-
-export async function getPeers(): Promise<PeerInfo[]> {
-    return GetPeers().map(mapPeerConfig);
 }
 
 export async function getPeer(nodeId: string): Promise<PeerInfo | null> {

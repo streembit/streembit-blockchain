@@ -48,7 +48,7 @@ function idsOf(txs: Transaction[]): string[] {
 
 /** A provider whose probe is scripted: alive answers a tip, dead answers null */
 function provider(id: string, alive: () => boolean, tip: () => LatestReply = () => ({ height: 1, hash: 'ff'.repeat(32) })): NetworkValidatorProvider {
-    const p = new NetworkValidatorProvider({ id, publicKeys: [KEY] }, `http://127.0.0.1:1${id.slice(-1)}`);
+    const p = new NetworkValidatorProvider({ id, publicKeys: [KEY] });
     // The probe is a signed HTTP request; the test replaces it with the scripted answer
     p.probe = async () => (alive() ? tip() : null);
     return p;
@@ -98,7 +98,7 @@ describe('NetworkValidatorProvider - availability transitions', () => {
 
     it('checkAttestation refuses an attestation signed with a key other than the registered one, and a detached part that is not exactly the attestation\'s', async () => {
         const keys = createKeyPair(SCHEME_ED25519_MLDSA65);
-        const registered = new NetworkValidatorProvider({ id: 'v1', publicKeys: [publicKeyOf(keys)] }, 'http://127.0.0.1:11');
+        const registered = new NetworkValidatorProvider({ id: 'v1', publicKeys: [publicKeyOf(keys)] });
         const validator = new Validator('v1', keys);
         const set = [tx(1)];
         const request = { setNumber: 3, parentHash: PARENT, transactions: set, detached: NO_DETACHED, creatorId: 'creator', validatorId: 'v1' };
@@ -140,7 +140,7 @@ describe('ValidatorManager - probing sets availability', () => {
     });
 
     it('lists no unavailable validator at start, every validator available with its timing', () => {
-        expect(manager.availability()).toMatchObject({ total: 2, unavailable: [], disagreed: [], notApplied: [], sets: EMPTY_SETS });
+        expect(manager.availability()).toMatchObject({ total: 2, unavailable: [], disagreed: [], stalled: [], sets: EMPTY_SETS });
         const states = manager.availability().states;
         expect(states.map(s => s.validatorId)).toEqual(['v1', 'v2']);
         expect(states.every(s => s.state === 'available' && s.since > 0)).toBe(true);
@@ -150,7 +150,7 @@ describe('ValidatorManager - probing sets availability', () => {
         alive2 = false;
         await manager.probeValidators();
         expect(p2.isActive).toBe(false);
-        expect(manager.availability()).toMatchObject({ total: 2, unavailable: ['v2'], disagreed: [], notApplied: [], sets: EMPTY_SETS });
+        expect(manager.availability()).toMatchObject({ total: 2, unavailable: ['v2'], disagreed: [], stalled: [], sets: EMPTY_SETS });
         expect(manager.availability().states.find(s => s.validatorId === 'v2')?.state).toBe('unavailable');
     });
 
@@ -158,7 +158,7 @@ describe('ValidatorManager - probing sets availability', () => {
         alive2 = true;
         await manager.probeValidators();
         expect(p2.isActive).toBe(true);
-        expect(manager.availability()).toMatchObject({ total: 2, unavailable: [], disagreed: [], notApplied: [], sets: EMPTY_SETS });
+        expect(manager.availability()).toMatchObject({ total: 2, unavailable: [], disagreed: [], stalled: [], sets: EMPTY_SETS });
         const v2 = manager.availability().states.find(s => s.validatorId === 'v2')!;
         expect(v2.state).toBe('available');
         expect(v2.height).toBe(1);
@@ -169,7 +169,7 @@ describe('ValidatorManager - probing sets availability', () => {
         alive1 = false;
         alive2 = false;
         await manager.probeValidators();
-        expect(manager.availability()).toMatchObject({ total: 2, unavailable: ['v1', 'v2'], disagreed: [], notApplied: [], sets: EMPTY_SETS });
+        expect(manager.availability()).toMatchObject({ total: 2, unavailable: ['v1', 'v2'], disagreed: [], stalled: [], sets: EMPTY_SETS });
     });
 
     it('drops a probe\'s answer when something newer was observed while it ran', async () => {
@@ -193,7 +193,7 @@ describe('ValidatorManager - probing sets availability', () => {
     });
 
     it('keeps one probe in flight per validator: concurrent callers share the request', async () => {
-        const p = new NetworkValidatorProvider({ id: 'v7', publicKeys: [KEY] }, 'http://127.0.0.1:17');
+        const p = new NetworkValidatorProvider({ id: 'v7', publicKeys: [KEY] });
         let requests = 0;
         let release: () => void = () => undefined;
         const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -209,6 +209,19 @@ describe('ValidatorManager - probing sets availability', () => {
         // Settled: the next call is a new request
         await p.probe();
         expect(requests).toBe(2);
+    });
+
+    it('a validator without a peer entry in the config is not reachable: its probe answers null and a set to it throws unreachable', async () => {
+        const p = new NetworkValidatorProvider({ id: 'v8', publicKeys: [KEY] });
+        expect(await p.probe()).toBe(null);
+        let thrown: unknown = null;
+        try {
+            await p.attestSet({ setNumber: 1, parentHash: PARENT, transactions: [tx(1)], detached: NO_DETACHED, creatorId: 'creator', validatorId: 'v8' });
+        } catch (error) {
+            thrown = error;
+        }
+        expect(thrown instanceof ValidatorUnreachableError).toBe(true);
+        expect((thrown as Error).message).toContain('no peer entry with a baseUrl in the config');
     });
 });
 
@@ -376,27 +389,27 @@ describe('ValidatorManager - an excluded validator returns once a probe shows it
 
     it('a validator reporting a block it cannot apply is excluded below that block and listed with the block, its hash and the reason; a reply without the failure does not clear it; it returns only with the creator\'s block at the failed height and no failure', async () => {
         const failure = { height: 12, hash: CREATOR_BLOCKS[12], reason: 'block 12: state hash mismatch: this node aa, the creator bb' };
-        validatorTip = { height: 11, hash: CREATOR_BLOCKS[11], notApplied: failure };
+        validatorTip = { height: 11, hash: CREATOR_BLOCKS[11], stalled: failure };
         await manager.probeValidators();
         expect(manager.availability().disagreed).toEqual(['v1']);
-        expect(manager.availability().notApplied).toEqual([{ validatorId: 'v1', ...failure }]);
-        expect(manager.availability().states[0].state).toBe('unable-to-apply-block');
+        expect(manager.availability().stalled).toEqual([{ validatorId: 'v1', ...failure }]);
+        expect(manager.availability().states[0].state).toBe('stalled');
 
         // Restarted below the failed block and reporting nothing: the failure is not cleared and it stays out
         validatorTip = { height: 11, hash: CREATOR_BLOCKS[11] };
         await manager.probeValidators();
         expect(manager.availability().disagreed).toEqual(['v1']);
-        expect(manager.availability().notApplied).toEqual([{ validatorId: 'v1', ...failure }]);
+        expect(manager.availability().stalled).toEqual([{ validatorId: 'v1', ...failure }]);
 
         // The creator's block at the failed height, but the reply still carries the failure: it stays out
-        validatorTip = { height: 12, hash: CREATOR_BLOCKS[12], notApplied: failure };
+        validatorTip = { height: 12, hash: CREATOR_BLOCKS[12], stalled: failure };
         await manager.probeValidators();
         expect(manager.availability().disagreed).toEqual(['v1']);
 
         // The block is applied: no failure in the reply and the creator's block at the failed height
         validatorTip = { height: 12, hash: CREATOR_BLOCKS[12] };
         await manager.probeValidators();
-        expect(manager.availability().notApplied).toEqual([]);
+        expect(manager.availability().stalled).toEqual([]);
         expect(manager.availability().disagreed).toEqual([]);
         expect(manager.availability().states[0].state).toBe('available');
     });
@@ -534,7 +547,7 @@ describe('ValidatorManager - availability from the set traffic, and the log line
         const set = [tx(13)];
         await expect(manager.attestSet(13, PARENT, set, NO_DETACHED, idsOf(set), 'creator')).rejects.toThrow('no validator available after 3 attempt(s)');
         expect(providers.every(p => !p.isActive)).toBe(true);
-        expect(linesOf(error).filter(l => l.includes('No validator available'))).toEqual(['[Validator Manager] No validator available: 3 configured, 3 unavailable, 0 excluded of which 0 unable to apply a block; no block is produced and every set is refused with "retry" until one returns']);
+        expect(linesOf(error).filter(l => l.includes('No validator available'))).toEqual(['[Validator Manager] No validator available: 3 configured, 3 unavailable, 0 excluded of which 0 stalled; no block is produced and every set is refused with "retry" until one returns']);
 
         // A set while none is available: refused with the marker the engine logs at debug, no further line
         resetLines();

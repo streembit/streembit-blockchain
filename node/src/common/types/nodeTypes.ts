@@ -43,12 +43,12 @@ export interface SetCounters {
 
 
 /** A validator that cannot apply the creator's next block, as its /p2p/latest reply reports it: that block's height, hash and the reason */
-export interface ValidatorNotApplying extends BlockNotApplied {
+export interface StalledValidator extends BlockNotApplied {
     validatorId: string;
 }
 
 /** A network validator's state: in set selection, or out because it did not answer, its verdicts disagreed, or it reported a block it cannot apply */
-export type ValidatorState = 'available' | 'unavailable' | 'excluded' | 'unable-to-apply-block';
+export type ValidatorState = 'available' | 'unavailable' | 'excluded' | 'stalled';
 
 /** One network validator as the status route reports it: its state, since when (ms epoch), the height its last probe reported, and its last answer */
 export interface ValidatorStatus {
@@ -73,7 +73,7 @@ export interface ValidatorAvailability {
     minimum: number;
     unavailable: string[];
     disagreed: string[];
-    notApplied: ValidatorNotApplying[];
+    stalled: StalledValidator[];
     states: ValidatorStatus[];
     sets: SetCounters;
 }

@@ -9,9 +9,9 @@ import type { BlockNotApplied, ValidatorAvailability } from '../../../common/typ
  */
 
 /** The next block of the Accountable Node this validator could not apply; null while it applies blocks, and on a node that is not a validator */
-export function askBlockNotApplied(): Promise<BlockNotApplied | null> {
+export function askStalled(): Promise<BlockNotApplied | null> {
     return new Promise<BlockNotApplied | null>((resolve) => {
-        if (!nodeEvents.emit(NODE_EVENTS.NOT_APPLIED_REQUEST, resolve)) {
+        if (!nodeEvents.emit(NODE_EVENTS.STALLED_REQUEST, resolve)) {
             resolve(null);
         }
     });
