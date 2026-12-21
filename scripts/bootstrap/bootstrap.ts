@@ -250,12 +250,15 @@ function requireAddress(address: string | undefined, name: string): string {
 // STEPS
 // ============================================================================
 
-/** At least one bootstrap policy validator is available to attest: no block is produced without one */
+/**
+ * At least one bootstrap policy validator is available to attest: no block is produced without one. A validator
+ * counts only once it has answered a probe: before its first probe returns it is listed available without having been reached.
+ */
 async function WaitForValidators(): Promise<void> {
     console.log('\nWaiting for a bootstrap policy validator to be available...');
     await waitUntil('an available bootstrap policy validator', async () => {
         const availability = getValidatorAvailability();
-        return availability !== null && availability.total > availability.unavailable.length + availability.disagreed.length;
+        return availability !== null && availability.states.some(s => s.state === 'available' && s.lastContact !== null);
     });
     console.log('A validator is available');
 }
