@@ -145,10 +145,6 @@ async function StartBootstrapRuntime(): Promise<void> {
     // The status this machine starts with, held by the cluster service: standby until joinCluster below
     await initCluster();
 
-    if (process.env.CONSENSUS_MODE !== 'instant') {
-        throw new Error(`Unknown consensus mode: ${process.env.CONSENSUS_MODE}`);
-    }
-
     initVerifyPool();
     await initValidatorSrvc();
     initTransactionPool();

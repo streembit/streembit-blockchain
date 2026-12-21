@@ -12,7 +12,7 @@
  *     and `BETTERSTACK_SOURCE_TOKEN` are set and the sink is not excluded by `LoggerOptions.sinks`.
  *   - Every line carries `host`, the machine hostname, so the lines of several nodes sent to one Better Stack
  *     source can be filtered per node. A caller field named `host` is renamed to `field_host`.
- *   - The level comes from `LoggerOptions.level`, `LOGLEVEL`, or `NODE_ENV` (`info` in production, `debug` otherwise).
+ *   - The level comes from `LoggerOptions.level`, or `NODE_ENV` (`info` in production, `debug` otherwise).
  *     The config service applies the config file's `logLevel` on top of it.
  */
 
@@ -59,8 +59,6 @@ export interface Logger {
     dispose(): Promise<void>;
 }
 
-const LOG_LEVELS: readonly LogLevel[] = ['error', 'warn', 'info', 'debug', 'trace'];
-
 // Field names whose values are never logged
 const SENSITIVE_KEY = /pass|secret|token|priv|seed/i;
 
@@ -75,10 +73,6 @@ const DEFAULT_MAX_FILE_COUNT = 20;
 const DISPOSE_TIMEOUT_MS = 5000;
 
 function defaultLevel(): LogLevel {
-    const env = process.env.LOGLEVEL as LogLevel | undefined;
-    if (env && LOG_LEVELS.includes(env)) {
-        return env;
-    }
     return process.env.NODE_ENV === 'production' ? 'info' : 'debug';
 }
 

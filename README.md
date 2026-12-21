@@ -35,13 +35,13 @@ The repository ships a three-node devnet in `node/config/`:
    npm install
    npx tsc
    ```
-2. Create `.env` from `.env.example`. Keep `CONSENSUS_MODE=instant` and `CONFIG_PATH=./node/config/devnet-node1.json`.
+2. Create `.env` from `.env.example`. Keep `CONFIG_PATH=./node/config/devnet-node1.json`.
 3. Provide the private keys. `.env.example` holds placeholders only, so generate one key pair per key variable (`PRIVKEY_NODE_001`, `PRIVKEY_VALIDATOR_0001`, `PRIVKEY_VALIDATOR_0002`):
    ```
    npx tsx scripts/foundation/generate-keys.ts
    ```
    To check a key string, `npx tsx scripts/foundation/generate-keys.ts --parse <public key string or secret string>` prints each of its fields with offset, size and value.
-   Put each private key in `.env`. In all three config files, replace the matching public key everywhere it appears: `identity`, `creators`, `validators` and `peers`, and in the policy file `node/config/devnet-policy.json`. The three devnet configs use the published policy `devnet-1` (`policyMode` `registry`), which holds the devnet's own public keys; with your own keys, set `policyMode` to `local` and `policyFile` to `node/config/devnet-policy.json` in all three.
+   Put each private key in `.env`. In all three config files, replace the matching public key everywhere it appears: `identity` and `peers`, and in the policy file `node/config/devnet-policy.json`. The three devnet configs use the published policy `devnet-1` (`policyMode` `registry`), which holds the devnet's own public keys; with your own keys, set `policyMode` to `local` and `policyFile` to `node/config/devnet-policy.json` in all three.
 4. Create the chain, with no node running and one terminal per node. Each script starts its own node and does its side of the bootstrap with its own key only. See [scripts/bootstrap/README.md](scripts/bootstrap/README.md) for each step.
    - The Accountable Node, with `CONFIG_PATH` from `.env`. It deletes its own data directory, writes the bootstrap policy into its store and waits for a validator:
      ```
@@ -73,7 +73,7 @@ The node is built from source on the server, on Debian 13 with Node 26.
    npm test
    ```
 2. Write the node config (see [Configuration](#configuration)). `network`, `chainId` and the policy file (`policyMode`, `policyFile`) must be those of the network you join. `identity` is your own node, with the public key registered for it on chain. `peers` lists the nodes you exchange requests with.
-3. Create `/opt/streembit-node/.env` with `NODE_ENV=production`, `CONSENSUS_MODE=instant` and your private key under the variable named in `identity.privkeyEnv`. Make it readable by the service user only.
+3. Create `/opt/streembit-node/.env` with `NODE_ENV=production` and your private key under the variable named in `identity.privkeyEnv`. Make it readable by the service user only.
 4. Open `rest.publicPort` to your peers and the public.
 5. Run it under systemd. The working directory matters: `.env`, a relative `dataDir` and `logs/` resolve against it.
    ```ini
@@ -105,7 +105,7 @@ The node logs with [Pino](https://getpino.io). Every line is one JSON object, fo
 - `host` is the machine hostname, so the lines of several nodes can be filtered per node in Better Stack (for example `host:validator-01`).
 - Lines go to stdout (so `journalctl -u <unit>` shows them), to the log files under `logs/` in the working directory (or `LOG_DIR`), and to Better Stack when `BETTERSTACK_INGEST_URL` and `BETTERSTACK_SOURCE_TOKEN` are set. Writing runs in a worker thread and never blocks the node.
 - Log files rotate by size with [pino-roll](https://github.com/mcollina/pino-roll): the active file is `streembit_bc_log.<n>.log`, a new file starts when it reaches `logMaxFileSize` (default 50 MB), and only the newest `logMaxFileCount` rotated files (default 20) are kept. Both fields are in the config file and need a restart.
-- The level comes from `LOGLEVEL`, or `info` when `NODE_ENV=production` and `debug` otherwise; the config file's `logLevel` overrides it.
+- The level is the config file's `logLevel`; without one it is `info` when `NODE_ENV=production` and `debug` otherwise.
 - Field names containing pass, secret, token, priv or seed are logged as `***` at any depth.
 
 ## Configuration
@@ -126,10 +126,8 @@ The node reads one JSON file. Command line flags: `--config <file>`, `--data-dir
 | `consensus.minValidators` | Below this number of available validators an outage is logged at error; reported in the status. It never stops block production. |
 | `commandSocket` | Optional: the path of the operator command socket, such as `/run/streembit/node.sock`. Its folder must exist and belong to the node's user. Without it the node takes no operator commands. See "Operator commands". |
 | `lookup` | Optional, Accountable Node only: the lookup worker of the external payment contract (`workerUrl`, `pollMs`, `resyncEvery`). |
-| `logLevel` | Optional: `error`, `warn`, `info`, `debug` or `trace`. Overrides `LOGLEVEL`. |
+| `logLevel` | Optional: `error`, `warn`, `info`, `debug` or `trace`. Without it the level is `info` when `NODE_ENV=production` and `debug` otherwise. |
 | `logMaxFileSize`, `logMaxFileCount` | Optional log rotation: file size with a `k`, `m` or `g` unit (default `50m`) and rotated files kept (default 20). |
-
-`p2p`, `creators`, `validators`, `identity.deposit` and the other `consensus` fields appear in the devnet files but the node does not read them. The consensus engine comes from `CONSENSUS_MODE`. Deposits and the validator and Accountable Node registries are on chain.
 
 **Peer rules.** Peer requests are signed. A node accepts a request only from a node in its own `peers` list, using that entry's `publicKey` and `roles` (`creator`, `validator` or `mirror`). Otherwise it answers 401 with reason `ERR_UNKNOWN_NODE` (or 403 `ERR_FORBIDDEN_ROLE`). Responses are signed and verified the same way, so two nodes that talk must list each other. A node's own entry in its `peers` list is ignored. A validator node must list at least one other peer with the `creator` role and a `baseUrl`, or the config is rejected.
 
@@ -198,10 +196,9 @@ Loaded from `.env` in the working directory at start.
 
 | Variable | Use |
 |---|---|
-| `CONSENSUS_MODE` | Required by the node: `instant`. |
 | `PRIVKEY_*` | Private keys (64 hex characters), named by `identity.privkeyEnv`. |
 | `NODE_ENV` | `production` gives `info` logging. Otherwise the default is `debug`. |
-| `LOGLEVEL`, `LOG_DIR` | Log level and log directory (default `./logs`). |
+| `LOG_DIR` | Log directory (default `./logs`). |
 | `BETTERSTACK_INGEST_URL`, `BETTERSTACK_SOURCE_TOKEN` | Better Stack source; logs are shipped when both are set. |
 | `STREEMBIT_CONFIG`, `STREEMBIT_NETWORK`, `STREEMBIT_DATA_DIR`, `STREEMBIT_REST_HOST` | Defaults for `--config`, `--network`, `--data-dir` and `--rest-host`. |
 | `CONFIG_PATH` | Config file for `npm run bootstrap` and `npm run bootstrap:validator`. |

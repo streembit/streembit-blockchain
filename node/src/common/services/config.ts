@@ -33,10 +33,8 @@ export type { NetworkName };
 export type PolicyMode = "local" | "registry";
 
 export interface NodeConsensusConfig {
-    mode: "instant" | "epoch";
+    // Below this number of available validators an outage is logged at error; it never stops block production
     minValidators: number;
-    blockTime: number;          // seconds; 0 for "asap" in instant mode
-    depositMultiplier: number;  // 2 for D >= 2xTV
 }
 
 /**
@@ -60,18 +58,6 @@ export interface NodeRestConfig {
     corsOrigins?: string[]; // Browser origins allowed on the public API routes, e.g. https://app.example.org; none by default
 }
 
-export interface CreatorConfig {
-    nodeId: string;
-    publicKey: string;
-    address: string;
-}
-
-export interface ValidatorConfig {
-    nodeId: string;   
-    publicKey: string; 
-    privkeyEnv: string;
-}
-
 // A config file and a policy file write a public key as the public key string a person handles (Base32, with its
 // scheme and a checksum inside). The config service reads each once into the key object the node works with.
 export interface PeerConfig {
@@ -87,7 +73,6 @@ export interface NodeIdentityConfig {
     role: 'creator' | 'validator';
     publicKey: SignerPublicKey;
     privkeyEnv: string;  // Environment variable name for the secret string of the node's key
-    deposit: string; // Deposit amount in SBRIT
 }
 
 /**
@@ -138,11 +123,7 @@ export interface NodeConfig {
     consensus: NodeConsensusConfig;
     // Transaction set values of the creator; required
     sets: SetsConfig;
-    // placeholder; Phase - 1 uses REST only
-    p2p?: { enabled?: boolean };
     rest: NodeRestConfig;
-    validators: ValidatorConfig[],
-    creators: CreatorConfig[],
     // The policy file of the network: its bootstrap policy and genesis timestamp, the same on every node.
     // registry: policyFile is the name of a published policy, loaded from the installed registry package
     // local: policyFile is the path of a policy file on disk; devnet only
@@ -158,7 +139,7 @@ export interface NodeConfig {
     etcd?: EtcdConfig,
     // Optional path of the operator command socket: a socket file on Linux; on Windows the pipe name is derived from it. Absent, the node takes no operator commands
     commandSocket?: string,
-    // Optional log level; takes precedence over the LOGLEVEL environment variable
+    // Optional log level; absent, the level is info when NODE_ENV is production and debug otherwise
     logLevel?: LogLevel,
     // Optional log file rotation: size of one file in pino-roll units (k, m, g; default 50m) and the number of rotated files kept (default 20)
     logMaxFileSize?: string,
@@ -619,7 +600,7 @@ function loadValidatedConfig(configPath: string, networkSource: ResolutionSource
     validateCommandSocket(base.commandSocket);
 
     if (base.logLevel !== undefined && !LOG_LEVELS.includes(base.logLevel)) {
-        throw new Error(`Invalid config: logLevel "${String(base.logLevel)}" is not a valid log level; use one of ${LOG_LEVELS.join(', ')}, or remove the field to keep the LOGLEVEL environment variable`);
+        throw new Error(`Invalid config: logLevel "${String(base.logLevel)}" is not a valid log level; use one of ${LOG_LEVELS.join(', ')}, or remove the field`);
     }
 
     if (base.logMaxFileSize !== undefined && (typeof base.logMaxFileSize !== 'string' || !LOG_MAX_FILE_SIZE_PATTERN.test(base.logMaxFileSize))) {
@@ -772,34 +753,6 @@ export function SetDeadlineMs(transactionCount: number): number {
  */
 export function RestConfig(): NodeRestConfig & { host: string; corsOrigins: string[] } {
     return getConfigInstance().rest;
-}
-
-/**
- * Get the P2P configuration (if available)
- * @returns The P2P configuration or undefined
- */
-export function P2P(): { enabled?: boolean } | undefined {
-    return getConfigInstance().p2p;
-}
-
-export function GetValidatorPublicKey(nodeId: string): string | undefined {
-    const validator = getConfigInstance().validators.find(v =>
-        v.nodeId === nodeId
-    );
-
-    return validator?.publicKey;
-}
-
-export function GetValidatorConfig(nodeId: string): ValidatorConfig | undefined {
-    return (getConfigInstance().validators || []).find(v => v.nodeId === nodeId);
-}
-
-export function GetCreatorPublicKey(nodeId: string): string | undefined {
-    const validator = getConfigInstance().creators.find(v =>
-        v.nodeId === nodeId
-    );
-
-    return validator?.publicKey;
 }
 
 /**
@@ -1016,7 +969,7 @@ export function initConfig(params: ConfigInitParams): void {
     // Trigger config loading by calling getConfigInstance
     const config = getConfigInstance();
 
-    // The config file's logLevel takes precedence over the LOGLEVEL environment variable
+    // The log level is the config file's logLevel; without one the logger keeps its default
     if (config.logLevel) {
         logger.setLevel(config.logLevel);
     }

@@ -147,10 +147,7 @@ function createRuntimeConfigFile(keypairs: TestKeypairs, configPath: string, ove
             privkeyEnv: "PRIVKEY_NODE_001"
         },
         consensus: {
-            mode: "instant",
-            minValidators: overrides.minValidators ?? 1,
-            blockTime: 0,
-            depositMultiplier: 2
+            minValidators: overrides.minValidators ?? 1
         },
         sets: {
             setSize: 1,
@@ -161,33 +158,11 @@ function createRuntimeConfigFile(keypairs: TestKeypairs, configPath: string, ove
             verifyWorkers: 2,
             ...overrides.sets
         },
-        p2p: {
-            enabled: false
-        },
         rest: {
             host: "127.0.0.1",
             publicPort: 9999,
             corsOrigins: overrides.corsOrigins ?? []
         },
-        validators: [
-            {
-                nodeId: "validator-0001",
-                publicKey: keypairs.validator0001.publicKey,
-                privkeyEnv: "PRIVKEY_VALIDATOR_0001"
-            },
-            {
-                nodeId: "validator-0002",
-                publicKey: keypairs.validator0002.publicKey,
-                privkeyEnv: "PRIVKEY_VALIDATOR_0002"
-            }
-        ],
-        creators: [
-            {
-                nodeId: "test-node",
-                publicKey: keypairs.node001.publicKey,
-                address: "addr_test_node_placeholder"
-            }
-        ],
         ...policySource,
         ...(overrides.cluster ? { cluster: overrides.cluster } : {}),
         ...(overrides.etcd ? { etcd: overrides.etcd } : {}),

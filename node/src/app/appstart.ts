@@ -193,11 +193,9 @@ export async function startNodeRuntime(): Promise<void> {
         // Initialize consensus engine for full nodes (before consumer starts)
         logger.info("Node is configured as FULL_NODE");
 
-        const mode = process.env.CONSENSUS_MODE;
-
         // The engine service creates the engines of this node and hands sets and inbound blocks to the right one
         await initEngineService();
-        logger.info(`Consensus engine started in mode: ${mode}`);
+        logger.info('Consensus engine started');
 
         // The publisher decides by the node's role whether it starts, and by the machine's status whether it publishes
         Synchronizer.startPublisher();
