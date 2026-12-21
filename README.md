@@ -72,7 +72,7 @@ The node is built from source on the server, on Debian 13 with Node 26.
    npm run build
    npm test
    ```
-2. Write the node config (see [Configuration](#configuration)). `network`, `chainId` and the policy file (`policyMode`, `policyFile`) must be those of the network you join. `identity` is your own node, with the public key registered for it on chain. `peers` lists the nodes you exchange requests with.
+2. Write the node config (see [Configuration](#configuration)). The policy file (`policyMode`, `policyFile`) must be that of the network you join; the node takes its network and chain id from it. `identity` is your own node, with the public key registered for it on chain. `peers` lists the nodes you exchange requests with.
 3. Create `/opt/streembit-node/.env` with `NODE_ENV=production` and your private key under the variable named in `identity.privkeyEnv`. Make it readable by the service user only.
 4. Open `rest.publicPort` to your peers and the public.
 5. Run it under systemd. The working directory matters: `.env`, a relative `dataDir` and `logs/` resolve against it.
@@ -114,14 +114,13 @@ The node reads one JSON file. Command line flags: `--config <file>`, `--data-dir
 
 | Field | Meaning |
 |---|---|
-| `network`, `chainId` | Network name (`mainnet`, `testnet` or `devnet`) and the chain of that network. The chain ids of each network are fixed in `streembit-bc-types` (mainnet 1; testnet 2 and 3; devnet 4 and 5); `chainId` may be left out and is then the first of the network. Any other chain id is refused at start. The protocol version is not configured: it follows from the network. |
 | `dataDir` | LevelDB directory. Precedence: `--data-dir`, `STREEMBIT_DATA_DIR`, `dataDir`, `./data/<network>/blockchain`. |
 | `identity` | This node: `nodeId`, `role` (`creator` or `validator`), `publicKey` (the public key string, which begins with `P` and carries its signature scheme) and `privkeyEnv`, the environment variable that holds the private key. For a creator or validator, the node checks at start that the key pair matches and that the key's signature scheme is one the network accepts. |
 | `rest.host`, `rest.publicPort` | Bind address (default `0.0.0.0`; `--rest-host` and `STREEMBIT_REST_HOST` override it) and port of the public and peer API. |
 | `rest.corsOrigins` | Browser origins allowed on the public API, such as `https://app.example.org`. Default none. |
 | `peers` | Nodes this node exchanges requests with: `nodeId`, `name`, `roles`, `baseUrl`, `publicKey`. |
 | `policyMode` | Where the node takes its policy file from: `registry`, the installed `streembit-blockchain-registry` package, or `local`, a file on disk. `local` is allowed on `devnet` only. |
-| `policyFile` | The policy file of the network, identical on every node: the bootstrap policy (the Accountable Node, the genesis validators, the approval threshold and the approval sender) and the genesis timestamp. In `registry` mode the name of a published policy, for example `devnet-1`; in `local` mode the path of the file, for example `node/config/devnet-policy.json`. A node writes its content into a store that has no policy yet. |
+| `policyFile` | The policy file of the network, identical on every node: the network name (`mainnet`, `testnet` or `devnet`), its chain id, the bootstrap policy (the Accountable Node, the genesis validators, the approval threshold and the approval sender) and the genesis timestamp. The node takes its network and chain id from this file; the config states neither. The chain ids of each network are fixed in `streembit-bc-types` (mainnet 1; testnet 2 and 3; devnet 4 and 5), and a policy with any other chain id is refused at start. The protocol version is not configured: it follows from the network. In `registry` mode the name of a published policy, for example `devnet-1`; in `local` mode the path of the file, for example `node/config/devnet-policy.json`. A node writes its content into a store that has no policy yet. |
 | `sets` | The set values: `setSize` (transactions per set), `setWaitMs` (wait for more transactions before a set is cut), `setTimeoutMs` and `setTxBudgetMs` (the set deadline: the base plus the budget per transaction), `poolLimit` (waiting transactions before new ones are refused) and `verifyWorkers` (worker threads for the signature checks). |
 | `consensus.minValidators` | Below this number of available validators an outage is logged at error; reported in the status. It never stops block production. |
 | `commandSocket` | Optional: the path of the operator command socket, such as `/run/streembit/node.sock`. Its folder must exist and belong to the node's user. Without it the node takes no operator commands. See "Operator commands". |

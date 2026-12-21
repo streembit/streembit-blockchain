@@ -113,9 +113,6 @@ export interface EtcdConfig {
 }
 
 export interface NodeConfig {
-    network: NetworkName;
-    // The chain of the network this node runs, one of NETWORK_CHAIN_IDS of streembit-bc-types; the first of the network when left out
-    chainId?: number;
     // optional in file; will be resolved to an absolute path
     dataDir?: string;
     // Current node's identity
@@ -124,7 +121,8 @@ export interface NodeConfig {
     // Transaction set values of the creator; required
     sets: SetsConfig;
     rest: NodeRestConfig;
-    // The policy file of the network: its bootstrap policy and genesis timestamp, the same on every node.
+    // The policy file of the network: the network name, its chain id, the bootstrap policy and the genesis timestamp,
+    // the same on every node. The node takes its network and chain id from it; the config states neither.
     // registry: policyFile is the name of a published policy, loaded from the installed registry package
     // local: policyFile is the path of a policy file on disk; devnet only
     // Both are required in a node config file (validatePolicySource)
@@ -297,11 +295,11 @@ function networkConfigPath(network: NetworkName): string {
 }
 
 /** Resolve the dataDir with precedence and return absolute path. */
-function resolveDataDir(cfg: NodeConfig): ValueResolution<string> {
+function resolveDataDir(cfg: NodeConfig, network: NetworkName): ValueResolution<string> {
     const fromCli = cliParams.dataDir;
     const fromEnv = process.env.STREEMBIT_DATA_DIR || undefined;
     const fromCfg = cfg.dataDir || undefined;
-    const fallback = path.join("data", cfg.network, "blockchain");
+    const fallback = path.join("data", network, "blockchain");
 
     if (fromCli) {
         return { value: path.resolve(process.cwd(), fromCli), source: "cli" };
@@ -335,26 +333,23 @@ function resolveRestHost(cfg: NodeConfig): ValueResolution<string> {
     return { value: fallback, source: "default" };
 }
 
-type ResolvedNodeConfig = NodeConfig & { chainId: number; dataDir: string; rest: NodeRestConfig & { host: string; corsOrigins: string[] } };
+// The config the node runs with: the file's values, and the network and chain id of the policy file it names
+type ResolvedNodeConfig = NodeConfig & { network: NetworkName; chainId: number; dataDir: string; rest: NodeRestConfig & { host: string; corsOrigins: string[] } };
 
 // The package that holds the published policy files
 const REGISTRY_PACKAGE = 'streembit-blockchain-registry';
 
 // Private singleton instance
 let configInstance: ResolvedNodeConfig | null = null;
-// The policy file the config names, loaded at its first use
+// The policy file the config names, loaded with the config
 let policyFileInstance: BootstrapPolicyFile | null = null;
 let configMeta: ConfigResolutionMeta | null = null;
 // The path of the config file the instance was loaded from; the peers are read from it again at a reload
 let configFilePath: string | null = null;
 
-function ensureValidNetworkName(network: string): asserts network is NetworkName {
+function ensureValidNetworkName(network: string, filePath: string): asserts network is NetworkName {
     if (!(NETWORKS as readonly string[]).includes(network)) {
-        throw new AppError(
-            ErrorCode.ERR_CONFIG_INVALID_NETWORK,
-            `Invalid network value in configuration file: ${network}`,
-            { network, allowed: [...NETWORKS] }
-        );
+        throw new AppError(ErrorCode.ERR_CONFIG_INVALID_NETWORK, `Invalid policy file ${filePath}: its network "${String(network)}" is not one of ${NETWORKS.join(', ')}`, { network, allowed: [...NETWORKS] });
     }
 }
 
@@ -439,15 +434,12 @@ function validateCommandSocket(commandSocket: string | undefined): void {
     }
 }
 
-function validatePolicySource(config: NodeConfig): void {
+function validatePolicySource(config: Pick<NodeConfig, 'policyMode' | 'policyFile'>): void {
     if (config.policyMode !== 'local' && config.policyMode !== 'registry') {
         throw new Error(`Invalid config: policyMode "${String(config.policyMode)}" must be "local" or "registry"`);
     }
     if (typeof config.policyFile !== 'string' || !config.policyFile) {
         throw new Error('Invalid config: policyFile is required: the name of a published policy in registry mode, the path of a policy file in local mode');
-    }
-    if (config.policyMode === 'local' && config.network !== 'devnet') {
-        throw new Error(`Invalid config: policyMode "local" is allowed on devnet only; on ${config.network} the policy is loaded from the registry package`);
     }
 }
 
@@ -510,16 +502,19 @@ function validateBootstrap(policy: BootstrapPolicy | undefined): void {
 /**
  * Read and validate a config file. A changed file takes effect at the next start of the process.
  */
-function loadValidatedConfig(configPath: string, networkSource: ResolutionSource): { config: ResolvedNodeConfig; meta: ConfigResolutionMeta } {
+function loadValidatedConfig(configPath: string, networkSource: ResolutionSource): { config: ResolvedNodeConfig; policyFile: BootstrapPolicyFile; meta: ConfigResolutionMeta } {
     const file = readConfigFile(configPath);
 
-    ensureValidNetworkName(file.network);
+    // The policy file the config names states the network and its chain id; the config states neither
+    validatePolicySource(file);
+    const policyFile = loadBootstrapPolicyFile(file.policyMode as PolicyMode, file.policyFile as string);
+    const network = policyFile.network as NetworkName;
 
     // The network and its chain id are registered with the SDK here, once: every transaction is built, and everything is signed and verified, for them
     try {
-        configureNetwork(file.network, file.chainId);
+        configureNetwork(network, policyFile.chainId);
     } catch (error) {
-        throw new AppError(ErrorCode.ERR_CONFIG_INVALID_NETWORK, `Invalid config: ${error instanceof Error ? error.message : String(error)}`, { network: file.network, chainId: file.chainId });
+        throw new AppError(ErrorCode.ERR_CONFIG_INVALID_NETWORK, `Invalid policy file ${policyFile.name}: ${error instanceof Error ? error.message : String(error)}`, { network, chainId: policyFile.chainId });
     }
 
     // Validate identity section exists
@@ -576,9 +571,9 @@ function loadValidatedConfig(configPath: string, networkSource: ResolutionSource
             throw new AppError(ErrorCode.ERR_ENV_VAR_INVALID, 'Key pair validation failed: the public key of the config does not belong to the secret', { privkeyEnv, role });
         }
         // A key of a scheme the protocol version of the network does not accept could sign nothing
-        const version = NETWORK_VERSION[file.network];
+        const version = NETWORK_VERSION[network];
         if (!CHAIN_SCHEMES[version].includes(publicKey.scheme)) {
-            throw new AppError(ErrorCode.ERR_INVALID_PUBLIC_KEY, `Invalid config: the signature scheme "${publicKey.scheme}" of identity.publicKey is not accepted by protocol version ${version} of ${file.network}; the accepted schemes are ${CHAIN_SCHEMES[version].join(', ')}`, { field: 'identity.publicKey', scheme: publicKey.scheme });
+            throw new AppError(ErrorCode.ERR_INVALID_PUBLIC_KEY, `Invalid config: the signature scheme "${publicKey.scheme}" of identity.publicKey is not accepted by protocol version ${version} of ${network}; the accepted schemes are ${CHAIN_SCHEMES[version].join(', ')}`, { field: 'identity.publicKey', scheme: publicKey.scheme });
         }
         logger.debug(`Key pair validation succeeded for nodeId=${nodeId}, role=${role}`);
     }
@@ -593,7 +588,6 @@ function loadValidatedConfig(configPath: string, networkSource: ResolutionSource
     }
 
     validateSets(base.sets);
-    validatePolicySource(base);
     validateCluster(base);
     checkPeerRules(nodeId, role, peers, base.cluster !== undefined);
     validateEtcd(base);
@@ -611,7 +605,7 @@ function loadValidatedConfig(configPath: string, networkSource: ResolutionSource
         throw new Error(`Invalid config: logMaxFileCount "${String(base.logMaxFileCount)}" must be a positive integer`);
     }
 
-    const dataDirResolution = resolveDataDir(base);
+    const dataDirResolution = resolveDataDir(base, network);
     const restHostResolution = resolveRestHost(base);
 
     const restHost = restHostResolution.value.trim();
@@ -631,10 +625,12 @@ function loadValidatedConfig(configPath: string, networkSource: ResolutionSource
     return {
         config: {
             ...base,
+            network,
             chainId: configuredChainId(),
             dataDir: dataDirResolution.value,
             rest: { ...base.rest, host: restHost, corsOrigins }
         },
+        policyFile,
         meta: {
             networkSource,
             dataDirSource: dataDirResolution.source,
@@ -665,6 +661,7 @@ function getConfigInstance(): ResolvedNodeConfig {
 
         const loaded = loadValidatedConfig(configPath, networkSource);
         configInstance = loaded.config;
+        policyFileInstance = loaded.policyFile;
         configMeta = loaded.meta;
         configFilePath = configPath;
     }
@@ -758,24 +755,20 @@ export function RestConfig(): NodeRestConfig & { host: string; corsOrigins: stri
 /**
  * Read and check the policy file the config names. Registry mode: policies/<policyFile>.json inside the installed
  * registry package and nowhere else. Local mode: the path, relative to the working directory. The name inside the
- * file must be the file's name without .json, its network and chain id this node's, its policy valid and its
- * genesis timestamp a positive integer.
+ * file must be the file's name without .json, its network one of NETWORKS (devnet in local mode), its chain id a
+ * whole number, its policy valid and its genesis timestamp a positive integer. The node's network and chain id are
+ * the file's: the caller registers them with the SDK, which refuses a chain id that is not one of the network's.
  */
-function loadBootstrapPolicyFile(): BootstrapPolicyFile {
-    const config = getConfigInstance();
-    if (!config.policyMode || !config.policyFile) {
-        throw new Error('The config names no policy file');
-    }
-
+function loadBootstrapPolicyFile(policyMode: PolicyMode, policyFile: string): BootstrapPolicyFile {
     let filePath: string;
-    if (config.policyMode === 'registry') {
+    if (policyMode === 'registry') {
         try {
-            filePath = require.resolve(`${REGISTRY_PACKAGE}/policies/${config.policyFile}.json`);
+            filePath = require.resolve(`${REGISTRY_PACKAGE}/policies/${policyFile}.json`);
         } catch {
-            throw new Error(`Policy "${config.policyFile}" not found in the installed ${REGISTRY_PACKAGE} package`);
+            throw new Error(`Policy "${policyFile}" not found in the installed ${REGISTRY_PACKAGE} package`);
         }
     } else {
-        filePath = path.resolve(process.cwd(), config.policyFile);
+        filePath = path.resolve(process.cwd(), policyFile);
         if (!fs.existsSync(filePath)) {
             throw new Error(`Policy file not found: ${filePath}`);
         }
@@ -796,11 +789,12 @@ function loadBootstrapPolicyFile(): BootstrapPolicyFile {
     if (file.name !== expectedName) {
         throw new Error(`Invalid policy file ${filePath}: its name "${String(file.name)}" is not the name of the file, "${expectedName}"`);
     }
-    if (file.network !== config.network) {
-        throw new Error(`Invalid policy file ${filePath}: it is for network "${String(file.network)}", this node is on ${config.network}`);
+    ensureValidNetworkName(file.network, filePath);
+    if (policyMode === 'local' && file.network !== 'devnet') {
+        throw new Error(`Invalid config: policyMode "local" is allowed on devnet only; the policy file ${filePath} is for ${file.network}, whose policy is loaded from the registry package`);
     }
-    if (file.chainId !== ChainId()) {
-        throw new Error(`Invalid policy file ${filePath}: it is for chain id ${String(file.chainId)}, this node is on ${ChainId()}`);
+    if (!Number.isInteger(file.chainId)) {
+        throw new Error(`Invalid policy file ${filePath}: chainId "${String(file.chainId)}" must be a whole number, one of the chain ids of ${file.network}`);
     }
     validateBootstrap(file.policy);
     if (!Number.isInteger(file.genesisTimestamp) || file.genesisTimestamp <= 0) {
@@ -810,12 +804,13 @@ function loadBootstrapPolicyFile(): BootstrapPolicyFile {
 }
 
 /**
- * The policy file of this node's network: the bootstrap policy and the genesis timestamp. Loaded and checked at
- * the first call, then kept for the life of the process.
+ * The policy file of this node's network: the network, its chain id, the bootstrap policy and the genesis
+ * timestamp. Loaded and checked with the config, then kept for the life of the process.
  */
 export function GetBootstrapPolicyFile(): BootstrapPolicyFile {
+    getConfigInstance();
     if (!policyFileInstance) {
-        policyFileInstance = loadBootstrapPolicyFile();
+        throw new AppError(ErrorCode.ERR_NOT_INITIALIZED, 'The policy file is not loaded');
     }
     return policyFileInstance;
 }

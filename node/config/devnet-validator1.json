@@ -1,6 +1,4 @@
 {
-  "network": "devnet",
-  "chainId": 4,
   "dataDir": "./data/devnet/validator1",
   "logLevel": "info",
   "commandSocket": "./data/devnet/validator1.sock",

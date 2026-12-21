@@ -17,7 +17,7 @@ import { SCHEME_ED25519_MLDSA65, CHAIN_ID } from 'streembit-bc-types';
 import { initLogger, TLogSink } from '../../node/src/common/util/logger';
 
 // The test environment is the devnet. It is registered when this module loads, so a test file can build addresses
-// and transactions at its top, before its config is loaded; loading a config registers the network of that config.
+// and transactions at its top, before its config is loaded; loading a config registers the network of its policy file.
 configureNetwork('devnet');
 
 // Store generated keypairs for reuse during test session
@@ -77,7 +77,7 @@ export interface TestConfigOverrides {
     corsOrigins?: string[];
     /** consensus.minValidators of the runtime config; 1 by default */
     minValidators?: number;
-    /** network of the runtime config; devnet by default */
+    /** network of the policy the runtime config names; devnet by default */
     network?: 'devnet' | 'testnet' | 'mainnet';
     /** identity.role of the runtime config; creator by default */
     role?: 'creator' | 'validator';
@@ -136,9 +136,8 @@ function createRuntimeConfigFile(keypairs: TestKeypairs, configPath: string, ove
         createPolicyFile(keypairs, policyFilePath(configPath));
     }
 
-    // No chain id: the config service registers the first chain of the network
+    // No network and no chain id: the config service takes both from the policy file
     const config = {
-        network,
         dataDir: "./data/test",
         identity: {
             nodeId: "test-node",

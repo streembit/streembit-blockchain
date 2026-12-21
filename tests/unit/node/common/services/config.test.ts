@@ -33,6 +33,8 @@ import { logger, type LogLevel } from '../../../../../node/src/common/util/logge
 const SUITE = 'config-start';
 // Path written by initTestConfig for this suite
 const configPath = path.resolve(__dirname, `../../../../fixtures/${SUITE}-testconfig-runtime.json`);
+// The policy file the suite's config names, written by initTestConfig
+const startPolicyPath = path.resolve(__dirname, `../../../../fixtures/${SUITE}-policy.json`);
 
 const CREATOR_PEER = { nodeId: 'creator-1', name: 'creator-1', roles: ['creator'], baseUrl: 'http://127.0.0.1:7001', publicKey: encodePublicKey(createKeyPair(SCHEME_ED25519_MLDSA65)) };
 const VALIDATOR_PEER = { nodeId: 'validator-0001', name: 'validator-0001', roles: ['validator'], baseUrl: 'http://127.0.0.1:7101', publicKey: encodePublicKey(createKeyPair(SCHEME_ED25519_MLDSA65)) };
@@ -176,24 +178,36 @@ describe('config service at start', () => {
         expect(() => start()).toThrow('logLevel');
     });
 
-    it('registers the network of the config with the SDK; the chain id is the first of the network when the config names none', () => {
+    it('registers the network and the chain id of the policy file with the SDK', () => {
         expect(configuredNetwork()).toBe('devnet');
         expect(configuredChainId()).toBe(CHAIN_ID.DEVNET_1);
         expect(ChainId()).toBe(CHAIN_ID.DEVNET_1);
         expect(Version()).toBe(NETWORK_VERSION.devnet);
     });
 
-    it('takes the chain id the config names when it is one of the network, and refuses any other', () => {
-        const config = readConfigFile();
-        config.chainId = CHAIN_ID.DEVNET_2;
-        writeConfigFile(config);
+    it('takes the chain id of the policy file when it is one of the network, and refuses any other', () => {
+        const policy = JSON.parse(fs.readFileSync(startPolicyPath, 'utf8'));
+        policy.chainId = CHAIN_ID.DEVNET_2;
+        fs.writeFileSync(startPolicyPath, JSON.stringify(policy, null, 2), 'utf8');
         start();
         expect(ChainId()).toBe(CHAIN_ID.DEVNET_2);
         expect(configuredChainId()).toBe(CHAIN_ID.DEVNET_2);
 
+        policy.chainId = CHAIN_ID.MAINNET;
+        fs.writeFileSync(startPolicyPath, JSON.stringify(policy, null, 2), 'utf8');
+        expect(() => start()).toThrow('Unknown chain id');
+    });
+
+    it('a network or a chain id written in the config file is not read', () => {
+        const config = readConfigFile();
+        config.network = 'mainnet';
         config.chainId = CHAIN_ID.MAINNET;
         writeConfigFile(config);
-        expect(() => start()).toThrow('Unknown chain id');
+        start();
+        expect(Network()).toBe('devnet');
+        expect(ChainId()).toBe(CHAIN_ID.DEVNET_1);
+        expect((LoadedConfig() as any).network).toBe('devnet');
+        expect((LoadedConfig() as any).chainId).toBe(CHAIN_ID.DEVNET_1);
     });
 
     it('refuses a node key of a signature scheme the protocol version of the network does not accept', () => {
@@ -315,14 +329,14 @@ describe('config service etcd section', () => {
     });
 });
 
-// The policy file the config names: policyMode and policyFile are checked when the config is read, the file
-// itself when it is first used (GetBootstrapPolicyFile).
+// The policy file the config names: policyMode, policyFile and the file itself are checked when the config is read.
+// The node's network and chain id are the file's.
 describe('config service policy file', () => {
     const POLICY_SUITE = 'config-policyfile';
     const policyConfigPath = path.resolve(__dirname, `../../../../fixtures/${POLICY_SUITE}-testconfig-runtime.json`);
     const policyPath = path.resolve(__dirname, `../../../../fixtures/${POLICY_SUITE}-policy.json`);
 
-    /** Read the config file again, as a node start does; the policy file is loaded again at its next use */
+    /** Read the config file and the policy file it names again, as a node start does */
     function restart(): void {
         resetConfigForTesting();
         initConfig({ configPath: policyConfigPath });
@@ -385,8 +399,7 @@ describe('config service policy file', () => {
 
     it('registry mode refuses a policy name the registry package does not hold', () => {
         editConfig(config => { config.policyMode = 'registry'; config.policyFile = 'devnet-999'; });
-        restart();
-        expect(() => GetBootstrapPolicyFile()).toThrow('not found in the installed streembit-blockchain-registry package');
+        expect(() => restart()).toThrow('not found in the installed streembit-blockchain-registry package');
     });
 
     it('refuses a config without policyMode, with an unknown mode or without policyFile, when the config is read', () => {
@@ -400,55 +413,52 @@ describe('config service policy file', () => {
         expect(() => restart()).toThrow('policyFile is required');
     });
 
-    it('refuses local mode on testnet and mainnet when the config is read; registry mode is accepted there', () => {
-        for (const network of ['testnet', 'mainnet']) {
-            editConfig(config => { config.network = network; config.policyMode = 'local'; config.policyFile = policyPath; });
+    it('refuses a local policy file of testnet or mainnet; a published policy of those networks gives the node its network and chain id', () => {
+        for (const [network, chainId] of [['testnet', CHAIN_ID.TESTNET_1], ['mainnet', CHAIN_ID.MAINNET]] as const) {
+            editConfig(config => { config.policyMode = 'local'; config.policyFile = policyPath; });
+            editPolicy(file => { file.network = network; file.chainId = chainId; });
             expect(() => restart()).toThrow('allowed on devnet only');
 
             editConfig(config => { config.policyMode = 'registry'; config.policyFile = `${network}-1`; });
             restart();
             expect(Network()).toBe(network);
+            expect(ChainId()).toBe(chainId);
         }
     });
 
     it('refuses a local file that is missing or is not JSON', () => {
         fs.writeFileSync(policyPath, '{ "name": ', 'utf8');
-        restart();
-        expect(() => GetBootstrapPolicyFile()).toThrow('cannot be read as JSON');
+        expect(() => restart()).toThrow('cannot be read as JSON');
 
         fs.unlinkSync(policyPath);
-        restart();
-        expect(() => GetBootstrapPolicyFile()).toThrow('Policy file not found');
+        expect(() => restart()).toThrow('Policy file not found');
     });
 
-    it('refuses a file whose name, network or chain id is not the expected one', () => {
+    it('refuses a file whose name is not the file name, whose network is not a network, or whose chain id is not one of its network', () => {
         editPolicy(file => { file.name = 'another-policy'; });
-        restart();
-        expect(() => GetBootstrapPolicyFile()).toThrow('is not the name of the file');
+        expect(() => restart()).toThrow('is not the name of the file');
 
-        editPolicy(file => { file.name = `${POLICY_SUITE}-policy`; file.network = 'testnet'; });
-        restart();
-        expect(() => GetBootstrapPolicyFile()).toThrow('it is for network "testnet"');
+        editPolicy(file => { file.name = `${POLICY_SUITE}-policy`; file.network = 'othernet'; });
+        expect(() => restart()).toThrow('its network "othernet" is not one of');
 
-        editPolicy(file => { file.network = 'devnet'; file.chainId = 1; });
-        restart();
-        expect(() => GetBootstrapPolicyFile()).toThrow('it is for chain id 1');
+        editPolicy(file => { file.network = 'devnet'; delete file.chainId; });
+        expect(() => restart()).toThrow('must be a whole number');
+
+        editPolicy(file => { file.chainId = 1; });
+        expect(() => restart()).toThrow('Unknown chain id');
     });
 
     it('refuses an invalid policy and a genesis timestamp that is not a positive integer', () => {
         editPolicy(file => { file.policy.approvalThreshold = 3; });
-        restart();
-        expect(() => GetBootstrapPolicyFile()).toThrow('policy.approvalThreshold');
+        expect(() => restart()).toThrow('policy.approvalThreshold');
 
         editPolicy(file => { file.policy.approvalThreshold = 2; file.policy.validators.pop(); });
-        restart();
-        expect(() => GetBootstrapPolicyFile()).toThrow('must list at least 2 validators');
+        expect(() => restart()).toThrow('must list at least 2 validators');
 
         setupTests(POLICY_SUITE);
         for (const timestamp of [0, -1, 1.5, '1640000000000', undefined]) {
             editPolicy(file => { file.genesisTimestamp = timestamp; });
-            restart();
-            expect(() => GetBootstrapPolicyFile()).toThrow('genesisTimestamp');
+            expect(() => restart()).toThrow('genesisTimestamp');
         }
     });
 });

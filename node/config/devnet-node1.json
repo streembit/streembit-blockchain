@@ -1,6 +1,4 @@
 {
-  "network": "devnet",
-  "chainId": 4,
   "dataDir": "./data/devnet/node1",
   "logLevel": "info",
   "commandSocket": "./data/devnet/node1.sock",
